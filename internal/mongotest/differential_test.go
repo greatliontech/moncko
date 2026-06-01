@@ -403,33 +403,104 @@ func abDoc(id int, a, b value.Value) bson.Raw {
 	return raw
 }
 
-// TestDiffExprErrors: $expr parse-time validation is data-independent (architecture §3 — parse IS
-// validation) and must raise the SAME error code on moncko and the oracle. This encodes the M.3
-// parse-validation invariants (arity 16020, unknown-op 168, undefined-var 17276, one-field 15983,
-// $ifNull ≥2 1257300, and the $cond/$let shape codes) against the live oracle.
-func TestDiffExprErrors(t *testing.T) {
+// genInvalidExpr produces a {$expr: …} body that is malformed at PARSE time and so must be rejected
+// with the SAME error code on both backends. $expr validation is data-independent (architecture §3 —
+// parse IS validation), so each case fails the find command (ok:0) before any document is examined.
+// Each strategy emits exactly ONE top-level malformation (so there is a single, deterministic parse
+// error to compare) over valid genExpr sub-parts where an operand is needed; genExpr is total and never
+// itself parse-errors, so the wrapper's malformation is the sole fault. The eval/optimize-time
+// $switch-no-default codes (40066/40069) are data-dependent and are covered on the delete path, not here.
+func genInvalidExpr(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 8).Draw(t, "invalid") {
+	case 0: // 16020 — a fixed-arity comparison op (exactly 2) given the wrong operand count
+		op := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp"}).Draw(t, "cmpop")
+		k := rapid.SampledFrom([]int{0, 1, 3, 4}).Draw(t, "arity")
+		args := make(bson.A, k)
+		for i := range args {
+			args[i] = genExpr(t, 1, nil)
+		}
+		return exprD(bD(bE(op, args)))
+	case 1: // 16020 — $not is exactly 1; an array of 0/2/3 trips arity
+		k := rapid.SampledFrom([]int{0, 2, 3}).Draw(t, "notarity")
+		args := make(bson.A, k)
+		for i := range args {
+			args[i] = genExpr(t, 1, nil)
+		}
+		return exprD(bD(bE("$not", args)))
+	case 2: // 168 — an operator name mongo does not register (kept off the real/unimplemented surface)
+		op := rapid.SampledFrom([]string{"$nosuchop", "$notanop", "$zzzfake", "$bogusxyz"}).Draw(t, "unkop")
+		return exprD(bD(bE(op, genExpr(t, 1, nil))))
+	case 3: // 17276 — reference to an undefined user variable
+		v := rapid.SampledFrom([]string{"nope", "undef", "missingvar"}).Draw(t, "undef")
+		op := rapid.SampledFrom([]string{"$gt", "$lt", "$eq"}).Draw(t, "vop")
+		return exprD(bD(bE(op, bson.A{"$$" + v, genExpr(t, 1, nil)})))
+	case 4: // 15983 — an expression object with more than one field
+		return exprD(bD(bE("$gt", bson.A{1, 2}), bE("$lt", bson.A{3, 4})))
+	case 5: // 1257300 — $ifNull with fewer than two arguments
+		k := rapid.SampledFrom([]int{0, 1}).Draw(t, "ifnulln")
+		args := make(bson.A, k)
+		for i := range args {
+			args[i] = genExpr(t, 1, nil)
+		}
+		return exprD(bD(bE("$ifNull", args)))
+	case 6: // $cond object form: drop a required key (17080/17081/17082) or add an unknown one (17083)
+		switch rapid.IntRange(0, 3).Draw(t, "condbad") {
+		case 0:
+			return exprD(bD(bE("$cond", bD(bE("then", genExpr(t, 1, nil)), bE("else", genExpr(t, 1, nil)))))) // 17080
+		case 1:
+			return exprD(bD(bE("$cond", bD(bE("if", genExpr(t, 1, nil)), bE("else", genExpr(t, 1, nil)))))) // 17081
+		case 2:
+			return exprD(bD(bE("$cond", bD(bE("if", genExpr(t, 1, nil)), bE("then", genExpr(t, 1, nil)))))) // 17082
+		default:
+			return exprD(bD(bE("$cond", bD(bE("if", genExpr(t, 1, nil)), bE("then", genExpr(t, 1, nil)), bE("else", genExpr(t, 1, nil)), bE("bogus", 1))))) // 17083
+		}
+	case 7: // $let shape: missing vars (16876) / missing in (16877) / unknown arg (16875) / not object (16874)
+		switch rapid.IntRange(0, 3).Draw(t, "letbad") {
+		case 0:
+			return exprD(bD(bE("$let", bD(bE("in", genExpr(t, 1, nil)))))) // 16876
+		case 1:
+			return exprD(bD(bE("$let", bD(bE("vars", bD(bE("m", genExpr(t, 1, nil)))))))) // 16877
+		case 2:
+			return exprD(bD(bE("$let", bD(bE("vars", bD(bE("m", genExpr(t, 1, nil)))), bE("in", genExpr(t, 1, nil)), bE("bogus", 1))))) // 16875
+		default:
+			return exprD(bD(bE("$let", rapid.SampledFrom([]any{int32(5), "x", true}).Draw(t, "notobj")))) // 16874
+		}
+	default: // $switch shape: not object (40060) / branches not array (40061) / branch not object (40062) /
+		// branch missing case (40064) / branch missing then (40065)
+		switch rapid.IntRange(0, 4).Draw(t, "switchbad") {
+		case 0:
+			return exprD(bD(bE("$switch", rapid.SampledFrom([]any{int32(5), "x", true}).Draw(t, "swnotobj")))) // 40060
+		case 1:
+			return exprD(bD(bE("$switch", bD(bE("branches", int32(5)))))) // 40061
+		case 2:
+			return exprD(bD(bE("$switch", bD(bE("branches", bson.A{int32(5)}))))) // 40062
+		case 3:
+			return exprD(bD(bE("$switch", bD(bE("branches", bson.A{bD(bE("then", genExpr(t, 1, nil)))}))))) // 40064 (no case)
+		default:
+			return exprD(bD(bE("$switch", bD(bE("branches", bson.A{bD(bE("case", genExpr(t, 1, nil)))}))))) // 40065 (no then)
+		}
+	}
+}
+
+// TestDiffExprErrorsRapid: $expr parse-time validation is data-independent (architecture §3 — parse IS
+// validation) and must raise the SAME error code on moncko and the oracle. The generator spans the M.3
+// parse-validation surface (arity 16020, unknown-op 168, undefined-var 17276, one-field 15983, $ifNull
+// ≥2 1257300, and the $cond/$let/$switch shape codes); both backends must reject every generated body
+// with an identical command-error code. rapid shrinks any divergence to a minimal malformed expression.
+func TestDiffExprErrorsRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := seedBoth(t, b, []bson.Raw{abDoc(1, value.Int32(5), value.Int32(3))}) // non-empty; errors are data-independent
-	cases := map[string]bson.D{
-		"arity":         exprD(bD(bE("$eq", bson.A{"$a"}))),                          // 16020
-		"unknownOp":     exprD(bD(bE("$nosuchop", 1))),                               // 168
-		"undefinedVar":  exprD(bD(bE("$gt", bson.A{"$$nope", "$a"}))),                // 17276
-		"oneField":      exprD(bD(bE("$gt", bson.A{1, 2}), bE("$lt", bson.A{3, 4}))), // 15983
-		"ifNullTooFew":  exprD(bD(bE("$ifNull", bson.A{"$a"}))),                      // 1257300
-		"condMissingIf": exprD(bD(bE("$cond", bD(bE("then", 1), bE("else", 2))))),    // 17080
-		"letMissingIn":  exprD(bD(bE("$let", bD(bE("vars", bD(bE("m", "$a"))))))),    // 16877
-	}
-	for name, f := range cases {
-		t.Run(name, func(t *testing.T) {
-			o := runFind(t, b.oracle, coll, f)
-			m := runFind(t, b.moncko, coll, f)
-			if !o.failed || !m.failed { // both must reject it (not silently match-all)
-				t.Fatalf("expected both backends to fail: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-					o.failed, o.code, m.failed, m.code)
-			}
-			compareResults(t, o, m) // asserts the codes are equal
-		})
-	}
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		body := genInvalidExpr(t) // a {$expr: <malformed>} filter
+		o := runFind(t, b.oracle, coll, body)
+		m := runFind(t, b.moncko, coll, body)
+		if !o.failed || !m.failed { // both must reject it (not silently match-all)
+			t.Fatalf("expected both backends to fail: filter=%v oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+				body, o.failed, o.code, m.failed, m.code)
+		}
+		compareResults(t, o, m) // asserts the codes are equal
+	})
 }
 
 // --- rapid expr generators (co-designed with the operator set, architecture §5.3) ---
