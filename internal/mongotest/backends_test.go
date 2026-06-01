@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/greatliontech/moncko"
+	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/mongodb"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -29,7 +30,18 @@ func TestMain(m *testing.M) {
 		oracleURI = uri
 		os.Exit(m.Run())
 	}
-	c, err := mongodb.Run(ctx, oracleImage)
+	// MONCKO_ORACLE_GLIBC_TUNABLES lets a host with a broken glibc fast-path inject a
+	// GLIBC_TUNABLES override into the oracle container. On kernel 7.0.9 glibc's AVX-512
+	// string/memcpy routines GP-fault inside mongod (~30s in, SIGSEGV 139); setting
+	// glibc.cpu.hwcaps=-AVX512F,-AVX512DQ,-AVX512VL,-AVX512BW steers glibc to its safe
+	// variants. That selection is performance-only — results are bit-identical, so the
+	// digest-pinned oracle stays a faithful trust anchor (architecture §0). Unset by
+	// default, so healthy hosts and CI launch the image pristine.
+	var opts []testcontainers.ContainerCustomizer
+	if tun := os.Getenv("MONCKO_ORACLE_GLIBC_TUNABLES"); tun != "" {
+		opts = append(opts, testcontainers.WithEnv(map[string]string{"GLIBC_TUNABLES": tun}))
+	}
+	c, err := mongodb.Run(ctx, oracleImage, opts...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mongotest: cannot start the oracle container:", err)
 		os.Exit(1)
