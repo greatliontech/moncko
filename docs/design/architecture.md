@@ -214,18 +214,23 @@ duplication, not to abstract for its own sake.
 
 ## 4. Layering & package graph
 
+The engine is **all under `internal/`** (Go's import boundary); the only public package is the
+top-level `moncko` (the `Server`/`Client` surface a consumer imports).
+
 ```
-wire (OP_MSG framing, transport)         ← re-derived; POC is a pitfall-log, not code to port ([D6])
+moncko (public: Server, Client, options)  ← the only exported package
    │
-command (parse find/aggregate/update/…)  ← translates wire ⇆ engine; owns command-level shape/codes
+internal/wire (OP_MSG framing, transport) ← re-derived; POC is a pitfall-log, not code to port ([D6])
    │
-pipeline AST ── query AST ── expr AST     ← parse / optimize / execute
-   │                              │
-   └───────────── value (Value, Document, Type, compare, codec) ──────────┘
-store (in-memory dbs/colls, raw-BSON docs, single write path, indexes)
-mongoerr (the ONE error-code catalogue — codes named once, §6)
-fault (deterministic fault injection — moncko-specific)
-mongotest (differential harness + rapid generators, §5) — test-only
+internal/command (find/aggregate/update…) ← translates wire ⇆ engine; owns command-level shape/codes
+   │
+internal/pipeline ─ internal/query ─ internal/expr   ← the ASTs (parse / optimize / execute)
+   │                                      │
+   └──────── internal/value (Value, Document, Type, compare, codec) ───────┘
+internal/store    (in-memory dbs/colls, raw-BSON docs, single write path, indexes)
+internal/mongoerr (the ONE error-code catalogue — codes named once, §6)
+internal/fault    (deterministic fault injection — moncko-specific)
+internal/mongotest (differential harness + rapid generators, §5) — test-only
 ```
 
 Acyclic, same spirit as the POC's clean graph but with the value model and AST as real layers
