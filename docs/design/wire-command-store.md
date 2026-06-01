@@ -1,0 +1,183 @@
+# wire / command / store — the drivable boundary (shape-sketch)
+
+> **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §4. Grounded
+> in the **mongo v8.0 source** (`src/mongo/rpc/`, `src/mongo/db/commands/`, `src/mongo/db/query/`) and
+> the **mongo Go driver** (`mongo-driver/v2`), cross-checked against the POC pitfall-log (its
+> `wire-codec.md` / `connection-handshake.md` / `commands-cursors.md` are driver-verified
+> corner-maps, **re-verified not ported** per D6). The differential is the final authority.
+>
+> **Definition completeness:** this sketch defines the **whole** surface (every command, the full
+> cursor/batching algorithm, the full store write-path) — implementation is incremental against that
+> complete definition, never a re-scoped subset.
+
+## 1. What it is — three sub-layers + the harness linchpin
+
+The seam that makes the engine drivable by a MongoDB driver (architecture §4):
+- **`wire`** — byte framing + the in-process transport.
+- **`command`** — dispatch + per-command wire⇆engine translation + cursor lifecycle.
+- **`store`** — in-memory dbs/collections, byte-faithful raw-BSON docs, the single write path.
+
+**The linchpin:** `wire`'s transport is a `ContextDialer` returning one end of a `net.Pipe`, served
+per-connection by a goroutine — **no real socket**. So the Cut C differential is two `*mongo.Client`s
+over the *identical* driver: one dials real `mongo:8.0` (TCP), one dials moncko's pipe. The symmetric
+two-client differential is the natural shape once this lands (it dissolves the turn-1 foreclosure
+worry).
+
+## 2. The contract — full parity with a `mongo:8.0` **standalone**
+
+Our oracle is `mongo:8.0` run as a **standalone, no `--auth`** (`docker run mongo:8.0`). **That config
+defines the surface.** This is the non-arbitrary scope boundary: behaviours a standalone-no-auth
+mongod does not perform are *out because the oracle itself does not perform them* (the differential
+would fail to even set them up), not because we chose to cap. Full parity, bounded by the oracle.
+
+## 3. `wire` — framing + handshake + transport
+
+**Framing.** 16-byte header (`messageLength, requestID, responseTo, opCode`) + body. Opcodes
+(`rpc/message.h:53`): `dbMsg=2013` (OP_MSG, all post-handshake traffic), `dbQuery=2004`/OP_REPLY
+(handshake only), `dbCompressed=2012`. OP_MSG (`rpc/op_msg.h`): flag bits `kChecksumPresent` (`:79`),
+`kMoreToCome` (`:80`), `kExhaustAllowed`; sections kind-0 (body doc) + kind-1 (document sequence —
+the batched `documents`/`updates`/`deletes` arrays of write commands).
+
+**Handshake (driver-verified).** The **first** frame on every connection is a legacy **OP_QUERY
+`hello`** → answered with OP_REPLY; every subsequent frame is OP_MSG↔OP_MSG. Hello reply must carry
+`ok:1, helloOk:true, isWritablePrimary:true, minWireVersion:0, maxWireVersion:25` (overlap the
+driver's `[8,25]`), `maxBsonObjectSize` (16 MiB), `maxMessageSizeBytes` (48 MB), `maxWriteBatchSize`
+(100000), `logicalSessionTimeoutMinutes`, `localTime`.
+
+**Transport (moncko-specific, architecture §1).** A `ContextDialer` whose `DialContext` returns one
+end of a `net.Pipe`; moncko serves the other end in a per-connection goroutine. The driver's pool and
+monitor each dial their own connection. **The serve loop is the single transport chokepoint** — the
+one place connection-level fault injection attaches later.
+
+**Faithful narrowing (negotiated-off, not caps).** Advertise no `compression` → never receive
+OP_COMPRESSED. Checksum optional/negotiated-off → not produced. Omit `setName`/`hosts`/`msg` →
+driver classifies **Standalone**; omit `topologyVersion` → polling monitor (no exhaust, `kExhaustAllowed`
+moot).
+
+## 4. The complete command surface (define ALL; implement incrementally)
+
+Command = the **first key** of the OP_MSG body, dispatched through one `handleCommand(ctx, cmd) →
+reply` chokepoint (mongo's `CommandRegistry`/`findCommand`, `db/commands.h:1494,1510`). The registry
+defines the **whole** standalone surface up front; each command flips from `Planned`→`Implemented`
+without redefining the set. Unknown command → loud **`CommandNotFound`**.
+
+**4a. Standalone user commands — full-parity target (the defined set):**
+- *Handshake/diagnostic:* `hello`/`isMaster`, `ping`, `buildInfo`, `serverStatus`, `hostInfo`,
+  `connectionStatus`, `whatsmyuri`, `getParameter`, `getLog`, `listDatabases`, `dbStats`, `collStats`,
+  `dataSize`, `explain`, `validate`.
+- *Reads:* `find`, `getMore`, `killCursors`, `count`, `distinct`, `aggregate`, `listCollections`,
+  `listIndexes`.
+- *Writes:* `insert`, `update`, `delete`, `findAndModify`, `bulkWrite`.
+- *DDL:* `create`, `drop`, `dropDatabase`, `createIndexes`, `dropIndexes`, `renameCollection`,
+  `collMod`, `convertToCapped`, `reIndex`, `createSearchIndexes`†.
+- *Session:* `endSessions`/`killSessions`/`refreshSessions` (single-node no-op acks where the oracle
+  treats them so).
+
+**4b. Not in the standalone-oracle surface (faithful N=1 collapse — the oracle rejects them too):**
+multi-document transactions (`startTransaction`/`commit`/`abort` — require a replica set), change
+streams (`$changeStream`/oplog), all `ReplSet*`/`ConfigSvr*`/`Cluster*`/`Shard*` and internal-cluster
+commands. **Authentication** (`saslStart`/`saslContinue`/`authenticate`/`logout`/`createUser`…) is out
+because the oracle runs **no `--auth`** and moncko issues **unauthenticated** connections — a matched
+oracle posture, not a missing feature. A different oracle config (replica set / `--auth`) would be a
+different contract, decided then.
+
+**4c. External-engine deferrals (opted-partial, loud — architecture §6):** the **JavaScript runtime**
+(`mapReduce`, `$where`, `$function`, `$accumulator`, `$_internalJsEmit`), **full-text** (`$text`,
+text indexes), **geo** (`$near`/`$geo*`, `2dsphere`), **Atlas `$search`/`createSearchIndexes`†**
+(external Lucene/`mongot`), **FLE** (`compactStructuredEncryptionData`…). Each loud-fails on contact.
+
+**Implementation order (not a redefinition):** first the connect-and-round-trip vertical that *can't
+fail* a driver session — `hello`/`isMaster`, `ping`, `buildInfo` (+ `endSessions` no-op) — then
+`insert` and `find`. Everything else lands against the already-defined registry.
+
+### 4d. Argument validation — the no-silent-field seam
+Every command-document field is classified at the chokepoint *before* the handler, from one
+declarative registry, so no field is ever silently dropped — five buckets:
+1. **generic** (driver bookkeeping: `$db`, `lsid`, `$clusterTime`, `readConcern`, `writeConcern`,
+   `maxTimeMS`, `comment`, `apiVersion`…) → accepted (oracle does too);
+2. **honored** (the args the command acts on);
+3. **ignored-benign** — *only* if ignoring cannot change an observable result;
+4. **unsupported** — a field the oracle honors that changes results and we can't replicate faithfully
+   (`collation`, `hint`, `returnKey`, `showRecordId`, command-level `let`…) → **loud error** (the
+   trichotomy: refuse, never silently wrong);
+5. **unknown** → **`40415 IDLUnknownField`**, exactly as the oracle.
+
+## 5. Cursors — the full batching algorithm (not single-batch)
+
+A cursor registry maps `cursorId (int64) → cursor state {ns, remaining iterator, batchSize, createdAt}`.
+- **`find`/`aggregate`** produce a result iterator, then emit the **first batch**: fill until
+  `batchSize` docs (if given) else the default **101 documents** *or* the **16 MiB** message cap,
+  whichever first. If the iterator is exhausted by the first batch (or `singleBatch:true`/`limit`
+  negative) → `cursor.id = 0` (closed inline); else register a non-zero `id`.
+  Reply: `{cursor:{id, ns, firstBatch:[…]}, ok:1}` (`db/query/cursor_response.h:169`).
+- **`getMore {getMore:id, collection, batchSize?}`** → next batch (fill until `batchSize` else 16 MiB
+  cap), `{cursor:{id, ns, nextBatch:[…]}}`; `id=0` when the iterator drains.
+- **`killCursors {killCursors, cursors:[ids]}`** → frees them, reports `cursorsKilled`/`cursorsNotFound`.
+- **Lifecycle:** idle cursors expire after `logicalSessionTimeoutMinutes` (or are freed on session
+  end); a `getMore` on an unknown/expired id → `CursorNotFound (43)`. `tailable`/`awaitData` →
+  unsupported-loud (require a capped-collection/oplog model the standalone surface may add later, but
+  *defined* as their own behaviour, not silently ignored).
+
+## 6. `store` — data structures, write-path, costs
+
+**Structures.** `Store → map[db]→map[coll]→*collection`. A `collection` holds documents as
+**byte-faithful raw BSON** (architecture §2.1 — insert bytes == find bytes; decode-on-demand for
+matching/eval) in an **insertion-ordered slice** (natural order) plus an **`_id → slot` index**
+(hash) for point lookup and duplicate detection. (Secondary indexes attach here when `createIndexes`
+lands; the natural-order slice + `_id` index is the floor.)
+
+**Write path (single chokepoint).**
+- `insert`: per doc — generate `_id` (deterministic OID source) if absent; validate `_id` type
+  (not array/regex; "the '_id' value cannot be of type X"); dup-key check via the `_id` index →
+  `11000 DuplicateKey`; append + index. Cost: O(1) amortized/doc; dup-check O(1).
+- `update`: scan to matched set (query AST), apply update (update AST — operator-doc or pipeline
+  form), enforce `_id` immutability, conflicting-path rejection (`40`), `multi` semantics, `upsert`.
+- `delete`: scan to matched set, remove (`limit:0|1`), reindex slots.
+- `findAndModify`: single matched doc, update/remove, return pre/post image.
+- Result shapes: `n`, `nModified`, `upserted`, `writeErrors[{index,code,errmsg}]`,
+  `writeConcernError` (n/a single-node).
+- Cost: `find`/`update`/`delete` scan O(n) with decode-on-demand (only touched fields decoded);
+  `_id`-equality fast path uses the index. (Index-aware planning is a later refinement, *defined*
+  here as where it slots in.)
+
+**moncko-specific (architecture §1):** deterministic **clock** + **ObjectID** sources (reproducible
+runs), a `Reset` test hook, and the **command/transport fault hooks**.
+
+## 7. Spec-first collapse-check
+
+`canonical = MongoDB Wire Protocol + Handshake/SDAM + command reference; contract = framed messages,
+OP_MSG post-handshake, first-key command dispatch, full cursor/getMore batching, a standalone
+single-node server; mechanism = OP_MSG + handshake-only OP_QUERY over an in-process net.Pipe, single
+in-memory store; collapse-check = faithful N=1 against the standalone-no-auth oracle — the oracle's
+own config bounds the surface (replica-set/txn/sharding/auth absent because the oracle is absent of
+them), compression/checksum negotiated-off. Not finer (advertise no capability we don't honor), not
+coarser, not foreclosing (replica-set/auth would be a different oracle config + contract, additive).`
+
+## 8. Cut C relationship + generated-value handling (decision #4)
+
+This boundary makes the symmetric two-client differential real. One corner it surfaces:
+**server-generated values diverge** between backends — split into (a) **protocol envelope** (cursor
+`id`, `$clusterTime`, `operationTime`, `topologyVersion`) and (b) **generated payload** (omitted
+`_id`→OID, `$$NOW`/`$currentDate`/`Timestamp()`). **Principle (pin now):** the byte-differential
+**never** normalizes payload bytes generically (generic normalization can mask a real divergence —
+the one forbidden outcome); instead it **controls inputs** (supply explicit `_id`; avoid
+nondeterministic generators except where they are the behaviour under test) and **strips the
+envelope** (transport/topology metadata, not under test). Where generation *is* under test, a
+per-field **structural compare-mode** asserts shape (type/constraints), flagged explicitly. Mechanism
+(the compare-mode plumbing) lands at Cut C; this layer only exposes the deterministic sources.
+
+## 9. Open questions
+1. **Decision #4 mechanism** — pin "control + strip + per-field structural mode" at Cut C (principle
+   already fixed: no generic payload normalization).
+2. **Per-command arg-validation bucketing** — the *registry shape* is defined here; each command's
+   exact field classification is filled as that command lands (against the oracle).
+3. **`explain`** parity depth — the oracle emits a planner/executor tree moncko has no equivalent for;
+   define how much of `explain` is parity vs structurally-stubbed (it is a defined command, not
+   skipped).
+
+## References (mongo v8.0 + driver)
+- `src/mongo/rpc/{message.h,op_msg.h,protocol.h}` — framing, OP_MSG, opcodes.
+- `src/mongo/db/commands.h` — `Command`, `CommandRegistry`, `findCommand`.
+- `src/mongo/db/query/cursor_response.h` — cursor reply shape.
+- `mongo-driver/v2` — `options.ContextDialer`, handshake/`NewServerDescription` field expectations.
+- POC corner-maps (old repo, re-verify not port): `docs/specs/{wire-codec,connection-handshake,commands-cursors}.md`, `internal/{wire,server,store}`.

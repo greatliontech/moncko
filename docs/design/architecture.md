@@ -309,6 +309,13 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
   exceptions, never an arbitrary cap. `unimplemented-loud` is a temporary state en route to parity;
   `opted-partial` is reserved for behaviour needing an external engine we deliberately don't embed.
   Decimal128 is verified-parity (built), not opted out.
+- **The oracle config bounds the surface.** Our oracle is `mongo:8.0` as a **standalone, no `--auth`**.
+  Behaviour that config does not exhibit (replica sets, multi-document transactions, change streams,
+  sharding, authentication) is out *because the oracle is — the differential would fail to set it up*
+  — not because we capped it; a different oracle config (replica set / `--auth`) is a different
+  contract, added then. **Define the whole surface up front; implement incrementally** — never narrow
+  the *definition* to a subset (that foreclosure is how we miss things). Subsetting is allowed only
+  in *implementation order*, against a complete definition.
 - **Opted-partials, explicit & loud** — behaviour requiring an external engine we don't embed: the
   **JavaScript runtime** (`$where`, `$function`, `$accumulator`, `$_internalJsEmit`/mapReduce) and
   **Atlas `$search`** (an external Lucene service). Each loud-fails on contact. *(Open: the regex
