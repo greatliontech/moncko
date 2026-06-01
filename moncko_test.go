@@ -87,3 +87,24 @@ func TestUnknownCommandIsLoud(t *testing.T) {
 		t.Errorf("code = %d, want %d (CommandNotFound)", ce.Code, mongoerr.CodeCommandNotFound)
 	}
 }
+
+// TestRecognizedCommandIsUnsupported: a real MongoDB command moncko recognizes but has not yet
+// implemented errors loudly and *distinctly* from an unknown command — it must not claim the command
+// doesn't exist (which would diverge from mongod), and must not silently succeed.
+func TestRecognizedCommandIsUnsupported(t *testing.T) {
+	cli := testClient(t)
+	err := cli.Database("test").RunCommand(ctx(t), bson.D{{Key: "find", Value: "c"}}).Err()
+	if err == nil {
+		t.Fatal("expected an error for an unimplemented command, got nil")
+	}
+	var ce mongo.CommandError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected mongo.CommandError, got %T: %v", err, err)
+	}
+	if ce.Code == int32(mongoerr.CodeCommandNotFound) {
+		t.Errorf("recognized command 'find' returned CommandNotFound; want a distinct not-supported code")
+	}
+	if ce.Code != int32(mongoerr.CodeCommandNotSupported) {
+		t.Errorf("code = %d, want %d (CommandNotSupported)", ce.Code, mongoerr.CodeCommandNotSupported)
+	}
+}

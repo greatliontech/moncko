@@ -53,5 +53,12 @@ func CommandNotFound(name string) *CommandError {
 	return Newf(CodeCommandNotFound, "no such command: '%s'", name)
 }
 
+// CommandNotSupported is the loud error for a command moncko recognizes (a real MongoDB command)
+// but does not implement — distinct from CommandNotFound, which is for commands that do not exist.
+// It is never a wrong result and is never shipped as parity; it marks the unimplemented-loud state.
+func CommandNotSupported(name string) *CommandError {
+	return Newf(CodeCommandNotSupported, "moncko: command '%s' is recognized but not yet implemented", name)
+}
+
 // Internal wraps an unexpected failure (e.g. a reply that fails to marshal).
 func Internal(msg string) *CommandError { return New(CodeInternalError, msg) }
