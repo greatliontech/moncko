@@ -91,8 +91,13 @@ fail* a driver session — `hello`/`isMaster`, `ping`, `buildInfo` (+ `endSessio
 `insert` and `find`. Everything else lands against the already-defined registry.
 
 ### 4d. Argument validation — the no-silent-field seam
-Every command-document field is classified at the chokepoint *before* the handler, from one
-declarative registry, so no field is ever silently dropped — five buckets:
+Every command-document field is classified so no field is ever silently dropped. This is an
+**outcome contract** of five buckets, realized **intrinsically** — each command parses and validates
+its own arguments (architecture §3: parsing is validation), so an unknown field surfaces `40415`
+because the command's own parser rejects it. It is **not** a separate up-front classification
+registry: that bolted-on "second walker" is exactly the POC coupling §3 dissolves. Generic-field
+skipping (bucket 1) is the one cross-command concern and may live in a small shared helper;
+everything else is owned by the command, where its arguments are read. The five buckets:
 1. **generic** (driver bookkeeping: `$db`, `lsid`, `$clusterTime`, `readConcern`, `writeConcern`,
    `maxTimeMS`, `comment`, `apiVersion`…) → accepted (oracle does too);
 2. **honored** (the args the command acts on);

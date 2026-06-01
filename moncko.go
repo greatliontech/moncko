@@ -1,0 +1,60 @@
+// Package moncko is an in-process MongoDB mock you can trust: drop it in where a real mongod would
+// be, and it behaves identically — or it fails loudly. It targets MongoDB 8.0 LTS and is verified by
+// a differential against the real server (see docs/design/). This package is the public surface; the
+// engine lives under internal/.
+package moncko
+
+import (
+	"time"
+
+	"github.com/greatliontech/moncko/internal/command"
+	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// Server is an in-process moncko instance. A consumer obtains a connected *mongo.Client via Client()
+// (or wires the in-process Dialer into their own client options); no network port is opened.
+type Server struct {
+	transport *wire.Transport
+	clock     func() time.Time
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithClock sets the deterministic time source backing server-generated time (the handshake
+// localTime today; generated dates/timestamps as those land). Defaults to time.Now.
+func WithClock(clock func() time.Time) Option {
+	return func(s *Server) { s.clock = clock }
+}
+
+// New constructs a Server.
+func New(opts ...Option) *Server {
+	s := &Server{}
+	for _, o := range opts {
+		o(s)
+	}
+	disp := command.New(s.clock)
+	s.transport = &wire.Transport{Handle: disp.Handle}
+	return s
+}
+
+// Dialer returns the in-process dialer (an options.ContextDialer): each DialContext serves one
+// connection over an in-memory net.Pipe.
+func (s *Server) Dialer() wire.Dialer { return s.transport.Dialer() }
+
+// Client connects a mongo driver to this server in-process and returns it. The host is a placeholder
+// the dialer ignores; directConnection keeps it a plain standalone.
+func (s *Server) Client() (*mongo.Client, error) {
+	opts := options.Client().
+		SetHosts([]string{"127.0.0.1:27017"}).
+		SetDirect(true).
+		SetDialer(s.transport.Dialer()).
+		SetServerSelectionTimeout(5 * time.Second)
+	return mongo.Connect(opts)
+}
+
+// Close releases server resources. Per-connection serve goroutines exit on pipe EOF when their
+// driver disconnects, so this is currently a no-op; it exists for forward compatibility.
+func (s *Server) Close() error { return nil }
