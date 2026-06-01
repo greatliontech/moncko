@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/greatliontech/moncko"
 	"github.com/testcontainers/testcontainers-go"
@@ -66,7 +67,11 @@ type backends struct {
 func dialBackends(t *testing.T) *backends {
 	t.Helper()
 	ctx := context.Background()
-	oracle, err := mongo.Connect(options.Client().ApplyURI(oracleURI))
+	// Bound server selection so a dead oracle surfaces in seconds, not the 30s default: the differential
+	// helpers latch oracleDown on the first such infrastructure error and abort the run with a clear
+	// message instead of stacking 30s timeouts into a -timeout hang. moncko is in-process, so only the
+	// oracle client can incur this.
+	oracle, err := mongo.Connect(options.Client().ApplyURI(oracleURI).SetServerSelectionTimeout(5 * time.Second))
 	if err != nil {
 		t.Fatalf("connect oracle: %v", err)
 	}

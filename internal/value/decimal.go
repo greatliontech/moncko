@@ -11,7 +11,8 @@ import (
 // d128 reconstructs the driver's Decimal128 from the raw bits, for its decode/classify helpers.
 func (d Decimal) d128() bson.Decimal128 { return bson.NewDecimal128(d.H, d.L) }
 
-func (d Decimal) isNaN() bool { return d.d128().IsNaN() }
+// IsNaN reports whether the decimal is a NaN.
+func (d Decimal) IsNaN() bool { return d.d128().IsNaN() }
 
 // infSign returns +1 for +Inf, -1 for -Inf, 0 for finite (driver IsInf returns the same).
 func (d Decimal) infSign() int { return d.d128().IsInf() }
@@ -31,12 +32,45 @@ func (d Decimal) rat() *big.Rat {
 	return r.Quo(r, new(big.Rat).SetInt(pow))
 }
 
+// Int64Trunc returns the decimal truncated toward zero as an int64, and whether the value is finite
+// and representable as an int64 — mongo's representAs<long long>(round(kRoundTowardZero)) used by the
+// $mod matcher (matcher/expression_leaf.cpp). NaN, ±Inf, and out-of-range magnitudes return (0, false).
+func (d Decimal) Int64Trunc() (int64, bool) {
+	if d.IsNaN() || d.infSign() != 0 {
+		return 0, false
+	}
+	r := d.rat()
+	// big.Int.Quo is truncated (toward-zero) division; Num/Denom are exact, so this is round-to-zero.
+	q := new(big.Int).Quo(r.Num(), r.Denom())
+	if !q.IsInt64() {
+		return 0, false
+	}
+	return q.Int64(), true
+}
+
+// Int64Exact returns the decimal as an int64 only when it is finite, integral, and representable as
+// an int64, and whether it qualifies — mongo's $bits acceptance test (a NaN/±Inf, non-integral, or
+// out-of-range NumberDecimal is not a $bits target, matcher/expression_leaf.cpp).
+func (d Decimal) Int64Exact() (int64, bool) {
+	if d.IsNaN() || d.infSign() != 0 {
+		return 0, false
+	}
+	r := d.rat()
+	if !r.IsInt() { // denominator != 1 → has a fractional part
+		return 0, false
+	}
+	if !r.Num().IsInt64() {
+		return 0, false
+	}
+	return r.Num().Int64(), true
+}
+
 // compareDecimals ports compare_numbers.h compareDecimals (v8.0): numeric order for finite/±Inf,
 // then NaN rules — a NaN sorts below every non-NaN, and NaN==NaN. (mongo calls Intel isGreater/
 // isLess first, which are false for NaN, then the NaN checks; finite/Inf is the exact value order.)
 func compareDecimals(l, r Decimal) int {
-	if l.isNaN() || r.isNaN() {
-		return nanOrder(l.isNaN(), r.isNaN())
+	if l.IsNaN() || r.IsNaN() {
+		return nanOrder(l.IsNaN(), r.IsNaN())
 	}
 	if li, ri := l.infSign(), r.infSign(); li != 0 || ri != 0 {
 		return cmp.Compare(li, ri) // +Inf > finite(0) > -Inf
@@ -48,8 +82,8 @@ func compareDecimals(l, r Decimal) int {
 // inexact-flag trick computes the exact value order for finite operands, which is exactly an exact
 // rational comparison; NaN/±Inf get the same rules as compareDoubles (NaN lowest).
 func compareDecimalToDouble(d Decimal, f float64) int {
-	if d.isNaN() || math.IsNaN(f) {
-		return nanOrder(d.isNaN(), math.IsNaN(f))
+	if d.IsNaN() || math.IsNaN(f) {
+		return nanOrder(d.IsNaN(), math.IsNaN(f))
 	}
 	di := d.infSign()
 	fi := 0
@@ -68,7 +102,7 @@ func compareDecimalToDouble(d Decimal, f float64) int {
 // compareDecimalToInt64 compares a decimal to an int/long, which mongo converts exactly to a decimal
 // (compareDecimalToInt/Long → compareDecimals). An int is never NaN/Inf.
 func compareDecimalToInt64(d Decimal, n int64) int {
-	if d.isNaN() {
+	if d.IsNaN() {
 		return -1 // a decimal NaN sorts below any finite number
 	}
 	if s := d.infSign(); s != 0 {

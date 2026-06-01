@@ -49,6 +49,8 @@ var commandFields = map[string]fieldSet{
 		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"),
 	"delete": newFieldSet("deletes", "bypassDocumentValidation", "ordered", "stmtIds",
 		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"),
+	"update": newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
+		"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"),
 	"create": newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",

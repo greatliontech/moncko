@@ -1,0 +1,194 @@
+package command
+
+import (
+	"strings"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/query"
+	"github.com/greatliontech/moncko/internal/store"
+	"github.com/greatliontech/moncko/internal/update"
+	"github.com/greatliontech/moncko/internal/value"
+	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// update applies each statement's update to the documents its filter matches and replies
+// {n, nModified, upserted?, writeErrors?, ok}. n counts matched documents plus upserted inserts;
+// nModified counts documents whose stored value actually changed (mongod's update command).
+func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
+	ns := nsOf(req.Body, "update")
+	stmts, err := updateStatements(req)
+	if err != nil {
+		return nil, err
+	}
+	ordered := boolDefault(req.Body, "ordered", true)
+	n, nModified := 0, 0
+	var werrs, upserted bson.A
+	for i, st := range stmts {
+		res, werr := d.applyUpdate(ns, st)
+		if werr != nil {
+			werrs = append(werrs, bson.D{{Key: "index", Value: int32(i)}, {Key: "code", Value: int32(werr.Code)}, {Key: "errmsg", Value: werr.Message}})
+			if ordered {
+				break
+			}
+			continue
+		}
+		n += res.Matched
+		nModified += res.Modified
+		if res.UpsertedID != nil {
+			n++ // the upsert-inserted document counts toward n
+			idrv, err := encodeValue(res.UpsertedID)
+			if err != nil {
+				return nil, err
+			}
+			upserted = append(upserted, bson.D{{Key: "index", Value: int32(i)}, {Key: "_id", Value: idrv}})
+		}
+	}
+	reply := bson.D{{Key: "n", Value: int32(n)}, {Key: "nModified", Value: int32(nModified)}}
+	if len(upserted) > 0 {
+		reply = append(reply, bson.E{Key: "upserted", Value: upserted})
+	}
+	if len(werrs) > 0 {
+		reply = append(reply, bson.E{Key: "writeErrors", Value: werrs})
+	}
+	return append(reply, bson.E{Key: "ok", Value: float64(1)}), nil
+}
+
+type updateStmt struct {
+	q      bson.Raw
+	u      bson.RawValue
+	multi  bool
+	upsert bool
+}
+
+// updateStatements gathers the `updates` statements (document sequence + inline array).
+func updateStatements(req *wire.Request) ([]updateStmt, error) {
+	raws := append([]bson.Raw(nil), req.Sequences["updates"]...)
+	if rv, err := req.Body.LookupErr("updates"); err == nil {
+		arr, ok := rv.ArrayOK()
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'update.updates' is the wrong type, expected array")
+		}
+		elems, err := bson.Raw(arr).Elements()
+		if err != nil {
+			return nil, mongoerr.Internal("malformed updates array")
+		}
+		for _, e := range elems {
+			doc, ok := e.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "each element of 'updates' must be an object")
+			}
+			raws = append(raws, bson.Raw(doc))
+		}
+	}
+	stmts := make([]updateStmt, 0, len(raws))
+	for _, raw := range raws {
+		qDoc, ok := raw.Lookup("q").DocumentOK()
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'update.updates.q' is the wrong type, expected object")
+		}
+		stmts = append(stmts, updateStmt{
+			q:      bson.Raw(qDoc),
+			u:      raw.Lookup("u"),
+			multi:  boolFromRaw(raw.Lookup("multi")),
+			upsert: boolFromRaw(raw.Lookup("upsert")),
+		})
+	}
+	return stmts, nil
+}
+
+// applyUpdate compiles a statement's filter and update and applies it via the store. A malformed
+// filter or update is a per-statement write error (compiled at execution).
+func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, *mongoerr.CommandError) {
+	m, err := query.Parse(st.q)
+	if err != nil {
+		return store.UpdateResult{}, toCommandError(err)
+	}
+	upd, err := update.Parse(st.u)
+	if err != nil {
+		return store.UpdateResult{}, toCommandError(err)
+	}
+	pred := func(raw bson.Raw) (bool, error) {
+		doc, derr := value.FromRaw(raw)
+		if derr != nil {
+			return false, mongoerr.Internal("decode stored document: " + derr.Error())
+		}
+		return m.Matches(doc)
+	}
+	apply := func(doc *value.Document) error {
+		_, e := upd.Apply(doc, false)
+		return e
+	}
+	mkInsert := func() (bson.Raw, error) {
+		seed := equalitySeed(st.q)
+		if _, e := upd.Apply(seed, true); e != nil {
+			return nil, e
+		}
+		return seed.ToRaw()
+	}
+	return d.store.Update(ns, pred, apply, st.multi, st.upsert, mkInsert)
+}
+
+// equalitySeed builds the document an upsert insert starts from: the filter's top-level equality
+// fields ({field: <non-operator value>}). Operator clauses and $-prefixed/ dotted keys are skipped
+// (the common upsert case; richer seeding lands with the array operators).
+func equalitySeed(filter bson.Raw) *value.Document {
+	d := value.NewDocument()
+	if filter == nil {
+		return d
+	}
+	elems, err := filter.Elements()
+	if err != nil {
+		return d
+	}
+	for _, e := range elems {
+		k := e.Key()
+		if strings.HasPrefix(k, "$") || strings.Contains(k, ".") {
+			continue
+		}
+		if e.Value().Type == bson.TypeEmbeddedDocument && isOperatorDoc(e.Value()) {
+			continue
+		}
+		if v, derr := value.Decode(e.Value()); derr == nil {
+			d.Set(k, v)
+		}
+	}
+	return d
+}
+
+// isOperatorDoc reports whether rv is a document whose first field is a $-operator.
+func isOperatorDoc(rv bson.RawValue) bool {
+	doc, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	return len(elems) > 0 && strings.HasPrefix(elems[0].Key(), "$")
+}
+
+// boolFromRaw reads a bool-ish flag (bool/number); absent or other → false.
+func boolFromRaw(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeBoolean:
+		return rv.Boolean()
+	case bson.TypeInt32:
+		return rv.Int32() != 0
+	case bson.TypeInt64:
+		return rv.Int64() != 0
+	case bson.TypeDouble:
+		return rv.Double() != 0
+	default:
+		return false
+	}
+}
+
+// encodeValue renders a value.Value as a bson.RawValue (via the value codec) for inclusion in a reply.
+func encodeValue(v value.Value) (bson.RawValue, error) {
+	d := value.NewDocument()
+	d.Set("x", v)
+	raw, err := d.ToRaw()
+	if err != nil {
+		return bson.RawValue{}, mongoerr.Internal("encode value: " + err.Error())
+	}
+	return raw.Lookup("x"), nil
+}

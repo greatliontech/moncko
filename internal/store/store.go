@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"sort"
 	"strings"
 	"sync"
@@ -302,6 +303,83 @@ func (s *Store) RenameCollection(from, to string, dropTarget bool) *mongoerr.Com
 	}
 	tcolls[tname] = coll
 	return nil
+}
+
+// UpdateResult reports an update's outcome: documents matched, documents modified (whose stored bytes
+// changed), and — on an upsert insert — the _id of the inserted document.
+type UpdateResult struct {
+	Matched    int
+	Modified   int
+	UpsertedID value.Value
+}
+
+// Update applies apply to documents in ns matched by pred — every match if multi, else the first.
+// apply mutates a decoded copy; the document is re-encoded and stored, and counts as modified iff its
+// stored bytes change (the codec round-trips byte-exact, so a no-op update keeps the original bytes,
+// matching mongod's nModified). With upsert and no match, the document built by mkInsert is inserted
+// (its _id generated like a normal insert). Matching, mutation, and the upsert are atomic under the
+// write lock.
+func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) error, multi, upsert bool, mkInsert func() (bson.Raw, error)) (UpdateResult, *mongoerr.CommandError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res := UpdateResult{}
+	coll := s.collForRead(ns)
+	if coll != nil {
+		for i := range coll.docs {
+			match, err := pred(coll.docs[i].raw)
+			if err != nil {
+				return res, asErr(err)
+			}
+			if !match {
+				continue
+			}
+			res.Matched++
+			doc, derr := value.FromRaw(coll.docs[i].raw)
+			if derr != nil {
+				return res, mongoerr.Internal("decode stored document: " + derr.Error())
+			}
+			if aerr := apply(doc); aerr != nil {
+				return res, asErr(aerr)
+			}
+			raw, eerr := doc.ToRaw()
+			if eerr != nil {
+				return res, mongoerr.Internal("encode updated document: " + eerr.Error())
+			}
+			if !bytes.Equal(raw, coll.docs[i].raw) {
+				id, _ := doc.Get("_id")
+				coll.docs[i] = storedDoc{raw: raw, id: id}
+				res.Modified++
+			}
+			if !multi {
+				return res, nil
+			}
+		}
+	}
+	if res.Matched == 0 && upsert {
+		raw, err := mkInsert()
+		if err != nil {
+			return res, asErr(err)
+		}
+		stored, id, perr := s.prepareDoc(raw)
+		if perr != nil {
+			return res, perr
+		}
+		c := s.collForWrite(ns)
+		if c.hasID(id) {
+			return res, mongoerr.DuplicateKey(ns)
+		}
+		c.docs = append(c.docs, storedDoc{raw: stored, id: id})
+		res.UpsertedID = id
+	}
+	return res, nil
+}
+
+// asErr coerces a closure error to a *mongoerr.CommandError (matcher/update errors already are).
+func asErr(err error) *mongoerr.CommandError {
+	if ce, ok := err.(*mongoerr.CommandError); ok {
+		return ce
+	}
+	return mongoerr.Internal(err.Error())
 }
 
 // Reset clears all user data, returning the store to its freshly-constructed state — the system

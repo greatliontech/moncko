@@ -62,14 +62,22 @@ func collect(v value.Value, path []string, leafTraverse bool, out *[]value.Value
 			}
 			return
 		}
-		collect(fv, path[1:], leafTraverse, out)
+		// Descend. A missing or scalar intermediate means the dotted path cannot continue here; mongo's
+		// ElementPath yields a single Missing leaf for that (so {a.x: null} and {a.x: {$exists:false}}
+		// match a document whose a is absent or non-traversable), not zero candidates.
+		switch fv.(type) {
+		case *value.Document, value.Array:
+			collect(fv, path[1:], leafTraverse, out)
+		default:
+			*out = append(*out, value.Missing{})
+		}
 	case value.Array:
 		// non-leaf array: map the remaining path over each element
 		for _, e := range x {
 			collect(e, path, leafTraverse, out)
 		}
 	default:
-		// scalar / Missing with path remaining: no candidate
+		// scalar / Missing with path remaining (reached only via array-element traversal): no candidate
 	}
 }
 
@@ -149,9 +157,16 @@ func compareMatch(op cmpOp, e, rhs value.Value) bool {
 	return false
 }
 
+// isNaN reports whether v is a numeric NaN (double or decimal) — mongo's comparison NaN rules apply
+// to any numeric NaN, not just doubles.
 func isNaN(v value.Value) bool {
-	d, ok := v.(value.Double)
-	return ok && math.IsNaN(float64(d))
+	switch x := v.(type) {
+	case value.Double:
+		return math.IsNaN(float64(x))
+	case value.Decimal:
+		return x.IsNaN()
+	}
+	return false
 }
 
 // --- $in / $nin ---

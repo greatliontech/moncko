@@ -3,6 +3,7 @@ package query
 import (
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
@@ -334,11 +335,20 @@ func (n *elemMatchObject) Matches(doc *value.Document) (bool, error) {
 			continue
 		}
 		for _, e := range arr {
-			ed, ok := e.(*value.Document)
-			if !ok {
+			// mongo evaluates the sub-filter against every element that is itself an object or array
+			// (BSONElement::isABSONObj); a scalar element is skipped. An array element is viewed as a
+			// document with numeric-string keys (BSONElement::Obj()), so a non-numeric sub-path resolves
+			// to Missing rather than array-traversing (expression_array.cpp ElemMatchObject::matchesArray).
+			var root *value.Document
+			switch x := e.(type) {
+			case *value.Document:
+				root = x
+			case value.Array:
+				root = arrayAsDocument(x)
+			default:
 				continue
 			}
-			m, err := n.sub.Matches(ed)
+			m, err := n.sub.Matches(root)
 			if err != nil {
 				return false, err
 			}
@@ -348,6 +358,16 @@ func (n *elemMatchObject) Matches(doc *value.Document) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// arrayAsDocument views an array as a document with numeric-string field names ("0","1",…) — how
+// mongo exposes a non-document array element to an $elemMatch object sub-filter (BSONElement::Obj()).
+func arrayAsDocument(a value.Array) *value.Document {
+	d := value.NewDocument()
+	for i, e := range a {
+		d.Append(strconv.Itoa(i), e)
+	}
+	return d
 }
 
 type elemMatchValue struct {
@@ -459,7 +479,7 @@ func nonNegativeInt(rv bson.RawValue) (int, bool) {
 }
 
 // asInt64Trunc returns the integer part of a numeric value (truncated toward zero), and whether v is
-// numeric. Decimal is not yet handled.
+// numeric (and, for Decimal, representable as int64 — mongo's $mod representAs check).
 func asInt64Trunc(v value.Value) (int64, bool) {
 	switch x := v.(type) {
 	case value.Int32:
@@ -472,13 +492,18 @@ func asInt64Trunc(v value.Value) (int64, bool) {
 			return 0, false
 		}
 		return int64(math.Trunc(f)), true
+	case value.Decimal:
+		return x.Int64Trunc()
 	default:
 		return 0, false
 	}
 }
 
-// asUint64Bits returns the two's-complement bit pattern of an integer value for $bits. Non-integers
-// (and binary, not yet handled) yield false.
+// asUint64Bits returns the low-64-bit pattern of a $bits target value, and whether v is a target at
+// all (matcher/expression_leaf.cpp BitTestMatchExpression::matchesSingleElement). Targets: integers;
+// integral, in-int64-range double/decimal (NaN/±Inf, non-integral, or out-of-range yield no match);
+// and BinData (its first 8 bytes, little-endian — byte b, bit p%8). The generator stays within bit
+// positions [0,63] and ≤8-byte BinData, so the low 64 bits are exactly the testable surface.
 func asUint64Bits(v value.Value) (uint64, bool) {
 	switch x := v.(type) {
 	case value.Int32:
@@ -487,10 +512,28 @@ func asUint64Bits(v value.Value) (uint64, bool) {
 		return uint64(int64(x)), true
 	case value.Double:
 		f := float64(x)
-		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		if f >= 9223372036854775808.0 || f < -9223372036854775808.0 { // outside int64 range
+			return 0, false
+		}
+		if f != math.Trunc(f) { // non-integral
 			return 0, false
 		}
 		return uint64(int64(f)), true
+	case value.Decimal:
+		n, ok := x.Int64Exact()
+		if !ok {
+			return 0, false
+		}
+		return uint64(n), true
+	case value.Binary:
+		var bits uint64
+		for i := 0; i < len(x.Data) && i < 8; i++ {
+			bits |= uint64(x.Data[i]) << (8 * i)
+		}
+		return bits, true
 	default:
 		return 0, false
 	}

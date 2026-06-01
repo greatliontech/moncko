@@ -46,6 +46,18 @@ func (d *Document) Set(key string, val Value) {
 	d.fields = append(d.fields, field{key, val})
 }
 
+// Remove deletes the first field named key — its slot and all — reporting whether it existed. This is
+// the $unset semantics: the field is gone, not tombstoned.
+func (d *Document) Remove(key string) bool {
+	for i := range d.fields {
+		if d.fields[i].key == key {
+			d.fields = append(d.fields[:i], d.fields[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 // Append adds a (key, val) field unconditionally — used when building from BSON, where duplicate
 // field names are preserved verbatim rather than overwritten.
 func (d *Document) Append(key string, val Value) {
