@@ -1,0 +1,131 @@
+package command
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
+	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// find implements a match-all read: sort + skip + limit over the collection, returned as a cursor's
+// first batch. A non-empty filter or a projection is loud-unimplemented (the matcher and projection
+// are later layers); result-changing options moncko cannot yet honor are loud too — never silently
+// ignored. Filtering arrives with the query layer.
+func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
+	if filter := subDoc(req.Body, "filter"); filter != nil {
+		if elems, _ := filter.Elements(); len(elems) > 0 {
+			return nil, mongoerr.Unimplemented("query filters")
+		}
+	}
+	if subDoc(req.Body, "projection") != nil {
+		return nil, mongoerr.Unimplemented("projection")
+	}
+	for _, opt := range []string{"collation", "hint", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"} {
+		if present(req.Body, opt) {
+			return nil, mongoerr.Unimplemented("find option " + opt)
+		}
+	}
+
+	ns := nsOf(req.Body, req.Command)
+	docs := d.store.Find(ns)
+	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
+		if err := sortDocs(docs, sortSpec); err != nil {
+			return nil, err
+		}
+	}
+	docs = skipLimit(docs, intVal(req.Body, "skip"), intVal(req.Body, "limit"))
+
+	first, rest := splitBatch(docs, batchLimit(req.Body))
+	id := int64(0)
+	if len(rest) > 0 {
+		id = d.cursors.register(ns, rest)
+	}
+	return cursorReply("firstBatch", id, ns, first), nil
+}
+
+// cursorReply builds {cursor: {<batchField>: [...], id, ns}, ok: 1}. The batch documents are the
+// stored raw BSON, re-emitted verbatim (byte-faithful).
+func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D {
+	batch := bson.A{}
+	for _, raw := range docs {
+		batch = append(batch, raw)
+	}
+	return bson.D{
+		{Key: "cursor", Value: bson.D{
+			{Key: batchField, Value: batch},
+			{Key: "id", Value: id},
+			{Key: "ns", Value: ns},
+		}},
+		{Key: "ok", Value: float64(1)},
+	}
+}
+
+// sortDocs stably sorts docs in place by the sort spec ({field: ±1, …}); ties keep insertion order
+// (sort tie-break is a documented lib choice). Comparison is value.Compare; an absent sort field is
+// Missing (ordered per the canonical rank).
+func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
+	type key struct {
+		path []string
+		desc bool
+	}
+	elems, err := sortSpec.Elements()
+	if err != nil {
+		return mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
+	}
+	keys := make([]key, 0, len(elems))
+	for _, e := range elems {
+		dir := intVal(sortSpec, e.Key())
+		if dir != 1 && dir != -1 {
+			return mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
+		}
+		keys = append(keys, key{path: strings.Split(e.Key(), "."), desc: dir == -1})
+	}
+
+	var sortErr error
+	sort.SliceStable(docs, func(i, j int) bool {
+		for _, k := range keys {
+			ai := fieldValue(docs[i], k.path)
+			aj := fieldValue(docs[j], k.path)
+			c := value.Compare(ai, aj)
+			if c == 0 {
+				continue
+			}
+			if k.desc {
+				return c > 0
+			}
+			return c < 0
+		}
+		return false
+	})
+	return sortErr
+}
+
+// fieldValue decodes the value at the dotted path in raw, or Missing if absent/undecodable.
+func fieldValue(raw bson.Raw, path []string) value.Value {
+	rv, err := raw.LookupErr(path...)
+	if err != nil {
+		return value.Missing{}
+	}
+	v, derr := value.Decode(rv)
+	if derr != nil {
+		return value.Missing{}
+	}
+	return v
+}
+
+// skipLimit applies skip then limit. limit ≤ 0 means no limit.
+func skipLimit(docs []bson.Raw, skip, limit int64) []bson.Raw {
+	if skip > 0 {
+		if skip >= int64(len(docs)) {
+			return nil
+		}
+		docs = docs[skip:]
+	}
+	if limit > 0 && limit < int64(len(docs)) {
+		docs = docs[:limit]
+	}
+	return docs
+}

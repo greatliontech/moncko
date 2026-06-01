@@ -12,18 +12,6 @@ import (
 // with the real logic (and moving it to its own file, e.g. find.go, as it grows) — the dispatch
 // entry never changes.
 
-func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) getMore(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) killCursors(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
@@ -41,10 +29,6 @@ func (d *Dispatcher) listCollections(req *wire.Request) (bson.D, error) {
 }
 
 func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) insert(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 

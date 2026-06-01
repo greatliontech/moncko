@@ -60,5 +60,22 @@ func CommandNotSupported(name string) *CommandError {
 	return Newf(CodeCommandNotSupported, "moncko: command '%s' is recognized but not yet implemented", name)
 }
 
+// Unimplemented is the loud error for a recognized feature/option moncko does not yet handle (e.g.
+// a query filter before the matcher lands) — the unimplemented-loud state, never a wrong result.
+func Unimplemented(feature string) *CommandError {
+	return Newf(CodeCommandNotSupported, "moncko: %s is not yet implemented", feature)
+}
+
+// DuplicateKey is the E11000 error for inserting a document whose _id already exists in the
+// collection (the message text is non-contractual; the code is what parity pins).
+func DuplicateKey(ns string) *CommandError {
+	return Newf(CodeDuplicateKey, "E11000 duplicate key error collection: %s index: _id_", ns)
+}
+
+// CursorNotFound is returned by getMore for a cursor id that is unknown or already exhausted.
+func CursorNotFound(id int64) *CommandError {
+	return Newf(CodeCursorNotFound, "cursor id %d not found", id)
+}
+
 // Internal wraps an unexpected failure (e.g. a reply that fails to marshal).
 func Internal(msg string) *CommandError { return New(CodeInternalError, msg) }

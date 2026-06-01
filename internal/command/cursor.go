@@ -1,0 +1,130 @@
+package command
+
+import (
+	"sync"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+const (
+	defaultBatchSize = 101              // find's default firstBatch document count
+	maxBatchBytes    = 16 * 1024 * 1024 // a batch fills until this many cumulative bytes
+)
+
+// cursorRegistry holds open cursors — server state shared across connections, under its own lock. A
+// cursor id is a positive int64; id 0 in a reply means exhausted / no cursor.
+type cursorRegistry struct {
+	mu      sync.Mutex
+	next    int64
+	cursors map[int64]*cursorState
+}
+
+type cursorState struct {
+	ns        string
+	remaining []bson.Raw
+}
+
+func newCursorRegistry() *cursorRegistry {
+	return &cursorRegistry{cursors: map[int64]*cursorState{}}
+}
+
+// register stores a cursor over the remaining documents and returns its (non-zero) id.
+func (r *cursorRegistry) register(ns string, docs []bson.Raw) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.next++
+	id := r.next
+	r.cursors[id] = &cursorState{ns: ns, remaining: docs}
+	return id
+}
+
+// take returns the next batch for cursor id (up to limit documents / maxBatchBytes), its namespace,
+// whether the cursor is still alive afterward, and whether the id was found. An exhausted cursor is
+// removed.
+func (r *cursorRegistry) take(id int64, limit int) (batch []bson.Raw, ns string, alive, found bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.cursors[id]
+	if !ok {
+		return nil, "", false, false
+	}
+	batch, rest := splitBatch(cur.remaining, limit)
+	if len(rest) == 0 {
+		delete(r.cursors, id)
+		return batch, cur.ns, false, true
+	}
+	cur.remaining = rest
+	return batch, cur.ns, true, true
+}
+
+// remove drops a cursor, reporting whether it existed.
+func (r *cursorRegistry) remove(id int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.cursors[id]; ok {
+		delete(r.cursors, id)
+		return true
+	}
+	return false
+}
+
+// splitBatch returns the first batch (up to limit documents, and up to maxBatchBytes cumulative —
+// always at least one document) and the remainder.
+func splitBatch(docs []bson.Raw, limit int) (batch, rest []bson.Raw) {
+	if limit <= 0 || limit > len(docs) {
+		limit = len(docs)
+	}
+	n, bytes := 0, 0
+	for n < limit {
+		bytes += len(docs[n])
+		if n > 0 && bytes > maxBatchBytes {
+			break
+		}
+		n++
+	}
+	return docs[:n], docs[n:]
+}
+
+// batchLimit returns the requested first-batch document count: the command's batchSize, else 101.
+func batchLimit(body bson.Raw) int {
+	if bs := intVal(body, "batchSize"); bs > 0 {
+		return int(bs)
+	}
+	return defaultBatchSize
+}
+
+// getMore returns the next batch for a cursor: {cursor: {nextBatch, id, ns}, ok}. An unknown or
+// exhausted id is CursorNotFound (43).
+func (d *Dispatcher) getMore(req *wire.Request) (bson.D, error) {
+	id := intVal(req.Body, req.Command) // the getMore field carries the cursor id
+	batch, ns, alive, found := d.cursors.take(id, int(intVal(req.Body, "batchSize")))
+	if !found {
+		return nil, mongoerr.CursorNotFound(id)
+	}
+	newID := int64(0)
+	if alive {
+		newID = id
+	}
+	return cursorReply("nextBatch", newID, ns, batch), nil
+}
+
+// killCursors releases the listed cursors and reports the outcome.
+func (d *Dispatcher) killCursors(req *wire.Request) (bson.D, error) {
+	killed, notFound := bson.A{}, bson.A{}
+	for _, id := range int64Slice(req.Body, "cursors") {
+		if d.cursors.remove(id) {
+			killed = append(killed, id)
+		} else {
+			notFound = append(notFound, id)
+		}
+	}
+	return bson.D{
+		{Key: "cursorsKilled", Value: killed},
+		{Key: "cursorsNotFound", Value: notFound},
+		{Key: "cursorsAlive", Value: bson.A{}},
+		{Key: "cursorsUnknown", Value: bson.A{}},
+		{Key: "ok", Value: float64(1)},
+	}, nil
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/store"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -33,19 +34,21 @@ const (
 	versionModifier = 0
 )
 
-// Dispatcher serves commands. It holds moncko-specific sources (the deterministic clock backing the
-// handshake localTime); the store and other engine layers attach here as they land.
+// Dispatcher serves commands. It holds the store, the open-cursor registry, and the deterministic
+// clock backing the handshake localTime.
 type Dispatcher struct {
-	clock func() time.Time
+	clock   func() time.Time
+	store   *store.Store
+	cursors *cursorRegistry
 }
 
-// New returns a Dispatcher using clock for the handshake localTime (the deterministic time source,
-// architecture §1). If clock is nil, time.Now is used.
-func New(clock func() time.Time) *Dispatcher {
+// New returns a Dispatcher over st, using clock for the handshake localTime (the deterministic time
+// source, architecture §1). If clock is nil, time.Now is used.
+func New(clock func() time.Time, st *store.Store) *Dispatcher {
 	if clock == nil {
 		clock = time.Now
 	}
-	return &Dispatcher{clock: clock}
+	return &Dispatcher{clock: clock, store: st, cursors: newCursorRegistry()}
 }
 
 // handlerFunc runs one command: request → reply document. Every command is a method on *Dispatcher

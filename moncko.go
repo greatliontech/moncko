@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/greatliontech/moncko/internal/command"
+	"github.com/greatliontech/moncko/internal/store"
 	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -18,6 +20,8 @@ import (
 type Server struct {
 	transport *wire.Transport
 	clock     func() time.Time
+	newID     func() bson.ObjectID
+	store     *store.Store
 }
 
 // Option configures a Server.
@@ -29,13 +33,23 @@ func WithClock(clock func() time.Time) Option {
 	return func(s *Server) { s.clock = clock }
 }
 
+// WithObjectIDSource sets the source of server-generated _id values for inserts that omit one (the
+// deterministic ObjectID source, architecture §1). Defaults to bson.NewObjectID.
+func WithObjectIDSource(newID func() bson.ObjectID) Option {
+	return func(s *Server) { s.newID = newID }
+}
+
 // New constructs a Server.
 func New(opts ...Option) *Server {
 	s := &Server{}
 	for _, o := range opts {
 		o(s)
 	}
-	disp := command.New(s.clock)
+	if s.newID == nil {
+		s.newID = bson.NewObjectID
+	}
+	s.store = store.New(s.newID)
+	disp := command.New(s.clock, s.store)
 	s.transport = &wire.Transport{Handle: disp.Handle}
 	return s
 }
