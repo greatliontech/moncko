@@ -30,27 +30,40 @@ Committed sketches:
 
 Resolved during this phase (folded into `architecture.md`): **full parity is the default** (§0/§6 scope reframe — only external-engine behaviour is opted-partial; Decimal128 is parity); the `Expr`/`MatchExpr` node interface (exported `Eval`/`Matches` + `Optimize` methods, sealed by an unexported marker, `isConst` dropped).
 
+## Build progress
+
+Building incrementally behind the differential. Landed (newest first):
+- **Cut C — the differential harness** (`internal/mongotest`): hermetic property tests (`Compare`
+  total-order; codec byte-stable round-trip, rapid + shrinking) + the **live symmetric two-client
+  differential** (real `mongo:8.0` via testcontainers, digest-pinned; `MONCKO_MONGO_URI` override;
+  `//go:build conformance`). Value ordering + round-trip verified byte-exact against real mongo.
+- **C.2 — store + read/write** (`internal/store`): byte-faithful in-memory store (RWMutex), `insert`
+  (deterministic `_id`, dup-key 11000), `find` (match-all + sort via `value.Compare` + skip/limit +
+  full cursor batching), `getMore`, `killCursors`. Non-empty filter / projection are loud
+  `Unimplemented` until the matcher/projection land.
+- **Command surface fully defined** (`internal/command`): every standalone command is a method on
+  `*Dispatcher`; implemented ones run, the rest return `CommandNotSupported` (distinct from
+  `CommandNotFound`). Implement = fill a method body.
+- **C.1 — connect-and-ping vertical** (`internal/wire`, `internal/command`, `internal/mongoerr`,
+  public `moncko.Server`): OP_MSG/OP_QUERY codec + in-process `net.Pipe` transport + handshake.
+
 ## Next
 
-**Design phase complete — the whole map (4 layers + the harness) is sketched.** Next is the **first
-build: Cut C** ([`testing.md`](testing.md)):
-1. **Cut C — the harness + the minimal vertical it drives, co-built** (`testing.md` §2): the
-   `net.Pipe`+`ContextDialer` transport + handshake + `ping`/`buildInfo`/`insert`/`find`(+`sort`), and
-   the symmetric two-client differential primitive + contract-relevant-projection oracle +
-   `genValue`/`genDocument` + the no-oracle property tests. This subsumes/retires `numeric_diff_test.go`.
-   Then the recorded corpus + digest-key + build-tag split.
-2. **Build incrementally behind the differential** (architecture.md §7) — `expr` → `query` → `pipeline`
-   → `command` breadth, each growing the generator suite + per-operator assertion sets, against the
-   complete definitions in the sketches (define ALL, implement incrementally). Build-start checkpoints
-   below.
+- **`query` (the matcher)** — the match-expression framework + its define-fully operator pass (every
+  match operator a node; unimplemented → loud) + real `find` filters, differentially verified against
+  the harness. Then `expr`, `pipeline`, `command` breadth — each growing the harness's generators +
+  per-operator assertion sets, against the complete definitions in the sketches.
 
-**Build rhythm shift:** Cut C is the **first code**. From here the cadence is change-set commits (brief
-plan → implement → adversarial review loop per chunk → commit when asked), not doc commits.
+**Build-start checkpoints** (apply per layer as it lands):
+- **value-readiness audit** — confirm `value` exposes what `expr`/`query` need (`CoerceToBool`,
+  numeric promotion, `Document`/`Array` traversal accessors, the `$type` set). Additions, not a reshape.
+- **operator-declaration facility** — one facility shared by `expr`+`query` (arity/operand-shape +
+  traversal); start concrete, extract a declarative spec only once several real operators prove the
+  duplication (`expr.md` §7).
+- **`internal/value` breadth** — the recorded corpus / digest-keyed hermetic replay (the harness's
+  corpus half is still to build) + binary-subtype2.
 
-Then build incrementally behind the differential (architecture.md §7), starting with `expr`. **Build-start checkpoints:**
-- **value-readiness audit** (at `expr` build-start) — confirm `value` exposes what `expr`/`query` need (`CoerceToBool`, numeric promotion, `Document`/`Array` traversal accessors, the `$type` set). Additions, not a reshape — the value model is source-grounded + differentially confirmed.
-- **operator-declaration facility** — one facility shared by `expr`+`query` (arity/operand-shape + traversal); start concrete (structs + shared bases/helpers), extract a declarative spec only once several real operators prove the duplication. See `expr.md` §7.
-- **`internal/value` breadth** — full ordering/round-trip property tests + binary-subtype2, via the harness.
+**Build rhythm:** change-set commits (brief plan → implement → tests/differential → commit when asked).
 
 ## How we work (KEEP THIS)
 
