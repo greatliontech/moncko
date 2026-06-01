@@ -36,10 +36,6 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
-func (d *Dispatcher) delete(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }

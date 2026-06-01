@@ -182,6 +182,41 @@ func (s *Store) Find(ns string) []bson.Raw {
 	return out
 }
 
+// Delete removes documents in ns matched by pred. With deleteAll, every match is removed; otherwise
+// only the first in natural (insertion) order. It returns the number removed. pred is evaluated under
+// the write lock against each stored document (the caller's closure decodes + matches). A single
+// delete statement is atomic: if pred errors mid-scan, NOTHING is deleted (the statement rolls back,
+// as mongod's WiredTiger transaction does) and the error is returned. A missing database/collection
+// deletes nothing (no error, and none is created).
+func (s *Store) Delete(ns string, pred func(bson.Raw) (bool, error), deleteAll bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	coll := s.collForRead(ns)
+	if coll == nil {
+		return 0, nil
+	}
+	old := coll.docs
+	kept := make([]storedDoc, 0, len(old))
+	removed := 0
+	for i, doc := range old {
+		if removed > 0 && !deleteAll { // deleteOne: keep everything from here on
+			kept = append(kept, old[i:]...)
+			break
+		}
+		match, err := pred(doc.raw)
+		if err != nil {
+			return 0, err // roll back: leave the collection untouched
+		}
+		if match {
+			removed++
+			continue
+		}
+		kept = append(kept, doc)
+	}
+	coll.docs = kept // apply only after a clean scan
+	return removed, nil
+}
+
 // Reset clears all data (a moncko-specific test/harness hook, architecture §1).
 func (s *Store) Reset() {
 	s.mu.Lock()
