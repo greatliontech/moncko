@@ -19,11 +19,25 @@ Targeting **MongoDB 8.0 LTS** (oracle `mongo:8.0.x`; source clone at the `v8.0` 
 
 **Open corner:** `// TODO(binary-subtype2)` in `codec.go` — subtype-2's inner 4-byte length prefix (compared-length +4). Nail it when the harness exists.
 
-## Next (build order — see architecture.md §7)
+**Design phase (in progress).** Before building outward, we are producing source-grounded
+*shape-sketches* of the engine layers in `docs/design/`, so the testing harness (Cut C) is designed
+against real surfaces, not guesses. Committed sketches:
+- [`expr.md`](expr.md) — aggregation-expression AST (lifecycle parse=validate/optimize/eval, `name→ParseFn` dispatch, field-path/array corners, variables, constant-folding boundary).
+- [`query.md`](query.md) — match-expression AST (path-based + boolean; `ElementPath` array traversal; type-bracketed comparison; the `$expr`→`expr` seam).
 
-1. **Cut C — the proper differential harness** (the `numeric_diff_test.go` probe is its seed): a single parameterized "seed both, run op, compare (byte/set/error-code)" primitive; **`pgregory.net/rapid`** generators with shrinking; model-based/stateful for later; testcontainers `mongo:8.0.x`; all behind `//go:build conformance`. Live = source of truth + a digest-keyed recorded corpus for fast CI.
-2. **`internal/value` round-out** as the harness surfaces gaps (binary-subtype2, full ordering/round-trip property tests vs mongo).
-3. **`expr`** — the aggregation-expression AST (the deep core; parse=validate, optimize=constant-fold, eval). Then `query`, then `pipeline` (with the Document tombstone semantics), then `command` breadth, `fault`, the scope ledger + meta-test.
+Resolved during this phase (folded into `architecture.md`): **full parity is the default** (§0/§6 scope reframe — only external-engine behaviour is opted-partial; Decimal128 is parity); the `Expr`/`MatchExpr` node interface (exported `Eval`/`Matches` + `Optimize` methods, sealed by an unexported marker, `isConst` dropped).
+
+## Next
+
+**Finish the layer sketches, then revisit the harness on solid ground:**
+1. **`wire/command/store` drivable boundary** (next sketch) — what lets the differential drive moncko *as a server*; the last unknown blocking a real Cut C design.
+2. **`pipeline`** sketch — stages over the `Document` stream (incl. the tombstone semantics that close `agg-missing-field-tombstone`).
+3. **Revisit Cut C** — the differential harness, now designed against the sketched surfaces (single parameterized "seed both, run op, compare" primitive; `pgregory.net/rapid` generators with shrinking; live = source of truth + digest-keyed recorded corpus; all behind `//go:build conformance`).
+
+Then build incrementally behind the differential (architecture.md §7), starting with `expr`. **Build-start checkpoints:**
+- **value-readiness audit** (at `expr` build-start) — confirm `value` exposes what `expr`/`query` need (`CoerceToBool`, numeric promotion, `Document`/`Array` traversal accessors, the `$type` set). Additions, not a reshape — the value model is source-grounded + differentially confirmed.
+- **operator-declaration facility** — one facility shared by `expr`+`query` (arity/operand-shape + traversal); start concrete (structs + shared bases/helpers), extract a declarative spec only once several real operators prove the duplication. See `expr.md` §7.
+- **`internal/value` breadth** — full ordering/round-trip property tests + binary-subtype2, via the harness.
 
 ## How we work (KEEP THIS)
 

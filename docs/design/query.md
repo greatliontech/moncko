@@ -141,12 +141,13 @@ array (`$elemMatch`, `$size`, `$all`), bitwise.
 
 ## 10. Open questions (resolve at build start)
 
-1. **Per-operator `ElementPath` behavior table** — how each operator declares its leaf/non-leaf
-   traversal mode (§5). This is the **same cross-operator-metadata fork as `expr.md` §7** (the
-   sharing mechanism: generic bases / helpers / declarative spec); resolved once for both layers.
-2. **regex-engine fork** (RE2 vs PCRE2) — shared with `expr.md` §9, decided when `$regex*` lands.
-3. First verified-parity operator slice to build behind the differential (comparison + logical is the
+1. **regex-engine fork** (RE2 vs PCRE2) — shared with `expr.md` §9, decided when `$regex*` lands.
+2. First verified-parity operator slice to build behind the differential (comparison + logical is the
    natural seed; `$elemMatch`/array semantics next).
+
+*(Resolved: the per-operator `ElementPath`/metadata **declaration mechanism** is the same fork as
+`expr.md` §7 — deferred-with-principle: one facility shared by `expr`+`query`, start concrete,
+extract a declarative spec only when several real operators prove it.)*
 
 ## References (mongo v8.0)
 

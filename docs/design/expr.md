@@ -135,9 +135,14 @@ yes, generality no). Candidate shapes:
   the framework interprets; drives parser + generator + ledger from one declaration (architecture
   §5.3), but is the most "framework".
 
-Trade-off axis is explicit-and-verbose ↔ declarative-and-compact. **Decision deferred to expr build
-start.** Whatever we pick must expose per-operator arity/operand-shape so the rapid generator and the
-scope ledger read the same source.
+Trade-off axis is explicit-and-verbose ↔ declarative-and-compact. **Resolved (deferred-with-principle):**
+one operator-declaration facility shared by `expr`+`query`, exposing per-operator arity/operand-shape
+(+ `query`'s traversal mode, query.md §5) so the parser, the rapid generator, and the scope ledger
+read one source. **Start concrete** — per-operator structs + a few shared bases/helpers, i.e. (a)/(b)
+— and **extract the declarative spec (c) only once several real operators prove the duplication**
+("promote only when earned", as with the `Optimize` driver §8). Pre-committing to (c) before the
+shape is known would be building the framework first; the concrete base/helper shape is a build-time
+detail decided with code in front of us.
 
 ## 8. The node interface — **RESOLVED** (amended into architecture.md §3.1)
 
@@ -194,9 +199,11 @@ ledger + generator hook (§4).
 
 ## 11. Open questions (resolve at expr build start)
 
-1. **§7** — cross-operator sharing mechanism: generic bases / helpers / declarative spec.
-2. **§9** — regex-engine fork (RE2 vs PCRE2), decided when `$regex*` lands.
-3. First verified-parity operator slice to build behind the differential (which families first).
+1. **§9** — regex-engine fork (RE2 vs PCRE2), decided when `$regex*` lands.
+2. First verified-parity operator slice to build behind the differential (which families first).
+
+*(Resolved: §7 sharing mechanism — deferred-with-principle, start concrete / extract when earned;
+§8 interface — exported `Eval`/`Optimize` methods + `isExpr()` seal.)*
 
 ## References (mongo v8.0)
 
