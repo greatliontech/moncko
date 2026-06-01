@@ -19,21 +19,33 @@ Targeting **MongoDB 8.0 LTS** (oracle `mongo:8.0.x`; source clone at the `v8.0` 
 
 **Open corner:** `// TODO(binary-subtype2)` in `codec.go` — subtype-2's inner 4-byte length prefix (compared-length +4). Nail it when the harness exists.
 
-**Design phase (in progress).** Before building outward, we are producing source-grounded
-*shape-sketches* of the engine layers in `docs/design/`, so the testing harness (Cut C) is designed
-against real surfaces, not guesses. Committed sketches:
+**Design phase (complete).** We produced source-grounded *shape-sketches* of every engine layer in
+`docs/design/`, so the testing harness (Cut C) is designed against real surfaces, not guesses.
+Committed sketches:
 - [`expr.md`](expr.md) — aggregation-expression AST (lifecycle parse=validate/optimize/eval, `name→ParseFn` dispatch, field-path/array corners, variables, constant-folding boundary).
 - [`query.md`](query.md) — match-expression AST (path-based + boolean; `ElementPath` array traversal; type-bracketed comparison; the `$expr`→`expr` seam).
 - [`wire-command-store.md`](wire-command-store.md) — drivable boundary: OP_MSG framing + in-process `net.Pipe` transport (the harness linchpin), first-key command dispatch + the no-silent-field arg-validation seam, the full cursor-batching algorithm, byte-faithful in-memory store. Contract = full parity with a standalone `mongo:8.0` (the oracle config bounds the surface; define ALL, implement incrementally).
 - [`pipeline.md`](pipeline.md) — aggregation-stage AST: lazy pull-stream of `Document`s (tombstones close `agg-missing-field-tombstone`), three sub-registries (stages / accumulators / window-functions), per-stage `StageConstraints` + optimizer (parity-critical constant-fold vs result-preserving reordering), sub-pipeline recursion, `$out`/`$merge` write stages. Full stage surface defined + classified.
+- [`testing.md`](testing.md) — the differential harness (`internal/mongotest`) = the **Cut C** plan: symmetric two-client differential (real `mongo:8.0` vs moncko's `net.Pipe`, one driver), the **contract-relevant-projection** compare oracle (no more / no less — refines decision #4), `rapid` generators co-designed with the ASTs, live (testcontainers digest-pinned) + recorded-corpus behind `//go:build conformance`, model-based/stateful differential, the conformance-vs-lib-choice methodology.
 
 Resolved during this phase (folded into `architecture.md`): **full parity is the default** (§0/§6 scope reframe — only external-engine behaviour is opted-partial; Decimal128 is parity); the `Expr`/`MatchExpr` node interface (exported `Eval`/`Matches` + `Optimize` methods, sealed by an unexported marker, `isConst` dropped).
 
 ## Next
 
-**All layer sketches are done** (`expr`, `query`, `wire-command-store`, `pipeline`). Next:
-1. **Revisit Cut C** — the differential harness, now designed against the sketched surfaces: the symmetric two-client differential over one driver (real `mongo:8.0` vs moncko's in-process `net.Pipe`), a single parameterized "seed both, run op, compare" primitive, `pgregory.net/rapid` generators with shrinking, live = source of truth + digest-keyed recorded corpus, all behind `//go:build conformance`. Carries the **generated-value principle** (wire-command-store.md §8): no generic payload normalization — control inputs + strip the protocol envelope + per-field structural compare for generation-under-test.
-2. **Build incrementally behind the differential** (architecture.md §7), starting with `expr`, against the complete definitions in the sketches (define ALL, implement incrementally). Build-start checkpoints below.
+**Design phase complete — the whole map (4 layers + the harness) is sketched.** Next is the **first
+build: Cut C** ([`testing.md`](testing.md)):
+1. **Cut C — the harness + the minimal vertical it drives, co-built** (`testing.md` §2): the
+   `net.Pipe`+`ContextDialer` transport + handshake + `ping`/`buildInfo`/`insert`/`find`(+`sort`), and
+   the symmetric two-client differential primitive + contract-relevant-projection oracle +
+   `genValue`/`genDocument` + the no-oracle property tests. This subsumes/retires `numeric_diff_test.go`.
+   Then the recorded corpus + digest-key + build-tag split.
+2. **Build incrementally behind the differential** (architecture.md §7) — `expr` → `query` → `pipeline`
+   → `command` breadth, each growing the generator suite + per-operator assertion sets, against the
+   complete definitions in the sketches (define ALL, implement incrementally). Build-start checkpoints
+   below.
+
+**Build rhythm shift:** Cut C is the **first code**. From here the cadence is change-set commits (brief
+plan → implement → adversarial review loop per chunk → commit when asked), not doc commits.
 
 Then build incrementally behind the differential (architecture.md §7), starting with `expr`. **Build-start checkpoints:**
 - **value-readiness audit** (at `expr` build-start) — confirm `value` exposes what `expr`/`query` need (`CoerceToBool`, numeric promotion, `Document`/`Array` traversal accessors, the `$type` set). Additions, not a reshape — the value model is source-grounded + differentially confirmed.
