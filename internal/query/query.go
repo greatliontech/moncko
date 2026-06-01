@@ -3,6 +3,7 @@ package query
 import (
 	"strings"
 
+	"github.com/greatliontech/moncko/internal/expr"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -299,11 +300,33 @@ func parsePathless(op string, rv bson.RawValue) (MatchExpr, error) {
 		return listParser(kindNor)(rv)
 	case "$comment":
 		return matchAll(), nil // no-op
-	case "$expr", "$where", "$text", "$jsonSchema":
+	case "$expr":
+		e, err := expr.Parse(rv)
+		if err != nil {
+			return nil, err
+		}
+		return &exprMatch{e: e}, nil
+	case "$where", "$text", "$jsonSchema":
 		return nil, mongoerr.Unimplemented(op)
 	default:
 		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown top level operator: %s", op)
 	}
+}
+
+// exprMatch is the $expr seam into the aggregation-expression engine (architecture §3.3): it
+// evaluates an expr.Expr against the document and coerces the result to a bool (value.CoerceToBool —
+// mongo's MatchExpression for $expr does exactly this). It is the only matcher node whose evaluation
+// can fail at runtime (e.g. $switch with no matching branch and no default).
+type exprMatch struct{ e expr.Expr }
+
+func (*exprMatch) isMatchExpr() {}
+
+func (m *exprMatch) Matches(doc *value.Document) (bool, error) {
+	v, err := m.e.Eval(&expr.EvalCtx{Root: doc})
+	if err != nil {
+		return false, err
+	}
+	return value.CoerceToBool(v), nil
 }
 
 func listParser(kind logicalKind) func(bson.RawValue) (MatchExpr, error) {

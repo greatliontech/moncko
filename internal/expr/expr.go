@@ -1,0 +1,205 @@
+// Package expr is moncko's aggregation-expression AST (architecture §3, expr.md): the value language
+// of $project/$group/$addFields and the query layer's $expr. Parsing a node IS its validation (arity,
+// shape, unknown operator, undefined variable are parse errors); Optimize constant-folds (surfacing
+// constant errors at parse time); Eval runs the node over an EvalCtx. One Go type per operator,
+// dispatched by a switch; the interface is sealed to this package.
+package expr
+
+import (
+	"strings"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// Expr is a parsed aggregation-expression node.
+type Expr interface {
+	Eval(*EvalCtx) (value.Value, error)
+	Optimize() (Expr, error)
+	isExpr()
+}
+
+// EvalCtx is the evaluation environment: the root document ($$ROOT / $$CURRENT), $$NOW, and the
+// user-variable scope chain.
+type EvalCtx struct {
+	Root *value.Document
+	Now  value.Value
+	vars *scope
+}
+
+type scope struct {
+	name   string
+	val    value.Value
+	parent *scope
+}
+
+func (s *scope) lookup(name string) (value.Value, bool) {
+	for ; s != nil; s = s.parent {
+		if s.name == name {
+			return s.val, true
+		}
+	}
+	return nil, false
+}
+
+// withVar returns a child EvalCtx with name bound to v (for $let / $map).
+func (c *EvalCtx) withVar(name string, v value.Value) *EvalCtx {
+	nc := *c
+	nc.vars = &scope{name: name, val: v, parent: c.vars}
+	return &nc
+}
+
+// parseCtx tracks the user variables in lexical scope at parse time, for $$var validation (17276).
+type parseCtx struct {
+	vars map[string]bool
+}
+
+func (p *parseCtx) withVar(name string) *parseCtx {
+	m := make(map[string]bool, len(p.vars)+1)
+	for k := range p.vars {
+		m[k] = true
+	}
+	m[name] = true
+	return &parseCtx{vars: m}
+}
+
+// Parse compiles a BSON expression value into an Expr and constant-folds it, so a constant type error
+// surfaces here (at parse). The top-level caller starts with no user variables in scope.
+func Parse(rv bson.RawValue) (Expr, error) {
+	e, err := parseOperand(rv, &parseCtx{vars: map[string]bool{}})
+	if err != nil {
+		return nil, err
+	}
+	return e.Optimize()
+}
+
+// parseOperand dispatches a BSON value to a node kind (expression.cpp:parseOperand): a $-prefixed
+// string is a field path / variable; a single-$-field object is an operator; another object is an
+// object literal; an array is an array literal; anything else is a constant.
+func parseOperand(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	switch rv.Type {
+	case bson.TypeString:
+		if s, _ := rv.StringValueOK(); strings.HasPrefix(s, "$") {
+			return parseFieldPath(s, pc)
+		}
+		v, _ := value.Decode(rv)
+		return &constant{v}, nil
+	case bson.TypeEmbeddedDocument:
+		doc, _ := rv.DocumentOK()
+		return parseObjectOrExpr(bson.Raw(doc), pc)
+	case bson.TypeArray:
+		arr, _ := rv.ArrayOK()
+		return parseArrayLiteral(bson.Raw(arr), pc)
+	default:
+		v, err := value.Decode(rv)
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "invalid constant in expression")
+		}
+		return &constant{v}, nil
+	}
+}
+
+// parseObjectOrExpr: an object whose first field starts with $ is an operator expression (which must
+// have exactly one field, 15983); otherwise it is an object literal.
+func parseObjectOrExpr(doc bson.Raw, pc *parseCtx) (Expr, error) {
+	elems, err := doc.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed expression object")
+	}
+	if len(elems) == 0 {
+		return &constant{value.NewDocument()}, nil // {} → empty-document constant
+	}
+	if strings.HasPrefix(elems[0].Key(), "$") {
+		if len(elems) != 1 {
+			return nil, mongoerr.New(mongoerr.CodeExprWrongFieldCount,
+				"an expression specification must contain exactly one field")
+		}
+		return parseExprOp(elems[0].Key(), elems[0].Value(), pc)
+	}
+	o := &objectExpr{}
+	for _, e := range elems {
+		if strings.HasPrefix(e.Key(), "$") {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "field names in an object literal may not start with '$'")
+		}
+		sub, err := parseOperand(e.Value(), pc)
+		if err != nil {
+			return nil, err
+		}
+		o.fields = append(o.fields, objField{e.Key(), sub})
+	}
+	return o, nil
+}
+
+func parseArrayLiteral(arr bson.Raw, pc *parseCtx) (Expr, error) {
+	elems, err := arr.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed array expression")
+	}
+	a := &arrayExpr{elems: make([]Expr, 0, len(elems))}
+	for _, e := range elems {
+		sub, err := parseOperand(e.Value(), pc)
+		if err != nil {
+			return nil, err
+		}
+		a.elems = append(a.elems, sub)
+	}
+	return a, nil
+}
+
+// parseArgs parses an operator's argument(s): an array yields one Expr per element; a non-array is a
+// single argument (expression.cpp:parseArguments).
+func parseArgs(rv bson.RawValue, pc *parseCtx) ([]Expr, error) {
+	if rv.Type == bson.TypeArray {
+		arr, _ := rv.ArrayOK()
+		elems, err := bson.Raw(arr).Elements()
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed argument array")
+		}
+		args := make([]Expr, 0, len(elems))
+		for _, e := range elems {
+			a, err := parseOperand(e.Value(), pc)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, a)
+		}
+		return args, nil
+	}
+	a, err := parseOperand(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	return []Expr{a}, nil
+}
+
+// --- constant-fold helpers ---
+
+func isConst(e Expr) bool { _, ok := e.(*constant); return ok }
+
+func optimizeKids(args []Expr) error {
+	for i, a := range args {
+		oa, err := a.Optimize()
+		if err != nil {
+			return err
+		}
+		args[i] = oa
+	}
+	return nil
+}
+
+// foldIfConst returns a folded Constant if every child is constant (evaluating node against an empty
+// context — a constant subtree touches no document or variable), surfacing any eval error at parse.
+// It returns (nil, nil) when the node is not foldable.
+func foldIfConst(node Expr, children []Expr) (Expr, error) {
+	for _, c := range children {
+		if !isConst(c) {
+			return nil, nil
+		}
+	}
+	v, err := node.Eval(&EvalCtx{Root: value.NewDocument()})
+	if err != nil {
+		return nil, err
+	}
+	return &constant{v}, nil
+}

@@ -5,16 +5,60 @@ package mongoerr
 
 import (
 	"fmt"
+	"strconv"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // Code is a MongoDB error code — the numeric `code` field of a failed command reply. The complete
-// named set is in codes.go (generated from error_codes.yml).
+// named set of ErrorCodes is in codes.go (generated from error_codes.yml); the uassert "Location"
+// codes (high integers not in that enum) are named below as they are used — never a bare literal.
 type Code int32
 
-// Name returns the mongod codeName for c (the `codeName` field of an error reply), or "" if unknown.
-func (c Code) Name() string { return codeNames[c] }
+// Location codes — uassert location codes, not part of the ErrorCodes enum. mongod reports their
+// codeName as "Location<N>" (handled by Name). Named here as used (the named-error-codes convention).
+const (
+	CodeExprWrongFieldCount Code = 15983 // an expression spec must contain exactly one field
+	CodeExprArity           Code = 16020 // an expression operator's fixed-arity mismatch
+	CodeExprUndefinedVar    Code = 17276 // use of an undefined variable
+
+	CodeExpectedObject Code = 10065 // "invalid parameter: expected an object (<field>)"
+
+	// $cond object form (expression.cpp:ExpressionCond::parse).
+	CodeCondMissingIf   Code = 17080 // Missing 'if' parameter to $cond
+	CodeCondMissingThen Code = 17081 // Missing 'then' parameter to $cond
+	CodeCondMissingElse Code = 17082 // Missing 'else' parameter to $cond
+	CodeCondUnknownArg  Code = 17083 // Unrecognized parameter to $cond
+
+	// $let (expression.cpp:ExpressionLet::parse).
+	CodeLetNotObject   Code = 16874 // $let only supports an object as its argument
+	CodeLetUnknownArg  Code = 16875 // Unrecognized parameter to $let
+	CodeLetMissingVars Code = 16876 // Missing 'vars' parameter to $let
+	CodeLetMissingIn   Code = 16877 // Missing 'in' parameter to $let
+
+	// $ifNull (expression.cpp:ExpressionIfNull::validateChildren).
+	CodeIfNullTooFewArgs Code = 1257300 // $ifNull needs at least two arguments
+
+	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
+	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
+	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'
+	CodeSwitchBranchNotObject Code = 40062 // $switch expected each branch to be an object
+	CodeSwitchBranchUnknownA  Code = 40063 // $switch found an unknown argument to a branch
+	CodeSwitchBranchNoCase    Code = 40064 // $switch requires each branch have a 'case' expression
+	CodeSwitchBranchNoThen    Code = 40065 // $switch requires each branch have a 'then' expression
+	CodeSwitchNoMatchNoDflt   Code = 40066 // no matching branch and no default (eval time)
+	CodeSwitchUnknownArg      Code = 40067 // $switch found an unknown argument
+	CodeSwitchAllFalseNoDflt  Code = 40069 // all cases evaluate to false without a default (optimize time)
+)
+
+// Name returns the mongod codeName for c (the `codeName` field of an error reply). ErrorCodes return
+// their enum name; a Location code (not in the enum) returns "Location<N>", as mongod does.
+func (c Code) Name() string {
+	if n, ok := codeNames[c]; ok {
+		return n
+	}
+	return "Location" + strconv.Itoa(int(c))
+}
 
 // CommandError is a coded command failure. Handlers return it on failure; the dispatcher renders it
 // to the {ok:0, errmsg, code, codeName} reply mongod sends. codeName is derived from Code, so the

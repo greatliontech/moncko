@@ -5,6 +5,7 @@ package mongotest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -28,11 +29,66 @@ var collSeq atomic.Int64
 
 func freshColl() string { return "diff_" + strconv.FormatInt(collSeq.Add(1), 10) }
 
-// seedAndCompare is the differential primitive: insert docs into a fresh collection on BOTH backends,
-// run find (with opts) on each, and assert the result document sequences are byte-identical. For
-// client-sent documents that is the contract-relevant projection — byte-exact (the cursor envelope is
-// excluded; only the documents are compared). A divergence here is a real moncko↔mongo difference.
-func seedAndCompare(t failer, b *backends, docs []bson.Raw, filter bson.D, opts ...options.Lister[options.FindOptions]) {
+// findResult is the outcome of a differential find: an ordered document sequence on success, or a
+// command-error code on failure. The contract-relevant projection (architecture §5.1) spans the
+// error channel too — the two backends must agree on success-vs-failure, then on the documents or the
+// code. (Folding the error channel in is what M.3b's eval-erroring operators — $divide-by-zero, type
+// mismatches — will need; for M.3 it covers $switch-with-no-matching-branch and the parse errors.)
+type findResult struct {
+	docs   []bson.Raw
+	code   int32
+	failed bool
+}
+
+// runFind executes a find and projects it to a findResult: the documents, or the command-error code
+// if the command (or its cursor) fails. A non-command error (infrastructure) is fatal.
+func runFind(t failer, c *mongo.Client, coll string, filter bson.D, opts ...options.Lister[options.FindOptions]) findResult {
+	t.Helper()
+	ctx := context.Background()
+	cur, err := c.Database("d").Collection(coll).Find(ctx, filter, opts...)
+	if err == nil {
+		var out []bson.Raw
+		if err = cur.All(ctx, &out); err == nil {
+			return findResult{docs: out}
+		}
+	}
+	var ce mongo.CommandError
+	if errors.As(err, &ce) {
+		return findResult{failed: true, code: ce.Code}
+	}
+	t.Fatalf("find error is not a CommandError: %v", err)
+	return findResult{}
+}
+
+// compareResults asserts the two outcomes are differentially equal: same success-vs-failure, then
+// byte-identical documents in order (the cursor envelope is excluded — only the documents are
+// compared) or an identical error code. A divergence here is a real moncko↔mongo difference.
+func compareResults(t failer, oracle, moncko findResult) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if len(oracle.docs) != len(moncko.docs) {
+		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+		return
+	}
+	for i := range oracle.docs {
+		if !bytes.Equal(oracle.docs[i], moncko.docs[i]) {
+			t.Errorf("doc %d differs:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		}
+	}
+}
+
+// seedBoth inserts docs into a fresh collection on both backends and returns its name.
+func seedBoth(t failer, b *backends, docs []bson.Raw) string {
 	t.Helper()
 	ctx := context.Background()
 	coll := freshColl()
@@ -46,26 +102,27 @@ func seedAndCompare(t failer, b *backends, docs []bson.Raw, filter bson.D, opts 
 	if _, err := b.moncko.Database("d").Collection(coll).InsertMany(ctx, payload); err != nil {
 		t.Fatalf("moncko insert: %v", err)
 	}
-	read := func(name string, c *mongo.Client) []bson.Raw {
-		cur, err := c.Database("d").Collection(coll).Find(ctx, filter, opts...)
-		if err != nil {
-			t.Fatalf("%s find: %v", name, err)
-		}
-		var out []bson.Raw
-		if err := cur.All(ctx, &out); err != nil {
-			t.Fatalf("%s cursor: %v", name, err)
-		}
-		return out
-	}
-	o, m := read("oracle", b.oracle), read("moncko", b.moncko)
-	if len(o) != len(m) {
-		t.Fatalf("result length differs: oracle=%d moncko=%d", len(o), len(m))
-	}
-	for i := range o {
-		if !bytes.Equal(o[i], m[i]) {
-			t.Errorf("doc %d differs:\n oracle: %s\n moncko: %s", i, o[i].String(), m[i].String())
-		}
-	}
+	return coll
+}
+
+// seedAndCompare is the differential primitive: seed docs on both backends, run find (with opts) on
+// each, and assert the outcomes match (documents byte-exact on success, error code on failure).
+// Everything composes runFind + compareResults — the one differential core. The collection is dropped
+// afterward so a property run (a fresh collection per check) does not pile up state on the oracle.
+func seedAndCompare(t failer, b *backends, docs []bson.Raw, filter bson.D, opts ...options.Lister[options.FindOptions]) {
+	t.Helper()
+	coll := seedBoth(t, b, docs)
+	defer dropColl(b, coll)
+	compareResults(t, runFind(t, b.oracle, coll, filter, opts...), runFind(t, b.moncko, coll, filter, opts...))
+}
+
+// dropColl removes coll from both backends, bounding the oracle's live collection count across a long
+// property run. Best-effort: a backend that does not implement drop is harmless here (its store is
+// per-test and reclaimed when the test ends).
+func dropColl(b *backends, coll string) {
+	ctx := context.Background()
+	_ = b.oracle.Database("d").Collection(coll).Drop(ctx)
+	_ = b.moncko.Database("d").Collection(coll).Drop(ctx)
 }
 
 // vdoc builds {_id: i, v: val} as raw BSON via the value codec — the corpus element for ordering
@@ -143,7 +200,12 @@ func genInsertableScalar(t *rapid.T) value.Value {
 	case 8:
 		return value.Datetime(rapid.Int64().Draw(t, "datetime"))
 	case 9:
-		return value.Timestamp{T: rapid.Uint32().Draw(t, "ts.t"), I: rapid.Uint32().Draw(t, "ts.i")}
+		tsT := rapid.Uint32().Draw(t, "ts.t")
+		tsI := rapid.Uint32().Draw(t, "ts.i")
+		if tsT == 0 && tsI == 0 {
+			tsI = 1 // a top-level Timestamp(0,0) is server-replaced on insert (non-differentiable, like a generated _id); see TestDiffEmptyTimestamp
+		}
+		return value.Timestamp{T: tsT, I: tsI}
 	default:
 		return value.Binary{
 			Subtype: rapid.SampledFrom([]byte{0, 1, 3, 4, 5}).Draw(t, "subtype"),
@@ -249,4 +311,278 @@ func TestDiffFindOps(t *testing.T) {
 			seedAndCompare(t, b, docs, f, byID)
 		})
 	}
+}
+
+// bE / bD build a keyed bson element / document, so deeply-nested $expr filters stay readable and
+// vet-clean (no unkeyed composite literals).
+func bE(k string, v any) bson.E { return bson.E{Key: k, Value: v} }
+func bD(es ...bson.E) bson.D    { return es }
+
+// exprD wraps an expression document as a {$expr: …} filter.
+func exprD(inner bson.D) bson.D { return bD(bE("$expr", inner)) }
+
+// abDoc builds {_id:id, a, b} as raw BSON via the value codec. A Missing field is a tombstone (the
+// field is omitted), so the same call serves the "field absent" corpus rows.
+func abDoc(id int, a, b value.Value) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("a", a)
+	d.Set("b", b)
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffExpr: find with a {$expr: …} filter must return identical documents (byte-exact, same _id
+// order) from moncko and the oracle — covering comparison over the TOTAL order (NOT type-bracketed),
+// field-path vs constant, $and/$or/$not truthiness, $cond (both forms), $switch, $ifNull (incl. ≥2
+// args), $let, $literal, and the field-path COLLECT traversal (distinct from the matcher's).
+func TestDiffExpr(t *testing.T) {
+	b := dialBackends(t)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+
+	docs := []bson.Raw{
+		abDoc(1, value.Int32(5), value.Int32(3)),
+		abDoc(2, value.Int32(3), value.Int32(5)),
+		abDoc(3, value.Int32(5), value.Int32(5)),
+		abDoc(4, value.Str("5"), value.Int32(5)),  // string "5" vs number 5: bracketed in the matcher, total-ordered here
+		abDoc(5, value.Missing{}, value.Int32(5)), // a absent
+		abDoc(6, value.Int32(5), value.Missing{}), // b absent
+		abDoc(7, value.Double(2.5), value.Int32(2)),
+		abDoc(8, value.Null{}, value.Null{}),
+	}
+	cases := map[string]bson.D{
+		"gt":      exprD(bD(bE("$gt", bson.A{"$a", "$b"}))),
+		"eqConst": exprD(bD(bE("$eq", bson.A{"$a", 5}))),
+		"ne":      exprD(bD(bE("$ne", bson.A{"$a", "$b"}))),
+		"lte":     exprD(bD(bE("$lte", bson.A{"$a", "$b"}))),
+		"cmp":     exprD(bD(bE("$eq", bson.A{bD(bE("$cmp", bson.A{"$a", "$b"})), 1}))), // $cmp sign == 1 ⇔ a>b
+		"condArr": exprD(bD(bE("$cond", bson.A{bD(bE("$gt", bson.A{"$a", "$b"})), true, false}))),
+		"condObj": exprD(bD(bE("$cond", bD(
+			bE("if", bD(bE("$gt", bson.A{"$a", "$b"}))), bE("then", true), bE("else", false))))),
+		"switch": exprD(bD(bE("$switch", bD(
+			bE("branches", bson.A{bD(bE("case", bD(bE("$gt", bson.A{"$a", "$b"}))), bE("then", true))}),
+			bE("default", false))))),
+		"ifNull":  exprD(bD(bE("$gt", bson.A{bD(bE("$ifNull", bson.A{"$a", 0})), 4}))),
+		"ifNull3": exprD(bD(bE("$gt", bson.A{bD(bE("$ifNull", bson.A{"$a", "$b", 0})), 4}))), // ≥2 args (3 here)
+		"let": exprD(bD(bE("$let", bD(
+			bE("vars", bD(bE("m", "$a"))), bE("in", bD(bE("$gt", bson.A{"$$m", "$b"}))))))),
+		"and":     exprD(bD(bE("$and", bson.A{bD(bE("$gt", bson.A{"$a", 0})), bD(bE("$gt", bson.A{"$b", 0}))}))),
+		"or":      exprD(bD(bE("$or", bson.A{bD(bE("$eq", bson.A{"$a", 5})), bD(bE("$eq", bson.A{"$b", 5}))}))),
+		"not":     exprD(bD(bE("$not", bson.A{bD(bE("$gt", bson.A{"$a", "$b"}))}))),
+		"literal": exprD(bD(bE("$eq", bson.A{"$a", bD(bE("$literal", 5))}))),
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedAndCompare(t, b, docs, f, byID)
+		})
+	}
+
+	// Field-path COLLECT traversal: a dotted path through an array maps over its object elements and
+	// collects the non-missing results (expression.cpp evaluatePath/evaluatePathArray), distinct from
+	// the matcher's flat-set array traversal.
+	coll := []bson.Raw{
+		abDoc(10, value.Array{subv("x", value.Int32(1)), subv("x", value.Int32(2))}, value.Array{value.Int32(1), value.Int32(2)}),
+		abDoc(11, value.Array{subv("x", value.Int32(1)), subv("c", value.Int32(9)), value.Int32(5)}, value.Array{value.Int32(1)}), // a.x → [1]
+		abDoc(12, value.Int32(5), value.Array{value.Int32(1)}),                                                                    // a scalar → a.x is Missing
+	}
+	collCases := map[string]bson.D{
+		"collectEq": exprD(bD(bE("$eq", bson.A{"$a.x", "$b"}))),
+		"collectLt": exprD(bD(bE("$lt", bson.A{"$a.x", "$b"}))),
+	}
+	for name, f := range collCases {
+		t.Run(name, func(t *testing.T) {
+			seedAndCompare(t, b, coll, f, byID)
+		})
+	}
+}
+
+// TestDiffExprErrors: $expr parse-time validation is data-independent (architecture §3 — parse IS
+// validation) and must raise the SAME error code on moncko and the oracle. This encodes the M.3
+// parse-validation invariants (arity 16020, unknown-op 168, undefined-var 17276, one-field 15983,
+// $ifNull ≥2 1257300, and the $cond/$let shape codes) against the live oracle.
+func TestDiffExprErrors(t *testing.T) {
+	b := dialBackends(t)
+	coll := seedBoth(t, b, []bson.Raw{abDoc(1, value.Int32(5), value.Int32(3))}) // non-empty; errors are data-independent
+	cases := map[string]bson.D{
+		"arity":         exprD(bD(bE("$eq", bson.A{"$a"}))),                          // 16020
+		"unknownOp":     exprD(bD(bE("$nosuchop", 1))),                               // 168
+		"undefinedVar":  exprD(bD(bE("$gt", bson.A{"$$nope", "$a"}))),                // 17276
+		"oneField":      exprD(bD(bE("$gt", bson.A{1, 2}), bE("$lt", bson.A{3, 4}))), // 15983
+		"ifNullTooFew":  exprD(bD(bE("$ifNull", bson.A{"$a"}))),                      // 1257300
+		"condMissingIf": exprD(bD(bE("$cond", bD(bE("then", 1), bE("else", 2))))),    // 17080
+		"letMissingIn":  exprD(bD(bE("$let", bD(bE("vars", bD(bE("m", "$a"))))))),    // 16877
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := runFind(t, b.oracle, coll, f)
+			m := runFind(t, b.moncko, coll, f)
+			if !o.failed || !m.failed { // both must reject it (not silently match-all)
+				t.Fatalf("expected both backends to fail: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+					o.failed, o.code, m.failed, m.code)
+			}
+			compareResults(t, o, m) // asserts the codes are equal
+		})
+	}
+}
+
+// --- rapid expr generators (co-designed with the operator set, architecture §5.3) ---
+
+// exprFields is the field namespace shared by the corpus and the expression generator, so the
+// generated $a/$b/$c paths resolve to real (sometimes-absent) fields.
+var exprFields = []string{"a", "b", "c"}
+
+// genInsertableValue generates a value mongo accepts on insert: a genInsertableScalar, or (within the
+// depth bound) an array or document of them. Stays on the insertable/round-trippable image, like
+// genInsertableScalar (no deprecated kinds, no binary subtype 2).
+func genInsertableValue(t *rapid.T, depth int) value.Value {
+	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "leaf") != 0 {
+		return genInsertableScalar(t)
+	}
+	if rapid.Bool().Draw(t, "arr") {
+		n := rapid.IntRange(0, 4).Draw(t, "n")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genInsertableValue(t, depth-1)
+		}
+		return a
+	}
+	d := value.NewDocument()
+	for range rapid.IntRange(0, 4).Draw(t, "nf") {
+		d.Append(genKey(t), genInsertableValue(t, depth-1))
+	}
+	return d
+}
+
+// genExprDoc builds {_id, a?, b?, c?} — each of a/b/c is present ~90% of the time (so missing-path
+// behaviour is exercised) and holds a random insertable value.
+func genExprDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range exprFields {
+		if rapid.IntRange(0, 9).Draw(t, "present_"+f) != 0 {
+			d.Set(f, genInsertableValue(t, 2))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genConst draws a scalar constant for an expression operand. The deep value-model corners come from
+// the corpus (genInsertableValue); constants stay modest — enough to drive comparisons and branches.
+func genConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "const") {
+	case 0:
+		return nil
+	case 1:
+		return rapid.Bool().Draw(t, "cbool")
+	case 2:
+		return rapid.Int32().Draw(t, "cint32")
+	case 3:
+		return genFloat(t)
+	case 4:
+		return rapid.SampledFrom([]string{"", "a", "b", "5", "z"}).Draw(t, "cstr")
+	default:
+		return int64(rapid.IntRange(-5, 5).Draw(t, "csmall"))
+	}
+}
+
+// genExprLeaf draws a leaf operand: a field path (incl. a dotted one for the collect traversal), an
+// in-scope variable reference, or a constant.
+func genExprLeaf(t *rapid.T, vars []string) any {
+	switch rapid.IntRange(0, 3).Draw(t, "leafkind") {
+	case 0, 1:
+		return rapid.SampledFrom([]string{"$a", "$b", "$c", "$a.x", "$b.y"}).Draw(t, "fieldpath")
+	case 2:
+		if len(vars) > 0 {
+			return "$$" + rapid.SampledFrom(vars).Draw(t, "varref")
+		}
+		return genConst(t)
+	default:
+		return genConst(t)
+	}
+}
+
+// genExpr generates a structurally-valid, total aggregation expression over EXACTLY the operators M.3
+// implements (§5.3 — the generator spans the supported surface and never beyond it, so a divergence
+// is a real bug, not an unimplemented stub). It never produces an eval error: $switch always gets a
+// default, and only in-scope variables are referenced. vars are the user variables in lexical scope.
+func genExpr(t *rapid.T, depth int, vars []string) any {
+	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "leaf") == 0 {
+		return genExprLeaf(t, vars)
+	}
+	switch rapid.IntRange(0, 9).Draw(t, "op") {
+	case 0:
+		op := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp"}).Draw(t, "cmpop")
+		return bD(bE(op, bson.A{genExpr(t, depth-1, vars), genExpr(t, depth-1, vars)}))
+	case 1:
+		return bD(bE("$and", genExprArr(t, depth-1, vars)))
+	case 2:
+		return bD(bE("$or", genExprArr(t, depth-1, vars)))
+	case 3:
+		return bD(bE("$not", bson.A{genExpr(t, depth-1, vars)}))
+	case 4:
+		return bD(bE("$cond", bson.A{genExpr(t, depth-1, vars), genExpr(t, depth-1, vars), genExpr(t, depth-1, vars)}))
+	case 5:
+		return bD(bE("$cond", bD(
+			bE("if", genExpr(t, depth-1, vars)),
+			bE("then", genExpr(t, depth-1, vars)),
+			bE("else", genExpr(t, depth-1, vars)))))
+	case 6:
+		n := rapid.IntRange(2, 3).Draw(t, "ifnulln")
+		args := make(bson.A, n)
+		for i := range args {
+			args[i] = genExpr(t, depth-1, vars)
+		}
+		return bD(bE("$ifNull", args))
+	case 7:
+		nb := rapid.IntRange(1, 3).Draw(t, "nbranches")
+		branches := make(bson.A, nb)
+		for i := range branches {
+			branches[i] = bD(bE("case", genExpr(t, depth-1, vars)), bE("then", genExpr(t, depth-1, vars)))
+		}
+		// Always supply a default → the expression never errors at eval (no 40066); this keeps the
+		// rapid differential on the value channel. The no-default path is covered by an anchor case.
+		return bD(bE("$switch", bD(bE("branches", branches), bE("default", genExpr(t, depth-1, vars)))))
+	case 8:
+		name := rapid.SampledFrom([]string{"u", "v", "w"}).Draw(t, "varname")
+		inner := append(append([]string{}, vars...), name) // body sees the new var; binding value does not
+		return bD(bE("$let", bD(
+			bE("vars", bD(bE(name, genExpr(t, depth-1, vars)))),
+			bE("in", genExpr(t, depth-1, inner)))))
+	default:
+		return bD(bE("$literal", genConst(t)))
+	}
+}
+
+func genExprArr(t *rapid.T, depth int, vars []string) bson.A {
+	n := rapid.IntRange(1, 3).Draw(t, "nargs")
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = genExpr(t, depth-1, vars)
+	}
+	return a
+}
+
+// TestDiffExprRapid: random well-typed {$expr: …} filters over random corpora must select identical
+// documents on moncko and the oracle. The generator spans exactly the implemented operator surface
+// (§5.3); rapid shrinks any divergence to a minimal corpus + filter. This drives the value total order
+// through the expr layer across wide structure — far past the hand-crafted anchors above.
+func TestDiffExprRapid(t *testing.T) {
+	b := dialBackends(t)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		filter := bD(bE("$expr", genExpr(t, 3, nil)))
+		seedAndCompare(t, b, docs, filter, byID)
+	})
 }
