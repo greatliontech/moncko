@@ -1057,3 +1057,92 @@ func TestDiffDropDatabase(t *testing.T) {
 	dropDB(b.oracle)
 	dropDB(b.moncko)
 }
+
+// TestDiffListCollections: listCollections must report the same collection name set on moncko and the
+// oracle (order and the server-generated uuid are excluded). Uses a dedicated database so the set is
+// exactly the created collections. Covers full, nameOnly, and a name filter.
+func TestDiffListCollections(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	db := "lc_" + freshColl()
+	for _, c := range []string{"alpha", "beta", "gamma"} {
+		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("oracle seed %s: %v", c, err)
+		}
+		if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("moncko seed %s: %v", c, err)
+		}
+	}
+	names := func(c *mongo.Client, cmd bson.D) []string {
+		res, err := c.Database(db).RunCommand(ctx, cmd).Raw()
+		if err != nil {
+			t.Fatalf("listCollections: %v", err)
+		}
+		cur, _ := res.Lookup("cursor").DocumentOK()
+		fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+		elems, _ := bson.Raw(fb).Elements()
+		out := make([]string, 0, len(elems))
+		for _, e := range elems {
+			ed, _ := e.Value().DocumentOK()
+			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
+			out = append(out, n)
+		}
+		slices.Sort(out)
+		return out
+	}
+	cases := map[string]bson.D{
+		"full":       bD(bE("listCollections", 1)),
+		"nameOnly":   bD(bE("listCollections", 1), bE("nameOnly", true)),
+		"nameFilter": bD(bE("listCollections", 1), bE("filter", bD(bE("name", "beta"))), bE("nameOnly", true)),
+	}
+	for name, cmd := range cases {
+		t.Run(name, func(t *testing.T) {
+			if o, m := names(b.oracle, cmd), names(b.moncko, cmd); !slices.Equal(o, m) {
+				t.Errorf("collection names differ: oracle=%v moncko=%v", o, m)
+			}
+		})
+	}
+}
+
+// TestDiffListDatabases: the system databases (admin/config/local) and any freshly-created user
+// database must appear in listDatabases on BOTH backends — moncko pre-creates the system databases so
+// the name set matches mongod's. (The full set is compared by containment, since the oracle and moncko
+// accumulate the same user databases across the suite; sizeOnDisk/empty are environment state.)
+func TestDiffListDatabases(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	dbs := []string{"lda_" + freshColl(), "ldb_" + freshColl()}
+	for _, db := range dbs {
+		if _, err := b.oracle.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("oracle seed %s: %v", db, err)
+		}
+		if _, err := b.moncko.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("moncko seed %s: %v", db, err)
+		}
+	}
+	dbNames := func(c *mongo.Client) []string {
+		res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", true))).Raw()
+		if err != nil {
+			t.Fatalf("listDatabases: %v", err)
+		}
+		arr, _ := res.Lookup("databases").ArrayOK()
+		elems, _ := bson.Raw(arr).Elements()
+		out := make([]string, 0, len(elems))
+		for _, e := range elems {
+			ed, _ := e.Value().DocumentOK()
+			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
+			out = append(out, n)
+		}
+		return out
+	}
+	o, m := dbNames(b.oracle), dbNames(b.moncko)
+	expect := append([]string{"admin", "config", "local"}, dbs...)
+	for _, db := range expect {
+		if !slices.Contains(o, db) {
+			t.Errorf("oracle listDatabases missing %q (got %v)", db, o)
+		}
+		if !slices.Contains(m, db) {
+			t.Errorf("moncko listDatabases missing %q (got %v)", db, m)
+		}
+	}
+}

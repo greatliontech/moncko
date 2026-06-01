@@ -56,6 +56,8 @@ var commandFields = map[string]fieldSet{
 	"drop":             newFieldSet("collectionUUID"),
 	"dropdatabase":     newFieldSet(),
 	"renamecollection": newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID"),
+	"listcollections":  newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops"),
+	"listdatabases":    newFieldSet("nameOnly", "authorizedDatabases", "filter"),
 	"ping":             newFieldSet(),
 	"endsessions":      newFieldSet("endSessions"),
 }

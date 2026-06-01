@@ -2,6 +2,9 @@ package command
 
 import (
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/query"
+	"github.com/greatliontech/moncko/internal/store"
+	"github.com/greatliontech/moncko/internal/value"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -63,4 +66,110 @@ func (d *Dispatcher) renameCollection(req *wire.Request) (bson.D, error) {
 		return nil, err
 	}
 	return bson.D{{Key: "ok", Value: float64(1)}}, nil
+}
+
+// listCollections replies with the cursor of collection metadata for the database. The optional
+// filter is a match expression over the per-collection info documents; nameOnly trims each entry to
+// {name, type}. The cursor is exhausted in one batch (id 0). info.uuid is moncko's deterministic
+// per-collection UUID (a server-generated value, not byte-reproducible across servers).
+func (d *Dispatcher) listCollections(req *wire.Request) (bson.D, error) {
+	db := strVal(req.Body, "$db")
+	nameOnly := boolDefault(req.Body, "nameOnly", false)
+	matcher, err := query.Parse(subDoc(req.Body, "filter"))
+	if err != nil {
+		return nil, err
+	}
+	batch := bson.A{}
+	for _, ci := range d.store.ListCollections(db) {
+		full := collectionInfoDoc(ci)
+		ok, err := matchEntry(matcher, full)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if nameOnly {
+			batch = append(batch, bson.D{{Key: "name", Value: ci.Name}, {Key: "type", Value: "collection"}})
+		} else {
+			batch = append(batch, full)
+		}
+	}
+	return cursorBatchReply("firstBatch", db+".$cmd.listCollections", batch), nil
+}
+
+// collectionInfoDoc is one collection's full listCollections entry.
+func collectionInfoDoc(ci store.CollInfo) bson.D {
+	return bson.D{
+		{Key: "name", Value: ci.Name},
+		{Key: "type", Value: "collection"},
+		{Key: "options", Value: bson.D{}},
+		{Key: "info", Value: bson.D{
+			{Key: "readOnly", Value: false},
+			{Key: "uuid", Value: bson.Binary{Subtype: ci.UUID.Subtype, Data: ci.UUID.Data}},
+		}},
+		{Key: "idIndex", Value: bson.D{
+			{Key: "v", Value: int32(2)},
+			{Key: "key", Value: bson.D{{Key: "_id", Value: int32(1)}}},
+			{Key: "name", Value: "_id_"},
+		}},
+	}
+}
+
+// listDatabases replies with the databases that hold data — including the pre-created system databases
+// (admin/config/local), so the name set matches mongod's. sizeOnDisk and empty are environment state
+// moncko does not model (it reports 0/false); the differential compares the database name set.
+// nameOnly trims each entry to {name}.
+func (d *Dispatcher) listDatabases(req *wire.Request) (bson.D, error) {
+	nameOnly := boolDefault(req.Body, "nameOnly", false)
+	matcher, err := query.Parse(subDoc(req.Body, "filter"))
+	if err != nil {
+		return nil, err
+	}
+	dbs := bson.A{}
+	for _, name := range d.store.ListDatabases() {
+		entry := bson.D{{Key: "name", Value: name}, {Key: "sizeOnDisk", Value: int64(0)}, {Key: "empty", Value: false}}
+		ok, err := matchEntry(matcher, entry)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if nameOnly {
+			dbs = append(dbs, bson.D{{Key: "name", Value: name}})
+		} else {
+			dbs = append(dbs, entry)
+		}
+	}
+	reply := bson.D{{Key: "databases", Value: dbs}}
+	if !nameOnly {
+		reply = append(reply, bson.E{Key: "totalSize", Value: int64(0)})
+	}
+	return append(reply, bson.E{Key: "ok", Value: float64(1)}), nil
+}
+
+// matchEntry reports whether the constructed metadata document satisfies the filter matcher.
+func matchEntry(m query.MatchExpr, entry bson.D) (bool, error) {
+	raw, err := bson.Marshal(entry)
+	if err != nil {
+		return false, mongoerr.Internal("marshal listing entry: " + err.Error())
+	}
+	doc, err := value.FromRaw(raw)
+	if err != nil {
+		return false, mongoerr.Internal("decode listing entry: " + err.Error())
+	}
+	return m.Matches(doc)
+}
+
+// cursorBatchReply builds a single-batch (exhausted, id 0) cursor reply over computed documents.
+func cursorBatchReply(batchField, ns string, batch bson.A) bson.D {
+	return bson.D{
+		{Key: "cursor", Value: bson.D{
+			{Key: batchField, Value: batch},
+			{Key: "id", Value: int64(0)},
+			{Key: "ns", Value: ns},
+		}},
+		{Key: "ok", Value: float64(1)},
+	}
 }

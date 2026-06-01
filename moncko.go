@@ -53,10 +53,32 @@ func New(opts ...Option) *Server {
 	if s.clock == nil {
 		s.clock = time.Now
 	}
-	s.store = store.New(s.newID, clusterTimeSource(s.clock))
+	s.store = store.New(s.newID, clusterTimeSource(s.clock), uuidSource())
 	disp := command.New(s.clock, s.store)
 	s.transport = &wire.Transport{Handle: disp.Handle}
 	return s
+}
+
+// uuidSource returns a deterministic per-collection UUID source (a monotonic counter encoded as a
+// 16-byte BSON UUID, subtype 4). The value is server-generated and not byte-reproducible across
+// servers (like a generated _id); listCollections differentials compare collection names, not UUIDs.
+func uuidSource() func() value.Binary {
+	var mu sync.Mutex
+	var n uint64
+	return func() value.Binary {
+		mu.Lock()
+		n++
+		v := n
+		mu.Unlock()
+		var b [16]byte
+		for i := 15; i >= 8; i-- { // counter in the low 8 bytes, big-endian
+			b[i] = byte(v)
+			v >>= 8
+		}
+		b[6] = (b[6] & 0x0f) | 0x40 // version 4
+		b[8] = (b[8] & 0x3f) | 0x80 // variant
+		return value.Binary{Subtype: 4, Data: b[:]}
+	}
 }
 
 // clusterTimeSource derives a monotonic server cluster timestamp from the clock: the seconds come from

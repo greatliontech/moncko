@@ -24,10 +24,6 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
-func (d *Dispatcher) listCollections(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
@@ -77,10 +73,6 @@ func (d *Dispatcher) hostInfo(req *wire.Request) (bson.D, error) {
 }
 
 func (d *Dispatcher) connectionStatus(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) listDatabases(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 

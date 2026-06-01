@@ -4,6 +4,7 @@
 package store
 
 import (
+	"sort"
 	"strings"
 	"sync"
 
@@ -16,17 +17,34 @@ import (
 // Store holds all databases. It is safe for concurrent use (one RWMutex serializes every read and
 // write — the project invariant that no torn read or concurrent-map write can occur).
 type Store struct {
-	mu    sync.RWMutex
-	dbs   map[string]map[string]*collection // db → coll → collection
-	newID func() bson.ObjectID
-	newTS func() value.Timestamp
+	mu      sync.RWMutex
+	dbs     map[string]map[string]*collection // db → coll → collection
+	newID   func() bson.ObjectID
+	newTS   func() value.Timestamp
+	newUUID func() value.Binary
 }
 
-// New returns an empty Store. newID supplies a server-generated _id for inserts that omit one and
-// newTS a server cluster timestamp for empty-timestamp replacement (both deterministic moncko-specific
-// sources, architecture §1).
-func New(newID func() bson.ObjectID, newTS func() value.Timestamp) *Store {
-	return &Store{dbs: map[string]map[string]*collection{}, newID: newID, newTS: newTS}
+// systemDatabases are the databases (and their default collection) mongod always presents on a
+// standalone once a client has connected (verified against the pinned oracle: admin/system.version,
+// local/startup_log, config/system.sessions). moncko pre-creates them so listDatabases and
+// listCollections report the same namespaces. Their CONTENTS are mongod internals (the FCV document,
+// the startup log, session records) and are NOT modeled — reading them is not byte-faithful, only
+// their existence and names are. Re-verify when the oracle digest bumps.
+var systemDatabases = map[string]string{
+	"admin":  "system.version",
+	"local":  "startup_log",
+	"config": "system.sessions",
+}
+
+// New returns a Store seeded with the system databases. newID supplies a server-generated _id for
+// inserts that omit one, newTS a server cluster timestamp for empty-timestamp replacement, and newUUID
+// a per-collection UUID (listCollections) — all deterministic moncko-specific sources, architecture §1.
+func New(newID func() bson.ObjectID, newTS func() value.Timestamp, newUUID func() value.Binary) *Store {
+	s := &Store{dbs: map[string]map[string]*collection{}, newID: newID, newTS: newTS, newUUID: newUUID}
+	for db, coll := range systemDatabases {
+		s.collForWrite(db + "." + coll) // materialize the system db + its default (empty) collection
+	}
+	return s
 }
 
 // storedDoc is one stored document: its byte-faithful raw BSON and its decoded _id (kept for the
@@ -38,6 +56,7 @@ type storedDoc struct {
 
 type collection struct {
 	docs []storedDoc // insertion order (natural order)
+	uuid value.Binary
 }
 
 // hasID reports whether the collection already holds a document whose _id equals id, by value
@@ -285,11 +304,15 @@ func (s *Store) RenameCollection(from, to string, dropTarget bool) *mongoerr.Com
 	return nil
 }
 
-// Reset clears all data (a moncko-specific test/harness hook, architecture §1).
+// Reset clears all user data, returning the store to its freshly-constructed state — the system
+// databases are re-seeded (a moncko-specific test/harness hook, architecture §1).
 func (s *Store) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dbs = map[string]map[string]*collection{}
+	for db, coll := range systemDatabases {
+		s.collForWrite(db + "." + coll)
+	}
 }
 
 func (s *Store) collForWrite(ns string) *collection {
@@ -301,10 +324,44 @@ func (s *Store) collForWrite(ns string) *collection {
 	}
 	coll := colls[name]
 	if coll == nil {
-		coll = &collection{}
+		coll = &collection{uuid: s.newUUID()}
 		colls[name] = coll
 	}
 	return coll
+}
+
+// CollInfo is one collection's listCollections metadata: its name and server-generated UUID.
+type CollInfo struct {
+	Name string
+	UUID value.Binary
+}
+
+// ListCollections returns the collections in db (name + UUID), in name order for determinism.
+func (s *Store) ListCollections(db string) []CollInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	colls := s.dbs[db]
+	out := make([]CollInfo, 0, len(colls))
+	for name, c := range colls {
+		out = append(out, CollInfo{Name: name, UUID: c.uuid})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ListDatabases returns the names of databases that hold at least one collection, in name order. A
+// database whose collections were all dropped is gone, as in mongod's listDatabases.
+func (s *Store) ListDatabases() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.dbs))
+	for db, colls := range s.dbs {
+		if len(colls) > 0 {
+			out = append(out, db)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Store) collForRead(ns string) *collection {
