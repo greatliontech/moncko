@@ -25,14 +25,15 @@ against real surfaces, not guesses. Committed sketches:
 - [`expr.md`](expr.md) — aggregation-expression AST (lifecycle parse=validate/optimize/eval, `name→ParseFn` dispatch, field-path/array corners, variables, constant-folding boundary).
 - [`query.md`](query.md) — match-expression AST (path-based + boolean; `ElementPath` array traversal; type-bracketed comparison; the `$expr`→`expr` seam).
 - [`wire-command-store.md`](wire-command-store.md) — drivable boundary: OP_MSG framing + in-process `net.Pipe` transport (the harness linchpin), first-key command dispatch + the no-silent-field arg-validation seam, the full cursor-batching algorithm, byte-faithful in-memory store. Contract = full parity with a standalone `mongo:8.0` (the oracle config bounds the surface; define ALL, implement incrementally).
+- [`pipeline.md`](pipeline.md) — aggregation-stage AST: lazy pull-stream of `Document`s (tombstones close `agg-missing-field-tombstone`), three sub-registries (stages / accumulators / window-functions), per-stage `StageConstraints` + optimizer (parity-critical constant-fold vs result-preserving reordering), sub-pipeline recursion, `$out`/`$merge` write stages. Full stage surface defined + classified.
 
 Resolved during this phase (folded into `architecture.md`): **full parity is the default** (§0/§6 scope reframe — only external-engine behaviour is opted-partial; Decimal128 is parity); the `Expr`/`MatchExpr` node interface (exported `Eval`/`Matches` + `Optimize` methods, sealed by an unexported marker, `isConst` dropped).
 
 ## Next
 
-**Finish the layer sketches, then revisit the harness on solid ground:**
-1. **`pipeline`** sketch (next) — stages over the `Document` stream (incl. the tombstone semantics that close `agg-missing-field-tombstone`).
-2. **Revisit Cut C** — the differential harness, now designed against the sketched surfaces (single parameterized "seed both, run op, compare" primitive; `pgregory.net/rapid` generators with shrinking; live = source of truth + digest-keyed recorded corpus; all behind `//go:build conformance`). Carries the **generated-value principle** (wire-command-store.md §8): no generic payload normalization — control inputs + strip the protocol envelope + per-field structural compare for generation-under-test.
+**All layer sketches are done** (`expr`, `query`, `wire-command-store`, `pipeline`). Next:
+1. **Revisit Cut C** — the differential harness, now designed against the sketched surfaces: the symmetric two-client differential over one driver (real `mongo:8.0` vs moncko's in-process `net.Pipe`), a single parameterized "seed both, run op, compare" primitive, `pgregory.net/rapid` generators with shrinking, live = source of truth + digest-keyed recorded corpus, all behind `//go:build conformance`. Carries the **generated-value principle** (wire-command-store.md §8): no generic payload normalization — control inputs + strip the protocol envelope + per-field structural compare for generation-under-test.
+2. **Build incrementally behind the differential** (architecture.md §7), starting with `expr`, against the complete definitions in the sketches (define ALL, implement incrementally). Build-start checkpoints below.
 
 Then build incrementally behind the differential (architecture.md §7), starting with `expr`. **Build-start checkpoints:**
 - **value-readiness audit** (at `expr` build-start) — confirm `value` exposes what `expr`/`query` need (`CoerceToBool`, numeric promotion, `Document`/`Array` traversal accessors, the `$type` set). Additions, not a reshape — the value model is source-grounded + differentially confirmed.
