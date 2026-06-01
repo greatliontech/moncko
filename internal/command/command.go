@@ -152,6 +152,9 @@ func (d *Dispatcher) dispatch(req *wire.Request) (bson.D, error) {
 	if !ok {
 		return nil, mongoerr.CommandNotFound(req.Command)
 	}
+	if err := validateFields(req); err != nil {
+		return nil, err
+	}
 	return h(d, req)
 }
 

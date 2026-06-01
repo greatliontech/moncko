@@ -935,3 +935,32 @@ func TestDiffCreateDrop(t *testing.T) {
 }
 
 func mustStr(rv bson.RawValue) string { s, _ := rv.StringValueOK(); return s }
+
+// TestDiffUnknownField: strict commands must reject an unknown top-level field identically (mongod's
+// IDLUnknownField, 40415), while hello/isMaster (strict:false) tolerate it. Pure differential
+// agreement — both backends must give the same ok/code — so it pins both the rejection and the
+// deliberate handshake leniency without hardcoding which is which.
+func TestDiffUnknownField(t *testing.T) {
+	b := dialBackends(t)
+	coll := seedBoth(t, b, []bson.Raw{vdoc(1, value.Int32(1))})
+	defer dropColl(b, coll)
+	cases := map[string]bson.D{
+		"find":     bD(bE("find", coll), bE("nosuchfield", 1)),
+		"insert":   bD(bE("insert", coll), bE("nosuchfield", 1), bE("documents", bson.A{bD(bE("x", 1))})),
+		"delete":   bD(bE("delete", coll), bE("nosuchfield", 1), bE("deletes", bson.A{bD(bE("q", bD()), bE("limit", 1))})),
+		"create":   bD(bE("create", freshColl()), bE("nosuchfield", 1)),
+		"drop":     bD(bE("drop", coll), bE("nosuchfield", 1)),
+		"ping":     bD(bE("ping", 1), bE("nosuchfield", 1)),
+		"hello":    bD(bE("hello", 1), bE("nosuchfield", 1)),    // strict:false → tolerated on both
+		"isMaster": bD(bE("isMaster", 1), bE("nosuchfield", 1)), // strict:false → tolerated on both
+	}
+	for name, cmd := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, oc, ook := runCmd(t, b.oracle, cmd)
+			_, mc, mok := runCmd(t, b.moncko, cmd)
+			if ook != mok || oc != mc {
+				t.Errorf("%s unknown-field: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+			}
+		})
+	}
+}
