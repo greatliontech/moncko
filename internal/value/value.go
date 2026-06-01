@@ -5,7 +5,7 @@ package value
 // to this package (isValue), so a type switch over the kinds is exhaustive.
 //
 // Missing is its own kind, distinct from Null — it models mongo's default-constructed Value (the
-// "absent" state, value.h r8.3.2), load-bearing across $ifNull / $eq[missing,null] / {f:null} /
+// "absent" state, value.h v8.0), load-bearing across $ifNull / $eq[missing,null] / {f:null} /
 // $$REMOVE / the stage tombstone. IsMissing reports it; its Type() is an internal sentinel.
 type Value interface {
 	Type() Type
@@ -41,13 +41,20 @@ type Int32 int32
 type Int64 int64
 type Double float64
 
-func (Int32) isValue()  {}
-func (Int64) isValue()  {}
-func (Double) isValue() {}
+// Decimal is an IEEE 754-2008 decimal128 value, stored as its raw 128 bits (high, low) so it
+// round-trips byte-faithfully; ordering (incl. cross-type with int/long/double, NaN/±Inf) is decoded
+// via the driver's BigInt and compared exactly with math/big (decimal.go). Supported — not opted out.
+type Decimal struct{ H, L uint64 }
 
-func (Int32) Type() Type  { return TypeInt32 }
-func (Int64) Type() Type  { return TypeInt64 }
-func (Double) Type() Type { return TypeDouble }
+func (Int32) isValue()   {}
+func (Int64) isValue()   {}
+func (Double) isValue()  {}
+func (Decimal) isValue() {}
+
+func (Int32) Type() Type   { return TypeInt32 }
+func (Int64) Type() Type   { return TypeInt64 }
+func (Double) Type() Type  { return TypeDouble }
+func (Decimal) Type() Type { return TypeDecimal128 }
 
 // --- string-class kinds (String and Symbol share canonical rank 15, compared by content) ---
 

@@ -1,10 +1,12 @@
 package value
 
+import "iter"
+
 // Document is an ORDERED list of (key, Value) fields, and a Value kind itself (rank 20). A field may
 // hold a Missing value — a "tombstone": it keeps its position in the field order but is omitted on
-// BSON serialization. This is the field-order fidelity that raw BSON bytes structurally cannot give
-// and that the aggregation pipeline needs: a field set to missing then re-added keeps its reserved
-// slot (mongo passes Documents, not BSON, between stages). See architecture §2.3.
+// BSON serialization (ToRaw). This is the field-order fidelity raw BSON bytes structurally cannot
+// give and that the aggregation pipeline needs — a field set to missing then re-added keeps its
+// reserved slot (mongo passes Documents, not BSON, between stages). See architecture §2.3.
 type Document struct {
 	fields []field
 }
@@ -17,5 +19,46 @@ type field struct {
 // NewDocument returns an empty Document.
 func NewDocument() *Document { return &Document{} }
 
-// Len reports the number of fields (including tombstones).
+// Len reports the number of fields, including tombstones.
 func (d *Document) Len() int { return len(d.fields) }
+
+// Get returns the value of the first field named key and whether such a field exists. A tombstone
+// reports (Missing{}, true) — present in the order, absent in value.
+func (d *Document) Get(key string) (Value, bool) {
+	for _, f := range d.fields {
+		if f.key == key {
+			return f.val, true
+		}
+	}
+	return Missing{}, false
+}
+
+// Set assigns key to val: it overwrites the first existing field in place (keeping its position),
+// otherwise appends. A Missing val is a tombstone — it reserves/keeps the position but is dropped by
+// ToRaw. This is the $set/$addFields field-order semantics (architecture §2.3).
+func (d *Document) Set(key string, val Value) {
+	for i := range d.fields {
+		if d.fields[i].key == key {
+			d.fields[i].val = val
+			return
+		}
+	}
+	d.fields = append(d.fields, field{key, val})
+}
+
+// Append adds a (key, val) field unconditionally — used when building from BSON, where duplicate
+// field names are preserved verbatim rather than overwritten.
+func (d *Document) Append(key string, val Value) {
+	d.fields = append(d.fields, field{key, val})
+}
+
+// All iterates the fields in order, INCLUDING tombstones (range-over-func).
+func (d *Document) All() iter.Seq2[string, Value] {
+	return func(yield func(string, Value) bool) {
+		for _, f := range d.fields {
+			if !yield(f.key, f.val) {
+				return
+			}
+		}
+	}
+}

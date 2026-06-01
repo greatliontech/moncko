@@ -7,7 +7,7 @@ import (
 )
 
 // Compare returns -1, 0, or +1 for a<b, a==b, a>b in MongoDB's canonical total order — a faithful
-// port of Value::compare (r8.3.2 src/mongo/db/exec/document_value/value.cpp). Cross-type comparison
+// port of Value::compare (v8.0 src/mongo/db/exec/document_value/value.cpp). Cross-type comparison
 // uses the canonical rank (Type.CanonicalRank); within a rank each kind has its own rule. String
 // comparison is binary — no collation, mongo's default.
 //
@@ -27,7 +27,7 @@ func Compare(a, b Value) int {
 		return 0 // valueless kinds: equal within their rank
 	case Bool:
 		return compareBools(bool(x), bool(b.(Bool)))
-	case Int32, Int64, Double:
+	case Int32, Int64, Double, Decimal:
 		return compareNumbers(a, b)
 	case Str, Symbol:
 		return cmp.Compare(stringContent(a), stringContent(b)) // String≡Symbol by content
@@ -74,9 +74,9 @@ func Compare(a, b Value) int {
 // field) is a matcher-layer rule, NOT value equality — Equal(Missing{}, Null{}) is false.
 func Equal(a, b Value) bool { return Compare(a, b) == 0 }
 
-// compareNumbers compares two numeric values across int32/int64/double precisely (mongo: ints
-// convert to the rhs type; long-vs-double uses the precise compareLongToDouble). Decimal128 is
-// opted-out (loud-failed at the codec), so no value of that kind reaches here.
+// compareNumbers compares two numeric values across int32/int64/double/decimal precisely (mongo:
+// ints convert to the rhs type; long-vs-double uses the precise compareLongToDouble; decimal cases
+// are in decimal.go, exact via math/big with NaN/±Inf rules).
 func compareNumbers(a, b Value) int {
 	switch x := a.(type) {
 	case Int32:
@@ -87,6 +87,8 @@ func compareNumbers(a, b Value) int {
 			return cmp.Compare(int64(x), int64(y))
 		case Double:
 			return cmp.Compare(float64(x), float64(y))
+		case Decimal:
+			return -compareDecimalToInt64(y, int64(x))
 		}
 	case Int64:
 		switch y := b.(type) {
@@ -96,6 +98,8 @@ func compareNumbers(a, b Value) int {
 			return cmp.Compare(int64(x), int64(y))
 		case Double:
 			return compareLongToDouble(int64(x), float64(y))
+		case Decimal:
+			return -compareDecimalToInt64(y, int64(x))
 		}
 	case Double:
 		switch y := b.(type) {
@@ -105,12 +109,25 @@ func compareNumbers(a, b Value) int {
 			return -compareLongToDouble(int64(y), float64(x))
 		case Double:
 			return cmp.Compare(float64(x), float64(y))
+		case Decimal:
+			return -compareDecimalToDouble(y, float64(x))
+		}
+	case Decimal:
+		switch y := b.(type) {
+		case Int32:
+			return compareDecimalToInt64(x, int64(y))
+		case Int64:
+			return compareDecimalToInt64(x, int64(y))
+		case Double:
+			return compareDecimalToDouble(x, float64(y))
+		case Decimal:
+			return compareDecimals(x, y)
 		}
 	}
 	panic("value: compareNumbers on non-numeric kind")
 }
 
-// compareLongToDouble ports compare_numbers.h (r8.3.2): precise beyond 2^53, where naive
+// compareLongToDouble ports compare_numbers.h (v8.0): precise beyond 2^53, where naive
 // float64(long) would lose bits. All longs sort above NaN. Leaves use cmp.Compare (whose float NaN
 // order matches mongo's).
 func compareLongToDouble(l int64, r float64) int {
@@ -142,7 +159,7 @@ func compareArrays(l, r Array) int {
 	return cmp.Compare(len(l), len(r)) // a prefix sorts before the longer array
 }
 
-// compareDocuments ports Document::compare (r8.3.2): per field in order, compare the value's
+// compareDocuments ports Document::compare (v8.0): per field in order, compare the value's
 // canonical TYPE first (the BSONObj::woCompare nuance — type before name), then the field NAME, then
 // the value; a shorter document (a prefix) sorts first. Tombstones (Missing-valued fields) are
 // skipped — they hold a position in the order but are not part of the document's value.

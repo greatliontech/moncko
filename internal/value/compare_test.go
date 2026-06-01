@@ -16,7 +16,7 @@ func sign(n int) int {
 }
 
 // TestCompareOrder pins the cross-type canonical order and value-equality semantics — the corners
-// the POC had to discover, here asserted against the r8.3.2 Value::compare port. Each case is
+// the POC had to discover, here asserted against the v8.0 Value::compare port. Each case is
 // (a, b, want) with want = sign(Compare(a,b)); the reverse is asserted to be -want.
 func TestCompareOrder(t *testing.T) {
 	doc := func(kv ...any) *Document {

@@ -1,8 +1,10 @@
 # moncko — architecture & design
 
-> Ground-up rebuild. Target: **MongoDB r8.3.2** (source) verified against **`mongo:8.3.2`**
-> (server, pinned by digest). This is the design we align on before building; the six decisions
-> [D1]–[D6] are **resolved** (§8) and folded into the relevant sections.
+> Ground-up rebuild. Target: **MongoDB 8.0 LTS** — the `v8.0` source branch, verified against
+> **`mongo:8.0.x`** (server, pinned by digest). 8.0 is the current LTS (what most deployments run)
+> and runs on any supported kernel; the 8.3 rapid release was dropped (it churns quarterly and its
+> kernel guard won't run on newer dev hosts). This is the design we align on before building; the
+> six decisions [D1]–[D6] are **resolved** (§8) and folded into the relevant sections.
 
 The previous tree (now a POC in the old repo) taught us the behaviour and the failure modes. This
 is the redesign those lessons point to. Three problems drove it; each section below answers one,
@@ -30,7 +32,7 @@ The single unforgivable state is **silent wrong result**. Trust is exactly the a
 - **mongo owns the spec; the differential *is* the spec** (§1).
 - **Loud-fail is a first-class design element**, not an afterthought — the type system and the
   parser are built so that "we can't faithfully do this" is reachable and explicit (§3, §6).
-- **The oracle is pinned**: source `r8.3.2`, server `mongo:8.3.2` *by image digest*. A trust-by-
+- **The oracle is pinned**: source `v8.0`, server `mongo:8.0` *by image digest*. A trust-by-
   differential design is only as trustworthy as a fixed oracle; a floating tag silently moves the
   spec under us (§5).
 
@@ -43,7 +45,7 @@ spending the whole effort correcting that prose against mongo via probing. The p
 copy of the real spec with extra maintenance cost and false authority.
 
 **Inversion:**
-- The **executable contract is the differential test** against real `mongo:8.3.2`. It can't drift,
+- The **executable contract is the differential test** against real `mongo:8.0`. It can't drift,
   it's always current, it's the source of truth for *what mongo does*.
 - **Our docs own only what mongo doesn't define for us:**
   - the **scope ledger** — what's verified-parity / opted-partial / unimplemented, each with its
@@ -51,7 +53,7 @@ copy of the real spec with extra maintenance cost and false authority.
   - **moncko-specific surfaces** — in-process transport, deterministic clock / ObjectID sources,
     fault injection (mongo has no contract for these);
   - the **conformance strategy** — how we verify (§5);
-  - **references** to canonical mongo (pinned `r8.3.2` source paths + manual URLs), never restating
+  - **references** to canonical mongo (pinned `v8.0` source paths + manual URLs), never restating
     behaviour.
 - **Behavioural prose survives only at opted-partial boundaries** — the one place we legitimately
   own a contract, because the divergence is *our* decision (e.g. "RE2, so these PCRE constructs
@@ -65,7 +67,7 @@ a scope ledger, a "how we verify" doc, and reference pointers.
 ## 2. The value model (the foundation)
 
 Everything sits on this; it's the long pole and the densest fidelity surface. Grounded in mongo's
-`Value`/`Document` (`src/mongo/db/exec/document_value/`, r8.3.2).
+`Value`/`Document` (`src/mongo/db/exec/document_value/`, v8.0).
 
 ### 2.1 Two representations, one boundary
 
@@ -248,7 +250,7 @@ redesign treats testing as a first-class part of the architecture, built *with* 
 
 One well-built core — **seed both backends, run an operation, compare** — parameterized by operation
 and compare-mode (`byte-exact` | `set-equal` | `error-code`). Everything composes it; no per-test
-re-implementation. moncko-vs-`mongo:8.3.2` is the oracle for *all* parity claims.
+re-implementation. moncko-vs-`mongo:8.0` is the oracle for *all* parity claims.
 
 ### 5.2 Property-based with `pgregory.net/rapid`
 
@@ -274,7 +276,7 @@ surfaces — cursors, multi-op writes, write-result counts — that single-shot 
 
 ### 5.5 Live vs recorded, and the build-tag gate ([D3 — resolved])
 
-**Live property runs are the source of truth** — moncko vs real `mongo:8.3.2` (a dedicated job).
+**Live property runs are the source of truth** — moncko vs real `mongo:8.0` (a dedicated job).
 **Plus** a recorded regression corpus keyed to the *image digest* (regenerated when the pin bumps)
 for the fast inner loop / CI. Trust from live; speed from the corpus.
 
@@ -322,7 +324,7 @@ history; the POC's value was the knowledge, now re-earned through differential t
 
 **[D6] — the POC anchors nothing.** It is a record of *what went wrong* and the corners we found, not
 a spec and not a code source. Port **as little as possible**: nothing carries verbatim by default —
-not even `wire` or the comparator. We re-derive each layer from mongo (`r8.3.2`) + the differential,
+not even `wire` or the comparator. We re-derive each layer from mongo (`v8.0`) + the differential,
 and consult the POC only as a pitfall-log (e.g. legacy-`hello`/`moreToCome` for `wire`, the §2.4
 ordering corners as a test checklist). If a piece turns out identical, fine — but we arrive there by
 re-deriving, not by importing.

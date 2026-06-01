@@ -1,7 +1,7 @@
 # moncko
 
 An in-process MongoDB mock **you can trust**: it behaves identically to a real `mongod`, or it
-fails loudly. Targeting **MongoDB r8.3.2**, verified against `mongo:8.3.2` by differential.
+fails loudly. Targeting **MongoDB 8.0 (LTS)**, verified against `mongo:8.0.x` by differential.
 
 Every observable behaviour is exactly one of: **verified-parity** (proven against the real server),
 **opted-partial** (a deliberate, documented, loud divergence — e.g. RE2 not PCRE2), or
