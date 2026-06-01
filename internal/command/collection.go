@@ -45,3 +45,22 @@ func (d *Dispatcher) drop(req *wire.Request) (bson.D, error) {
 	}
 	return bson.D{{Key: "ok", Value: float64(1)}}, nil
 }
+
+// dropDatabase removes a database and all its collections. Idempotent — dropping a nonexistent
+// database is a no-op success {ok}, as mongod's dropDatabase is.
+func (d *Dispatcher) dropDatabase(req *wire.Request) (bson.D, error) {
+	d.store.DropDatabase(strVal(req.Body, "$db"))
+	return bson.D{{Key: "ok", Value: float64(1)}}, nil
+}
+
+// renameCollection moves a collection, possibly across databases. It is an admin command whose
+// arguments are full namespaces: the renameCollection value (source) and to (target). A missing
+// source is NamespaceNotFound; an existing target without dropTarget is NamespaceExists.
+func (d *Dispatcher) renameCollection(req *wire.Request) (bson.D, error) {
+	from := strVal(req.Body, "renameCollection")
+	to := strVal(req.Body, "to")
+	if err := d.store.RenameCollection(from, to, boolDefault(req.Body, "dropTarget", false)); err != nil {
+		return nil, err
+	}
+	return bson.D{{Key: "ok", Value: float64(1)}}, nil
+}

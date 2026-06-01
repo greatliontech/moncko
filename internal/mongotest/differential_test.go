@@ -964,3 +964,96 @@ func TestDiffUnknownField(t *testing.T) {
 		})
 	}
 }
+
+// TestDiffRename: renameCollection must move the documents and agree on the error paths (source
+// missing → 26, target exists without dropTarget → 48, dropTarget replaces) between moncko and the
+// oracle. It is an admin command whose arguments are full namespaces.
+func TestDiffRename(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	admin := func(c *mongo.Client, cmd bson.D) (int32, bool) {
+		err := c.Database("admin").RunCommand(ctx, cmd).Err()
+		if err == nil {
+			return 0, true
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return ce.Code, false
+		}
+		t.Fatalf("rename: %v", err)
+		return 0, false
+	}
+	rename := func(name string, cmd bson.D) {
+		oc, ook := admin(b.oracle, cmd)
+		mc, mok := admin(b.moncko, cmd)
+		if ook != mok || oc != mc {
+			t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+		}
+	}
+
+	t.Run("move", func(t *testing.T) {
+		src, dst := freshColl(), freshColl()
+		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
+		rename("move", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst)))
+		compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID)) // moved
+		compareResults(t, runFind(t, b.oracle, src, bD()), runFind(t, b.moncko, src, bD()))             // gone
+	})
+	t.Run("sourceMissing", func(t *testing.T) {
+		rename("sourceMissing", bD(bE("renameCollection", "d."+freshColl()), bE("to", "d."+freshColl())))
+	})
+	t.Run("targetExists", func(t *testing.T) {
+		src, dst := freshColl(), freshColl()
+		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
+		insertBoth(t, b, dst, []bson.Raw{vdoc(2, value.Int32(2))})
+		rename("targetExists", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst))) // no dropTarget → 48
+	})
+	t.Run("dropTarget", func(t *testing.T) {
+		src, dst := freshColl(), freshColl()
+		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
+		insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
+		rename("dropTarget", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", true)))
+		compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID)) // replaced with src
+	})
+}
+
+// TestDiffDropDatabase: dropDatabase removes a database (idempotent {ok}) on both backends, and the
+// collection's documents are gone afterward. Uses a dedicated database so it does not disturb "d".
+func TestDiffDropDatabase(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	dbname := "ddb_" + freshColl()
+	seedDB := func(c *mongo.Client) {
+		if _, err := c.Database(dbname).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("seed %s: %v", dbname, err)
+		}
+	}
+	dropDB := func(c *mongo.Client) bool {
+		err := c.Database(dbname).RunCommand(ctx, bD(bE("dropDatabase", 1))).Err()
+		if err != nil {
+			t.Fatalf("dropDatabase: %v", err)
+		}
+		return true
+	}
+	count := func(c *mongo.Client) int {
+		cur, err := c.Database(dbname).Collection("c").Find(ctx, bson.D{})
+		if err != nil {
+			t.Fatalf("find: %v", err)
+		}
+		var out []bson.Raw
+		if err := cur.All(ctx, &out); err != nil {
+			t.Fatalf("cursor: %v", err)
+		}
+		return len(out)
+	}
+	seedDB(b.oracle)
+	seedDB(b.moncko)
+	dropDB(b.oracle)
+	dropDB(b.moncko)
+	if oc, mc := count(b.oracle), count(b.moncko); oc != mc || oc != 0 {
+		t.Errorf("after dropDatabase, docs remain: oracle=%d moncko=%d", oc, mc)
+	}
+	// idempotent: dropping the now-nonexistent database is still ok on both.
+	dropDB(b.oracle)
+	dropDB(b.moncko)
+}

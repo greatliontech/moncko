@@ -244,6 +244,47 @@ func (s *Store) DropCollection(ns string) bool {
 	return true
 }
 
+// DropDatabase removes the database db and all its collections, reporting whether it existed.
+// Idempotent — dropping a nonexistent database is a no-op, as mongod's dropDatabase is.
+func (s *Store) DropDatabase(db string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.dbs[db]; !ok {
+		return false
+	}
+	delete(s.dbs, db)
+	return true
+}
+
+// RenameCollection moves the collection at from ("db.coll") to to ("db.coll"), possibly across
+// databases. A missing source is NamespaceNotFound (26); an existing target without dropTarget is
+// NamespaceExists (48); with dropTarget the target is replaced.
+func (s *Store) RenameCollection(from, to string, dropTarget bool) *mongoerr.CommandError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fdb, fname := splitNS(from)
+	fcolls := s.dbs[fdb]
+	if fcolls == nil || fcolls[fname] == nil {
+		return mongoerr.New(mongoerr.CodeNamespaceNotFound, "source namespace does not exist")
+	}
+	tdb, tname := splitNS(to)
+	if tcolls := s.dbs[tdb]; tcolls != nil && tcolls[tname] != nil {
+		if !dropTarget {
+			return mongoerr.New(mongoerr.CodeNamespaceExists, "target namespace exists")
+		}
+		delete(tcolls, tname)
+	}
+	coll := fcolls[fname]
+	delete(fcolls, fname)
+	tcolls := s.dbs[tdb]
+	if tcolls == nil {
+		tcolls = map[string]*collection{}
+		s.dbs[tdb] = tcolls
+	}
+	tcolls[tname] = coll
+	return nil
+}
+
 // Reset clears all data (a moncko-specific test/harness hook, architecture §1).
 func (s *Store) Reset() {
 	s.mu.Lock()

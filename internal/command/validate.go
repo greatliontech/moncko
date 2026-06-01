@@ -53,9 +53,11 @@ var commandFields = map[string]fieldSet{
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
 		"expireAfterSeconds", "encryptedFields", "temp", "flags"),
-	"drop":        newFieldSet("collectionUUID"),
-	"ping":        newFieldSet(),
-	"endsessions": newFieldSet("endSessions"),
+	"drop":             newFieldSet("collectionUUID"),
+	"dropdatabase":     newFieldSet(),
+	"renamecollection": newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID"),
+	"ping":             newFieldSet(),
+	"endsessions":      newFieldSet("endSessions"),
 }
 
 // validateFields enforces mongod's strict per-command field parsing: a top-level field that is not the

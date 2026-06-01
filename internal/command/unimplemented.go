@@ -44,19 +44,11 @@ func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
-func (d *Dispatcher) dropDatabase(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) createIndexes(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
 func (d *Dispatcher) dropIndexes(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) renameCollection(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
