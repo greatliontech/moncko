@@ -22,8 +22,9 @@ it:
 
 1. **verified-parity** — byte-/code-identical to mongo, *proven* by the differential against the
    real server. The default and the goal.
-2. **opted-partial** — a deliberate, documented, **loud** divergence we chose (RE2 not PCRE2; no
-   Decimal128). Encountering the unsupported slice is a loud error, never a wrong answer.
+2. **opted-partial** — a deliberate, documented, **loud** divergence, reserved for behaviour that
+   needs an external engine we choose not to embed (e.g. no JavaScript runtime → `$where`/`$function`
+   loud-fail). Encountering the unsupported slice is a loud error, never a wrong answer.
 3. **unimplemented** — a loud error, never a guess.
 
 The single unforgivable state is **silent wrong result**. Trust is exactly the absence of state 4.
@@ -173,14 +174,19 @@ One concrete Go type per operator, owning its whole lifecycle (mongo's `Expressi
 // var (17276) are PARSE ERRORS. There is no separate "validate" walk: a value of type Expr is, by
 // construction, structurally valid.
 type Expr interface {
-    Eval(*EvalCtx) (Value, error)   // run it
-    isConst() bool                  // for folding (a literal / a fully-constant subtree)
+    Eval(*EvalCtx) (Value, error)   // run it (called per-node: projection, $expr, stages)
+    Optimize() (Expr, error)        // fold this node (default: fold iff all children const); nodes override
+    isExpr()                        // seals the interface to package expr (cf. value.Value.isValue())
 }
 
-// Optimize folds every fully-constant subtree by evaluating it — surfacing constant type errors at
-// "parse" time (the expr.Validate behaviour from the POC, but now intrinsic to the node, not a
-// re-encoding). Returns a (possibly folded) Expr or the fold error.
-func Optimize(e Expr) (Expr, error)
+// Eval and Optimize are per-node METHODS (mongo's virtual evaluate/optimize): each operator owns its
+// evaluation and its rewrites (And/Or short-circuit, Cond branch-fold, $$REMOVE→Missing). The default
+// Optimize (on the shared base) folds iff all children are constant, surfacing constant type errors at
+// "parse" time — the POC's expr.Validate behaviour, now intrinsic to the node, not a second walk.
+// Optimize is single-pass: the caller optimizes the root and takes the result. (Promote it to a free-
+// function driver only if it ever earns one — a fixpoint loop or config; a pure proxy is just
+// ceremony.) Constant-ness is a *Constant type assertion (mongo's dynamic_cast<ExpressionConstant*>),
+// so isConst() is not on the interface.
 ```
 
 `Parse → Optimize` *is* full parse-time validation; `Eval` reuses the parsed tree. **The eval/validate
@@ -195,7 +201,8 @@ catalogue / scope meta-test reads this table (the registries' real job, minus th
 
 ### 3.3 Three sub-ASTs over one `Value`
 
-- **expr AST** — aggregation expressions (`$eq`, `$map`, `$let`, …). `Parse/Optimize/Eval`.
+- **expr AST** — aggregation expressions (`$eq`, `$map`, `$let`, …). `Parse/Optimize/Eval`. Full
+  shape-sketch grounded in mongo source: [`expr.md`](expr.md).
 - **query AST** — filters (`$gt`, `$elemMatch`, `$and`, `$expr`→expr AST). `Parse/Match`. Parsing
   validates (the `query.Validate` behaviour, intrinsic). `$expr` holds an expr-AST node.
 - **pipeline AST** — stages (`$match`→query AST, `$group`, `$project`→expr+projection, …).
@@ -297,8 +304,16 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
   by construction this time), context-aware where mongo is (the `regex-error-code-parity` lesson —
   the codec returns a typed compile failure, callers map it to 51091/51111/2). No bare literals
   scattered across packages.
-- **Opted-partials, explicit & loud:** RE2-not-PCRE2, no Decimal128, no `$where` (no JS). Each is a
-  documented boundary that loud-fails on contact — the only sanctioned divergences.
+- **Full parity is the default and the target.** We follow the source, so verified-parity is the
+  goal for the whole source-defined surface; opted-partial and unimplemented are *named, loud*
+  exceptions, never an arbitrary cap. `unimplemented-loud` is a temporary state en route to parity;
+  `opted-partial` is reserved for behaviour needing an external engine we deliberately don't embed.
+  Decimal128 is verified-parity (built), not opted out.
+- **Opted-partials, explicit & loud** — behaviour requiring an external engine we don't embed: the
+  **JavaScript runtime** (`$where`, `$function`, `$accumulator`, `$_internalJsEmit`/mapReduce) and
+  **Atlas `$search`** (an external Lucene service). Each loud-fails on contact. *(Open: the regex
+  engine — Go-stdlib RE2 vs an embedded PCRE2 for full pattern parity — is undecided; until
+  resolved, PCRE-only constructs loud-fail.)*
 
 ---
 
