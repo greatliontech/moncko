@@ -217,6 +217,33 @@ func (s *Store) Delete(ns string, pred func(bson.Raw) (bool, error), deleteAll b
 	return removed, nil
 }
 
+// CreateCollection ensures an empty collection exists at ns, creating it (and its database) if
+// absent. It is idempotent — creating an existing collection with the same (default) options is a
+// no-op success, as mongod's create is. Collection options moncko does not model are rejected by the
+// command layer before this is called.
+func (s *Store) CreateCollection(ns string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.collForWrite(ns) // materializes the db + (empty) collection
+}
+
+// DropCollection removes the collection at ns, reporting whether it existed. The (possibly now empty)
+// database is left in place — mongod keeps it until dropDatabase.
+func (s *Store) DropCollection(ns string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db, name := splitNS(ns)
+	colls := s.dbs[db]
+	if colls == nil {
+		return false
+	}
+	if _, ok := colls[name]; !ok {
+		return false
+	}
+	delete(colls, name)
+	return true
+}
+
 // Reset clears all data (a moncko-specific test/harness hook, architecture §1).
 func (s *Store) Reset() {
 	s.mu.Lock()

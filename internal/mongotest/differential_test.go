@@ -863,3 +863,75 @@ func TestDiffDeleteErrors(t *testing.T) {
 		})
 	}
 }
+
+// runCmd runs a command on database "d" and returns its reply (on success) or the command-error code.
+func runCmd(t failer, c *mongo.Client, cmd bson.D) (bson.Raw, int32, bool) {
+	t.Helper()
+	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return nil, ce.Code, false
+		}
+		t.Fatalf("runCmd %v: %v", cmd, err)
+	}
+	return res, 0, true
+}
+
+// TestDiffCreateDrop: create and drop must agree on moncko and the oracle — the drop reply for an
+// existing collection ({nIndexesWas, ns, ok}), the no-op success for a nonexistent one ({ok}),
+// idempotent create, and that drop empties the collection.
+func TestDiffCreateDrop(t *testing.T) {
+	b := dialBackends(t)
+
+	createBoth := func(coll string) {
+		_, oc, ook := runCmd(t, b.oracle, bD(bE("create", coll)))
+		_, mc, mok := runCmd(t, b.moncko, bD(bE("create", coll)))
+		if ook != mok || oc != mc {
+			t.Errorf("create %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
+		}
+	}
+	// dropBoth compares the full drop outcome: success/failure, and (on success) ns and nIndexesWas
+	// with both their value and BSON type.
+	dropBoth := func(coll string) {
+		o, oc, ook := runCmd(t, b.oracle, bD(bE("drop", coll)))
+		m, mc, mok := runCmd(t, b.moncko, bD(bE("drop", coll)))
+		if ook != mok || oc != mc {
+			t.Errorf("drop %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
+			return
+		}
+		if !ook {
+			return
+		}
+		if ons, _ := o.Lookup("ns").StringValueOK(); ons != mustStr(m.Lookup("ns")) {
+			t.Errorf("drop %q ns differs: oracle=%q moncko=%q", coll, ons, mustStr(m.Lookup("ns")))
+		}
+		oi, mi := o.Lookup("nIndexesWas"), m.Lookup("nIndexesWas")
+		if oi.Type != mi.Type || !bytes.Equal(oi.Value, mi.Value) {
+			t.Errorf("drop %q nIndexesWas differs: oracle=(type %d) moncko=(type %d)", coll, oi.Type, mi.Type)
+		}
+	}
+
+	t.Run("createThenDrop", func(t *testing.T) {
+		c := freshColl()
+		createBoth(c)
+		dropBoth(c) // existed → {nIndexesWas:1, ns, ok}
+	})
+	t.Run("dropNonexistent", func(t *testing.T) {
+		dropBoth(freshColl()) // never created → {ok}
+	})
+	t.Run("createIdempotent", func(t *testing.T) {
+		c := freshColl()
+		createBoth(c)
+		createBoth(c) // second create is a no-op success
+		dropBoth(c)
+	})
+	t.Run("dropEmptiesCollection", func(t *testing.T) {
+		c := freshColl()
+		insertBoth(t, b, c, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
+		dropBoth(c)
+		compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}))
+	})
+}
+
+func mustStr(rv bson.RawValue) string { s, _ := rv.StringValueOK(); return s }
