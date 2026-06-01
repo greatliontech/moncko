@@ -40,14 +40,22 @@ func Parse(filter bson.Raw) (MatchExpr, error) {
 
 func matchAll() MatchExpr { return &logical{kind: kindAnd} }
 
-func leaf(path string) pathLeaf { return pathLeaf{path: strings.Split(path, ".")} }
+func leaf(path string) pathLeaf {
+	return pathLeaf{path: strings.Split(path, "."), leafTraverse: true}
+}
+
+// leafNoTraverse is for operators that act on a leaf array as a whole, not its elements ($size,
+// $elemMatch).
+func leafNoTraverse(path string) pathLeaf {
+	return pathLeaf{path: strings.Split(path, "."), leafTraverse: false}
+}
 
 // parseField parses a `path: value` clause: an operator document ({$gt:5}) → its operators on the
 // path; a bare regex → $regex (stub); anything else → equality to that value (including equality to a
 // non-operator sub-document).
 func parseField(path string, rv bson.RawValue) (MatchExpr, error) {
 	if rv.Type == bson.TypeRegex {
-		return nil, mongoerr.Unimplemented("$regex")
+		return parseRegex(path, rv, bson.RawValue{}) // bare regex on a field: {f: /pat/opts}
 	}
 	if isOperatorDoc(rv) {
 		sub, _ := rv.DocumentOK()
@@ -68,8 +76,24 @@ func parseSub(path string, sub bson.Raw) (MatchExpr, error) {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed operator document")
 	}
 	ops := make([]MatchExpr, 0, len(elems))
+	// $regex pairs with a sibling $options; handle them together and skip both in the loop.
+	regexRV, hasRegex := lookupRV(elems, "$regex")
+	optionsRV, hasOptions := lookupRV(elems, "$options")
+	if hasOptions && !hasRegex {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$options needs a $regex")
+	}
+	if hasRegex {
+		rn, err := parseRegex(path, regexRV, optionsRV)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, rn)
+	}
 	for _, e := range elems {
 		op := e.Key()
+		if op == "$regex" || op == "$options" {
+			continue // handled above
+		}
 		if !strings.HasPrefix(op, "$") {
 			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)
 		}
@@ -83,6 +107,15 @@ func parseSub(path string, sub bson.Raw) (MatchExpr, error) {
 		return ops[0], nil
 	}
 	return &logical{kind: kindAnd, children: ops}, nil
+}
+
+func lookupRV(elems []bson.RawElement, key string) (bson.RawValue, bool) {
+	for _, e := range elems {
+		if e.Key() == key {
+			return e.Value(), true
+		}
+	}
+	return bson.RawValue{}, false
 }
 
 func isOperatorDoc(rv bson.RawValue) bool {
@@ -135,9 +168,29 @@ func parsePathOp(op, path string, rv bson.RawValue) (MatchExpr, error) {
 		return existsParser(path, rv)
 	case "$not":
 		return notParser(path, rv)
-	case "$elemMatch", "$size", "$all", "$regex", "$options", "$mod", "$type",
-		"$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear",
-		"$geoWithin", "$geoIntersects", "$near", "$nearSphere":
+	case "$size":
+		return parseSize(path, rv)
+	case "$mod":
+		return parseMod(path, rv)
+	case "$type":
+		return parseType(path, rv)
+	case "$all":
+		return parseAll(path, rv)
+	case "$elemMatch":
+		return parseElemMatch(path, rv)
+	case "$bitsAllSet":
+		return parseBits(bitsAllSet)(path, rv)
+	case "$bitsAnySet":
+		return parseBits(bitsAnySet)(path, rv)
+	case "$bitsAllClear":
+		return parseBits(bitsAllClear)(path, rv)
+	case "$bitsAnyClear":
+		return parseBits(bitsAnyClear)(path, rv)
+	case "$regex":
+		return parseRegex(path, rv, bson.RawValue{}) // a lone $regex; $regex+$options is paired in parseSub
+	case "$options":
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$options needs a $regex")
+	case "$geoWithin", "$geoIntersects", "$near", "$nearSphere":
 		return nil, mongoerr.Unimplemented(op)
 	default:
 		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)

@@ -184,8 +184,9 @@ subset; `unimplemented-loud` is a temporary state on the road to parity.
 **The only `expr`-level deferrals:**
 - **JS-backed** (opted-partial until a JS runtime is embedded, if ever): `$function`, `$accumulator`,
   `$_internalJsEmit` (`src/mongo/db/pipeline/expression_function.*`, `expression_js_emit.*`).
-- **regex family** — `$regexFind`/`$regexFindAll`/`$regexMatch` — pending the **regex-engine fork**
-  (Go-stdlib RE2 vs embedded PCRE2; currently `unimplemented-loud`, decided when these land).
+- **regex family** — `$regexFind`/`$regexFindAll`/`$regexMatch` — use Go-stdlib **RE2** (resolved,
+  architecture.md §6); PCRE-only constructs (backreferences, lookaround, the `x` flag) are an accepted
+  opted-partial and loud-fail. (Not a deferral — the RE2-expressible subset is verified-parity.)
 
 `CodeWScope` is **stored and ordered at parity already** (value model); only *executing* it needs JS,
 so its evaluation is the JS deferral, not its representation.
@@ -199,8 +200,9 @@ ledger + generator hook (§4).
 
 ## 11. Open questions (resolve at expr build start)
 
-1. **§9** — regex-engine fork (RE2 vs PCRE2), decided when `$regex*` lands.
-2. First verified-parity operator slice to build behind the differential (which families first).
+1. First verified-parity operator slice to build behind the differential (which families first).
+
+*(Resolved: regex = RE2, PCRE-only constructs opted-partial-loud — architecture.md §6.)*
 
 *(Resolved: §7 sharing mechanism — deferred-with-principle, start concrete / extract when earned;
 §8 interface — exported `Eval`/`Optimize` methods + `isExpr()` seal.)*

@@ -1,0 +1,497 @@
+package query
+
+import (
+	"math"
+	"regexp"
+	"strings"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// elemMatcher is a leaf operator that can test a single value (its per-element predicate). It lets
+// $elemMatch's value form ({$elemMatch:{$gt:5,$lt:10}}) apply path operators directly to an array
+// element.
+type elemMatcher interface {
+	matchesElem(value.Value) bool
+}
+
+// --- $size ---
+
+type sizeNode struct {
+	pathLeaf
+	n int
+}
+
+func (s *sizeNode) matchesElem(e value.Value) bool {
+	arr, ok := e.(value.Array)
+	return ok && len(arr) == s.n
+}
+
+func (s *sizeNode) Matches(doc *value.Document) (bool, error) {
+	return s.matchPath(doc, s.matchesElem), nil
+}
+
+func parseSize(path string, rv bson.RawValue) (MatchExpr, error) {
+	n, ok := nonNegativeInt(rv)
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$size needs a non-negative integer")
+	}
+	return &sizeNode{pathLeaf: leafNoTraverse(path), n: n}, nil
+}
+
+// --- $mod ---
+
+type modNode struct {
+	pathLeaf
+	divisor, remainder int64
+}
+
+func (m *modNode) matchesElem(e value.Value) bool {
+	v, ok := asInt64Trunc(e)
+	return ok && v%m.divisor == m.remainder
+}
+
+func (m *modNode) Matches(doc *value.Document) (bool, error) {
+	return m.matchPath(doc, m.matchesElem), nil
+}
+
+func parseMod(path string, rv bson.RawValue) (MatchExpr, error) {
+	arr, ok := rv.ArrayOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed mod, needs to be an array")
+	}
+	elems, err := bson.Raw(arr).Elements()
+	if err != nil || len(elems) != 2 {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed mod, needs exactly two elements")
+	}
+	div, ok1 := asInt64Trunc(mustDecode(elems[0].Value()))
+	rem, ok2 := asInt64Trunc(mustDecode(elems[1].Value()))
+	if !ok1 || !ok2 {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed mod, divisor and remainder must be numbers")
+	}
+	if div == 0 {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "divisor cannot be 0")
+	}
+	return &modNode{pathLeaf: leaf(path), divisor: div, remainder: rem}, nil
+}
+
+// --- $type ---
+
+type typeNode struct {
+	pathLeaf
+	types       map[value.Type]bool
+	matchNumber bool // the "number" meta-alias
+}
+
+func (n *typeNode) matchesElem(e value.Value) bool {
+	t := e.Type()
+	if n.types[t] {
+		return true
+	}
+	return n.matchNumber && t.IsNumeric()
+}
+
+func (n *typeNode) Matches(doc *value.Document) (bool, error) {
+	return n.matchPath(doc, n.matchesElem), nil
+}
+
+func parseType(path string, rv bson.RawValue) (MatchExpr, error) {
+	node := &typeNode{pathLeaf: leaf(path), types: map[value.Type]bool{}}
+	add := func(spec bson.RawValue) error {
+		switch spec.Type {
+		case bson.TypeString:
+			alias, _ := spec.StringValueOK()
+			if alias == "number" {
+				node.matchNumber = true
+				return nil
+			}
+			t, ok := value.TypeFromAlias(alias)
+			if !ok {
+				return mongoerr.Newf(mongoerr.CodeBadValue, "unknown type name alias: %s", alias)
+			}
+			node.types[t] = true
+			return nil
+		case bson.TypeInt32, bson.TypeInt64, bson.TypeDouble:
+			t, ok := value.TypeFromNumber(intOf(spec))
+			if !ok {
+				return mongoerr.Newf(mongoerr.CodeBadValue, "invalid numerical type code: %d", intOf(spec))
+			}
+			node.types[t] = true
+			return nil
+		default:
+			return mongoerr.New(mongoerr.CodeBadValue, "type must be represented as a number or a string")
+		}
+	}
+	if arr, ok := rv.ArrayOK(); ok {
+		elems, err := bson.Raw(arr).Elements()
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $type array")
+		}
+		for _, e := range elems {
+			if err := add(e.Value()); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := add(rv); err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+// --- $bitsAllSet / $bitsAnySet / $bitsAllClear / $bitsAnyClear (integer values only) ---
+
+type bitsMode int
+
+const (
+	bitsAllSet bitsMode = iota
+	bitsAnySet
+	bitsAllClear
+	bitsAnyClear
+)
+
+type bitsNode struct {
+	pathLeaf
+	mask uint64
+	mode bitsMode
+}
+
+func (b *bitsNode) matchesElem(e value.Value) bool {
+	v, ok := asUint64Bits(e)
+	if !ok {
+		return false
+	}
+	switch b.mode {
+	case bitsAllSet:
+		return v&b.mask == b.mask
+	case bitsAnySet:
+		return v&b.mask != 0
+	case bitsAllClear:
+		return v&b.mask == 0
+	case bitsAnyClear:
+		return v&b.mask != b.mask
+	}
+	return false
+}
+
+func (b *bitsNode) Matches(doc *value.Document) (bool, error) {
+	return b.matchPath(doc, b.matchesElem), nil
+}
+
+func parseBits(mode bitsMode) pathParser {
+	return func(path string, rv bson.RawValue) (MatchExpr, error) {
+		var mask uint64
+		switch {
+		case rv.Type == bson.TypeInt32 || rv.Type == bson.TypeInt64 || rv.Type == bson.TypeDouble:
+			n, ok := asInt64Trunc(mustDecode(rv))
+			if !ok || n < 0 {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "$bits mask must be a non-negative integer")
+			}
+			mask = uint64(n)
+		case rv.Type == bson.TypeArray:
+			arr, _ := rv.ArrayOK()
+			elems, err := bson.Raw(arr).Elements()
+			if err != nil {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $bits position array")
+			}
+			for _, e := range elems {
+				pos, ok := nonNegativeInt(e.Value())
+				if !ok || pos > 63 {
+					return nil, mongoerr.New(mongoerr.CodeBadValue, "$bits positions must be in [0, 63]")
+				}
+				mask |= 1 << uint(pos)
+			}
+		default:
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "$bits requires a numeric bitmask or an array of bit positions")
+		}
+		return &bitsNode{pathLeaf: leaf(path), mask: mask, mode: mode}, nil
+	}
+}
+
+// --- $regex (RE2; PCRE-only constructs are opted-partial-loud, architecture.md §6) ---
+
+type regexNode struct {
+	pathLeaf
+	re *regexp.Regexp
+}
+
+func (n *regexNode) matchesElem(e value.Value) bool {
+	s, ok := e.(value.Str)
+	return ok && n.re.MatchString(string(s))
+}
+
+func (n *regexNode) Matches(doc *value.Document) (bool, error) {
+	return n.matchPath(doc, n.matchesElem), nil
+}
+
+// parseRegex compiles a $regex (string + $options, or a regex literal) into an RE2 matcher. A pattern
+// RE2 cannot compile — a PCRE-only construct (backreferences, lookaround) or the x/extended flag — is
+// the accepted opted-partial: loud, never a wrong match.
+func parseRegex(path string, regexRV, optionsRV bson.RawValue) (MatchExpr, error) {
+	var pattern, options string
+	switch regexRV.Type {
+	case bson.TypeString:
+		pattern, _ = regexRV.StringValueOK()
+	case bson.TypeRegex:
+		pattern, options, _ = regexRV.RegexOK()
+	default:
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$regex has to be a string or a regex")
+	}
+	if optionsRV.Type == bson.TypeString {
+		if options != "" {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "options set in both $regex and $options")
+		}
+		options, _ = optionsRV.StringValueOK()
+	}
+	re, err := compileRE2(pattern, options)
+	if err != nil {
+		return nil, err
+	}
+	return &regexNode{pathLeaf: leaf(path), re: re}, nil
+}
+
+func compileRE2(pattern, options string) (*regexp.Regexp, error) {
+	var flags string
+	for _, o := range options {
+		switch o {
+		case 'i', 'm', 's':
+			flags += string(o)
+		case 'u':
+			// unicode — RE2 is unicode-aware by default; accept as a no-op.
+		case 'x':
+			return nil, mongoerr.New(mongoerr.CodeBadValue,
+				"moncko: the regex 'x' (extended) option is not supported (RE2; architecture.md §6)")
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "invalid regex option: %c", o)
+		}
+	}
+	expr := pattern
+	if flags != "" {
+		expr = "(?" + flags + ")" + pattern
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil, mongoerr.Newf(mongoerr.CodeBadValue,
+			"moncko: regex not compilable by RE2 (PCRE-only constructs — backreferences, lookaround, x — are unsupported, architecture.md §6): %v", err)
+	}
+	return re, nil
+}
+
+// --- $all (plain values; $elemMatch/regex elements are not yet supported) ---
+
+type allNode struct {
+	pathLeaf
+	values []value.Value
+}
+
+func (a *allNode) Matches(doc *value.Document) (bool, error) {
+	if len(a.values) == 0 {
+		return false, nil // {$all: []} matches nothing
+	}
+	for _, want := range a.values {
+		if !a.matchPath(doc, func(e value.Value) bool { return compareMatch(opEQ, e, want) }) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func parseAll(path string, rv bson.RawValue) (MatchExpr, error) {
+	arr, ok := rv.ArrayOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$all needs an array")
+	}
+	elems, err := bson.Raw(arr).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $all array")
+	}
+	vals := make([]value.Value, 0, len(elems))
+	for _, e := range elems {
+		if e.Value().Type == bson.TypeEmbeddedDocument || e.Value().Type == bson.TypeRegex {
+			return nil, mongoerr.Unimplemented("$all with $elemMatch or regex elements")
+		}
+		v, err := decodeVal(e.Value())
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v)
+	}
+	return &allNode{pathLeaf: leaf(path), values: vals}, nil
+}
+
+// --- $elemMatch (object form: a sub-filter on array elements; value form: predicates on elements) ---
+
+type elemMatchObject struct {
+	pathLeaf
+	sub MatchExpr
+}
+
+func (n *elemMatchObject) Matches(doc *value.Document) (bool, error) {
+	for _, c := range candidates(doc, n.path, false) {
+		arr, ok := c.(value.Array)
+		if !ok {
+			continue
+		}
+		for _, e := range arr {
+			ed, ok := e.(*value.Document)
+			if !ok {
+				continue
+			}
+			m, err := n.sub.Matches(ed)
+			if err != nil {
+				return false, err
+			}
+			if m {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+type elemMatchValue struct {
+	pathLeaf
+	preds []func(value.Value) bool
+}
+
+func (n *elemMatchValue) Matches(doc *value.Document) (bool, error) {
+	for _, c := range candidates(doc, n.path, false) {
+		arr, ok := c.(value.Array)
+		if !ok {
+			continue
+		}
+		for _, e := range arr {
+			all := true
+			for _, p := range n.preds {
+				if !p(e) {
+					all = false
+					break
+				}
+			}
+			if all {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func parseElemMatch(path string, rv bson.RawValue) (MatchExpr, error) {
+	sub, ok := rv.DocumentOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$elemMatch needs an object")
+	}
+	elems, err := bson.Raw(sub).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $elemMatch")
+	}
+	// Value form when the first field is a path operator (not $and/$or/$nor); else object form.
+	if len(elems) > 0 && isElemValueForm(elems[0].Key()) {
+		preds := make([]func(value.Value) bool, 0, len(elems))
+		for _, e := range elems {
+			if !strings.HasPrefix(e.Key(), "$") {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "$elemMatch value form mixes operators and fields")
+			}
+			node, err := parsePathOp(e.Key(), "", e.Value())
+			if err != nil {
+				return nil, err
+			}
+			em, ok := node.(elemMatcher)
+			if !ok {
+				return nil, mongoerr.Unimplemented(e.Key() + " inside $elemMatch")
+			}
+			preds = append(preds, em.matchesElem)
+		}
+		return &elemMatchValue{pathLeaf: leafNoTraverse(path), preds: preds}, nil
+	}
+	inner, err := Parse(bson.Raw(sub))
+	if err != nil {
+		return nil, err
+	}
+	return &elemMatchObject{pathLeaf: leafNoTraverse(path), sub: inner}, nil
+}
+
+func isElemValueForm(firstKey string) bool {
+	return strings.HasPrefix(firstKey, "$") &&
+		firstKey != "$and" && firstKey != "$or" && firstKey != "$nor"
+}
+
+// --- numeric helpers ---
+
+func mustDecode(rv bson.RawValue) value.Value {
+	v, err := value.Decode(rv)
+	if err != nil {
+		return value.Missing{}
+	}
+	return v
+}
+
+func intOf(rv bson.RawValue) int64 {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return int64(rv.Int32())
+	case bson.TypeInt64:
+		return rv.Int64()
+	case bson.TypeDouble:
+		return int64(rv.Double())
+	default:
+		return 0
+	}
+}
+
+func nonNegativeInt(rv bson.RawValue) (int, bool) {
+	switch rv.Type {
+	case bson.TypeInt32:
+		if rv.Int32() >= 0 {
+			return int(rv.Int32()), true
+		}
+	case bson.TypeInt64:
+		if v := rv.Int64(); v >= 0 {
+			return int(v), true
+		}
+	case bson.TypeDouble:
+		if v := rv.Double(); v >= 0 && v == math.Trunc(v) {
+			return int(v), true
+		}
+	}
+	return 0, false
+}
+
+// asInt64Trunc returns the integer part of a numeric value (truncated toward zero), and whether v is
+// numeric. Decimal is not yet handled.
+func asInt64Trunc(v value.Value) (int64, bool) {
+	switch x := v.(type) {
+	case value.Int32:
+		return int64(x), true
+	case value.Int64:
+		return int64(x), true
+	case value.Double:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int64(math.Trunc(f)), true
+	default:
+		return 0, false
+	}
+}
+
+// asUint64Bits returns the two's-complement bit pattern of an integer value for $bits. Non-integers
+// (and binary, not yet handled) yield false.
+func asUint64Bits(v value.Value) (uint64, bool) {
+	switch x := v.(type) {
+	case value.Int32:
+		return uint64(int64(x)), true
+	case value.Int64:
+		return uint64(int64(x)), true
+	case value.Double:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+			return 0, false
+		}
+		return uint64(int64(f)), true
+	default:
+		return 0, false
+	}
+}

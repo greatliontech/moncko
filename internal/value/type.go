@@ -135,3 +135,78 @@ func (t Type) Name() string {
 		return "invalid"
 	}
 }
+
+// TypeFromAlias returns the Type for a $type string alias (the inverse of Name), and whether it is a
+// known alias. The "number" meta-alias (all numeric types) is not handled here — callers expand it.
+func TypeFromAlias(alias string) (Type, bool) {
+	switch alias {
+	case "minKey":
+		return TypeMinKey, true
+	case "double":
+		return TypeDouble, true
+	case "string":
+		return TypeString, true
+	case "object":
+		return TypeObject, true
+	case "array":
+		return TypeArray, true
+	case "binData":
+		return TypeBinData, true
+	case "undefined":
+		return TypeUndefined, true
+	case "objectId":
+		return TypeObjectID, true
+	case "bool":
+		return TypeBool, true
+	case "date":
+		return TypeDate, true
+	case "null":
+		return TypeNull, true
+	case "regex":
+		return TypeRegex, true
+	case "dbPointer":
+		return TypeDBPointer, true
+	case "javascript":
+		return TypeJavaScript, true
+	case "symbol":
+		return TypeSymbol, true
+	case "javascriptWithScope":
+		return TypeCodeWScope, true
+	case "int":
+		return TypeInt32, true
+	case "timestamp":
+		return TypeTimestamp, true
+	case "long":
+		return TypeInt64, true
+	case "decimal":
+		return TypeDecimal128, true
+	case "maxKey":
+		return TypeMaxKey, true
+	default:
+		return 0, false
+	}
+}
+
+// TypeFromNumber returns the Type for a $type numeric alias (a BSON type byte), and whether n is a
+// real BSON type.
+func TypeFromNumber(n int64) (Type, bool) {
+	if n < -128 || n > 127 {
+		return 0, false
+	}
+	t := Type(n)
+	if t.Name() == "invalid" {
+		return 0, false
+	}
+	return t, true
+}
+
+// IsNumeric reports whether t is one of the four numeric BSON types (they share canonical rank 10 and
+// are the "number" $type meta-alias).
+func (t Type) IsNumeric() bool {
+	switch t {
+	case TypeDouble, TypeInt32, TypeInt64, TypeDecimal128:
+		return true
+	default:
+		return false
+	}
+}

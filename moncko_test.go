@@ -283,10 +283,10 @@ func TestFindUnimplementedOperatorIsLoud(t *testing.T) {
 	cli := testClient(t)
 	err := cli.Database("test").RunCommand(ctx(t), bson.D{
 		{Key: "find", Value: "c"},
-		{Key: "filter", Value: bson.D{{Key: "a", Value: bson.D{{Key: "$size", Value: 1}}}}},
+		{Key: "filter", Value: bson.D{{Key: "a", Value: bson.D{{Key: "$geoWithin", Value: bson.D{}}}}}},
 	}).Err()
 	if err == nil {
-		t.Fatal("expected $size (unimplemented) to error")
+		t.Fatal("expected $geoWithin (unimplemented) to error")
 	}
 	var ce mongo.CommandError
 	if !errors.As(err, &ce) {

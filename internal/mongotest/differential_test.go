@@ -210,3 +210,43 @@ func TestDiffFind(t *testing.T) {
 		})
 	}
 }
+
+func subv(field string, v value.Value) value.Value {
+	d := value.NewDocument()
+	d.Set(field, v)
+	return d
+}
+
+// TestDiffFindOps: the M.2 operators ($size/$mod/$type/$bits*/$regex/$all/$elemMatch) must select
+// identical document sets from moncko and the oracle.
+func TestDiffFindOps(t *testing.T) {
+	b := dialBackends(t)
+	docs := []bson.Raw{
+		vdoc(1, value.Int32(4)),
+		vdoc(2, value.Int32(7)),
+		vdoc(3, value.Str("hello")),
+		vdoc(4, value.Str("world")),
+		vdoc(5, value.Array{value.Int32(1), value.Int32(2), value.Int32(3)}),
+		vdoc(6, value.Array{value.Int32(1), value.Int32(2)}),
+		vdoc(7, value.Double(2.5)),
+		vdoc(8, value.Array{subv("x", value.Int32(1)), subv("x", value.Int32(2))}),
+	}
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	cases := map[string]bson.D{
+		"size":             {{Key: "v", Value: bson.D{{Key: "$size", Value: 3}}}},
+		"mod":              {{Key: "v", Value: bson.D{{Key: "$mod", Value: bson.A{3, 1}}}}},
+		"typeString":       {{Key: "v", Value: bson.D{{Key: "$type", Value: "string"}}}},
+		"typeNumber":       {{Key: "v", Value: bson.D{{Key: "$type", Value: "number"}}}},
+		"bitsAllSet":       {{Key: "v", Value: bson.D{{Key: "$bitsAllSet", Value: 4}}}},
+		"regex":            {{Key: "v", Value: bson.D{{Key: "$regex", Value: "^h"}}}},
+		"regexInsensitive": {{Key: "v", Value: bson.D{{Key: "$regex", Value: "^H"}, {Key: "$options", Value: "i"}}}},
+		"all":              {{Key: "v", Value: bson.D{{Key: "$all", Value: bson.A{1, 2, 3}}}}},
+		"elemMatchValue":   {{Key: "v", Value: bson.D{{Key: "$elemMatch", Value: bson.D{{Key: "$gt", Value: 1}, {Key: "$lt", Value: 3}}}}}},
+		"elemMatchObject":  {{Key: "v", Value: bson.D{{Key: "$elemMatch", Value: bson.D{{Key: "x", Value: 1}}}}}},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedAndCompare(t, b, docs, f, byID)
+		})
+	}
+}

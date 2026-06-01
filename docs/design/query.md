@@ -136,13 +136,13 @@ array (`$elemMatch`, `$size`, `$all`), bitwise.
 - **`$where`** — JavaScript predicate (JS runtime).
 - **`$text`** — full-text search.
 - **geo** — `$near`/`$nearSphere`/`$geoWithin`/`$geoIntersects` (S2 geometry).
-- **regex engine** — `$regex` here rides the *same* RE2-vs-PCRE2 fork as `expr`'s `$regexFind*`
-  (`expr.md` §9); decided once for both layers.
+
+**Regex: RE2 (resolved, architecture.md §6).** `$regex` uses Go's stdlib `regexp` (RE2); PCRE-only
+constructs — backreferences, lookaround, the `x` flag — are an accepted opted-partial and loud-fail.
 
 ## 10. Open questions (resolve at build start)
 
-1. **regex-engine fork** (RE2 vs PCRE2) — shared with `expr.md` §9, decided when `$regex*` lands.
-2. First verified-parity operator slice to build behind the differential (comparison + logical is the
+1. First verified-parity operator slice to build behind the differential (comparison + logical is the
    natural seed; `$elemMatch`/array semantics next).
 
 *(Resolved: the per-operator `ElementPath`/metadata **declaration mechanism** is the same fork as

@@ -37,14 +37,16 @@ const (
 
 // candidates resolves a dotted path against root and returns the values a leaf predicate is tested
 // against (query.md §5): descending non-leaf arrays element-wise, and at the leaf yielding the field
-// value plus — if it is an array — each of its elements. An absent leaf yields a single Missing.
-func candidates(root *value.Document, path []string) []value.Value {
+// value plus — when leafTraverse is set — each element of a leaf array. leafTraverse is false for
+// operators that act on the array as a whole ($size, $elemMatch). An absent leaf yields a single
+// Missing.
+func candidates(root *value.Document, path []string, leafTraverse bool) []value.Value {
 	var out []value.Value
-	collect(root, path, &out)
+	collect(root, path, leafTraverse, &out)
 	return out
 }
 
-func collect(v value.Value, path []string, out *[]value.Value) {
+func collect(v value.Value, path []string, leafTraverse bool, out *[]value.Value) {
 	switch x := v.(type) {
 	case *value.Document:
 		fv, ok := x.Get(path[0])
@@ -53,16 +55,18 @@ func collect(v value.Value, path []string, out *[]value.Value) {
 		}
 		if len(path) == 1 { // leaf
 			*out = append(*out, fv)
-			if arr, isArr := fv.(value.Array); isArr {
-				*out = append(*out, arr...)
+			if leafTraverse {
+				if arr, isArr := fv.(value.Array); isArr {
+					*out = append(*out, arr...)
+				}
 			}
 			return
 		}
-		collect(fv, path[1:], out)
+		collect(fv, path[1:], leafTraverse, out)
 	case value.Array:
 		// non-leaf array: map the remaining path over each element
 		for _, e := range x {
-			collect(e, path, out)
+			collect(e, path, leafTraverse, out)
 		}
 	default:
 		// scalar / Missing with path remaining: no candidate
@@ -74,13 +78,14 @@ func collect(v value.Value, path []string, out *[]value.Value) {
 // pathLeaf is embedded by path-predicate operators: it owns the field path and turns a per-element
 // predicate into a whole-document Matches by OR-ing over the path's candidates.
 type pathLeaf struct {
-	path []string
+	path         []string
+	leafTraverse bool
 }
 
 func (pathLeaf) isMatchExpr() {}
 
 func (l pathLeaf) matchPath(doc *value.Document, pred func(value.Value) bool) bool {
-	for _, c := range candidates(doc, l.path) {
+	for _, c := range candidates(doc, l.path, l.leafTraverse) {
 		if pred(c) {
 			return true
 		}
@@ -96,8 +101,10 @@ type comparison struct {
 	rhs value.Value
 }
 
+func (c *comparison) matchesElem(e value.Value) bool { return compareMatch(c.op, e, c.rhs) }
+
 func (c *comparison) Matches(doc *value.Document) (bool, error) {
-	return c.matchPath(doc, func(e value.Value) bool { return compareMatch(c.op, e, c.rhs) }), nil
+	return c.matchPath(doc, c.matchesElem), nil
 }
 
 // compareMatch is mongo's ComparisonMatchExpression::matchesSingleElement: type-bracketed, with the
@@ -155,16 +162,17 @@ type inNode struct {
 	negate bool // $nin
 }
 
-func (n *inNode) Matches(doc *value.Document) (bool, error) {
-	hit := n.matchPath(doc, func(e value.Value) bool {
-		for _, v := range n.values {
-			if compareMatch(opEQ, e, v) {
-				return true
-			}
+func (n *inNode) matchesElem(e value.Value) bool {
+	for _, v := range n.values {
+		if compareMatch(opEQ, e, v) {
+			return true
 		}
-		return false
-	})
-	return hit != n.negate, nil
+	}
+	return false
+}
+
+func (n *inNode) Matches(doc *value.Document) (bool, error) {
+	return n.matchPath(doc, n.matchesElem) != n.negate, nil
 }
 
 // --- $exists ---
@@ -176,7 +184,7 @@ type existsNode struct {
 
 func (n *existsNode) Matches(doc *value.Document) (bool, error) {
 	present := false
-	for _, c := range candidates(doc, n.path) {
+	for _, c := range candidates(doc, n.path, n.leafTraverse) {
 		if _, missing := c.(value.Missing); !missing {
 			present = true
 			break

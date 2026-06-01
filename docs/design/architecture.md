@@ -318,9 +318,12 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
   in *implementation order*, against a complete definition.
 - **Opted-partials, explicit & loud** — behaviour requiring an external engine we don't embed: the
   **JavaScript runtime** (`$where`, `$function`, `$accumulator`, `$_internalJsEmit`/mapReduce) and
-  **Atlas `$search`** (an external Lucene service). Each loud-fails on contact. *(Open: the regex
-  engine — Go-stdlib RE2 vs an embedded PCRE2 for full pattern parity — is undecided; until
-  resolved, PCRE-only constructs loud-fail.)*
+  **Atlas `$search`** (an external Lucene service). Each loud-fails on contact.
+- **Regex: RE2 (resolved).** `$regex`/`$regexFind*` use Go's stdlib `regexp` (RE2) — no PCRE2 engine
+  embedded (the embedding options aren't good enough to justify the dependency). The RE2-vs-PCRE2
+  behavioural difference is an **accepted opted-partial**: PCRE-only constructs — **backreferences,
+  lookaround, and the `x`/extended flag** — are unsupported and loud-fail (a pattern RE2 cannot
+  compile errors; never a wrong match). The RE2-expressible subset is verified-parity.
 
 ---
 
