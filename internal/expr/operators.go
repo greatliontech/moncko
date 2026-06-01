@@ -186,7 +186,28 @@ func (b *boolExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return value.Bool(!b.or), nil // $and exhausted→true; $or exhausted→false
 }
 
-func (b *boolExpr) Optimize() (Expr, error) { return optFold(b, b.args) }
+func (b *boolExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(b.args); err != nil {
+		return nil, err
+	}
+	// Short-circuit constant folding (ExpressionAnd/Or::optimize): a constant operand that fixes the
+	// result collapses the whole expression — $and with a falsy constant is false, $or with a truthy
+	// constant is true — discarding the other (possibly non-constant) operands. (The matching eval
+	// short-circuit is `b.or == t` above.)
+	for _, a := range b.args {
+		if c, ok := a.(*constant); ok && value.CoerceToBool(c.v) == b.or {
+			return &constant{value.Bool(b.or)}, nil
+		}
+	}
+	folded, err := foldIfConst(b, b.args)
+	if err != nil {
+		return nil, err
+	}
+	if folded != nil {
+		return folded, nil
+	}
+	return b, nil
+}
 
 // --- $not (arity 1) ---
 
@@ -280,7 +301,20 @@ func (c *condExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return c.args[2].Eval(ctx)
 }
 
-func (c *condExpr) Optimize() (Expr, error) { return optFold(c, c.args) }
+func (c *condExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(c.args); err != nil {
+		return nil, err
+	}
+	// ExpressionCond::optimize: a constant 'if' collapses to the chosen branch, discarding the other
+	// (possibly non-constant) branch — so {$cond:[true, 0, "$a"]} folds to the constant 0.
+	if cc, ok := c.args[0].(*constant); ok {
+		if value.CoerceToBool(cc.v) {
+			return c.args[1], nil
+		}
+		return c.args[2], nil
+	}
+	return c, nil
+}
 
 // --- $ifNull (variadic, ≥2: first non-nullish operand, else the last) ---
 
@@ -314,7 +348,42 @@ func (n *ifNullExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return value.Missing{}, nil // unreachable: len(args) >= 2
 }
 
-func (n *ifNullExpr) Optimize() (Expr, error) { return optFold(n, n.args) }
+func (n *ifNullExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(n.args); err != nil {
+		return nil, err
+	}
+	folded, err := foldIfConst(n, n.args)
+	if err != nil {
+		return nil, err
+	}
+	if folded != nil {
+		return folded, nil
+	}
+	// ExpressionIfNull::optimize: among all but the last operand, drop nullish constants; the first
+	// non-null constant becomes the result and truncates everything after it; a lone survivor collapses.
+	kept := make([]Expr, 0, len(n.args))
+	for i, a := range n.args {
+		if i == len(n.args)-1 {
+			kept = append(kept, a) // the last operand (the replacement) is always kept
+			break
+		}
+		c, ok := a.(*constant)
+		if !ok {
+			kept = append(kept, a)
+			continue
+		}
+		if isNullish(c.v) {
+			continue // drop a nullish constant before the last operand
+		}
+		kept = append(kept, a) // a non-null constant is the result; drop everything after it
+		break
+	}
+	if len(kept) == 1 {
+		return kept[0], nil
+	}
+	n.args = kept
+	return n, nil
+}
 
 // isNullish is mongo's Value::nullish (value.h:193): null, missing, or undefined.
 func isNullish(v value.Value) bool {

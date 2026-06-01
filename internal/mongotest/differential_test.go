@@ -574,71 +574,6 @@ func TestDiffEmptyTimestamp(t *testing.T) {
 	}
 }
 
-// seedDeleteCompare seeds docs on both backends, runs a delete (many or one) with filter on each, and
-// asserts both removed the same count AND left byte-identical remaining documents (sorted by _id) —
-// the observable contract for delete (deleteOne removes the first match in natural order on both).
-func seedDeleteCompare(t failer, b *backends, docs []bson.Raw, filter bson.D, many bool) {
-	t.Helper()
-	ctx := context.Background()
-	coll := seedBoth(t, b, docs)
-	defer dropColl(b, coll)
-	del := func(name string, c *mongo.Client) int64 {
-		var r *mongo.DeleteResult
-		var err error
-		if many {
-			r, err = c.Database("d").Collection(coll).DeleteMany(ctx, filter)
-		} else {
-			r, err = c.Database("d").Collection(coll).DeleteOne(ctx, filter)
-		}
-		if err != nil {
-			t.Fatalf("%s delete: %v", name, err)
-		}
-		return r.DeletedCount
-	}
-	oc, mc := del("oracle", b.oracle), del("moncko", b.moncko)
-	if oc != mc {
-		t.Errorf("deleted count differs: oracle=%d moncko=%d (filter %v, many=%v)", oc, mc, filter, many)
-	}
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bson.D{}, byID), runFind(t, b.moncko, coll, bson.D{}, byID))
-}
-
-// TestDiffDelete: delete must remove the same documents (count + resulting collection) on moncko and
-// the oracle — across deleteMany/deleteOne, comparison filters, $eq-null-matches-missing, delete-all,
-// no-match, and an $expr filter (delete over the aggregation matcher).
-func TestDiffDelete(t *testing.T) {
-	b := dialBackends(t)
-	docs := []bson.Raw{
-		vdoc(1, value.Int32(5)),
-		vdoc(2, value.Int32(7)),
-		vdoc(3, value.Int32(5)),
-		vdoc(4, value.Str("x")),
-		vdoc(5, value.Int32(5)),
-		idDoc(6), // v missing
-	}
-	type tc struct {
-		filter bson.D
-		many   bool
-	}
-	cases := map[string]tc{
-		"manyEq":  {bD(bE("v", int32(5))), true},                           // removes 1,3,5
-		"oneEq":   {bD(bE("v", int32(5))), false},                          // removes first match (1)
-		"manyGt":  {bD(bE("v", bD(bE("$gt", 4)))), true},                   // removes 1,2,3,5
-		"oneGt":   {bD(bE("v", bD(bE("$gt", 4)))), false},                  // removes first (1)
-		"eqNull":  {bD(bE("v", nil)), true},                                // v:null matches missing → removes 6
-		"noMatch": {bD(bE("v", int32(100))), true},                         // removes none
-		"all":     {bD(), true},                                            // removes everything
-		"exprGt":  {bD(bE("$expr", bD(bE("$gt", bson.A{"$v", 4})))), true}, // total order: removes 1,2,3,4,5 (string "x">4)
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			seedDeleteCompare(t, b, docs, c.filter, c.many)
-		})
-	}
-}
-
-// TestDiffDeleteErrors: an invalid delete (limit not 0/1) must raise the same command error code on
-// both backends (FailedToParse 9 — mongod validates limit at parse, write_ops.cpp).
 // deleteOutcome is the contract-relevant projection of a delete reply: a command-level failure (ok:0)
 // with its code, or success (ok:1) with the deleted count and the per-statement write-error codes.
 type deleteOutcome struct {
@@ -713,44 +648,51 @@ func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
 	}
 }
 
-// seedDeleteErrCompare seeds docs, runs a raw delete on both backends, and compares the full outcome
-// (command-vs-write error, count, write-error codes) AND the resulting collection — so an error path
-// is pinned both by its code shape and by the documents it left behind (the partial-delete corner).
-func seedDeleteErrCompare(t failer, b *backends, docs []bson.Raw, deletes bson.A, ordered bool) {
+// seedDeleteCompareIn runs a generated delete (one statement) against a reused, freshly-cleared
+// collection on both backends and asserts the full outcome (command/write-error parity + deleted count,
+// via compareDeleteOutcome) AND the surviving documents match. Reuses runDelete so the matcher surface
+// ($nosuchop -> write-error) and the limit validation (limit != 0/1 -> command error) ride the delete path.
+func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, deletes bson.A) {
 	t.Helper()
-	coll := seedBoth(t, b, docs)
-	defer dropColl(b, coll)
-	compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, ordered), runDelete(t, b.moncko, coll, deletes, ordered))
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bson.D{}, byID), runFind(t, b.moncko, coll, bson.D{}, byID))
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
 }
 
-// TestDiffDeleteErrors: delete error paths must agree on moncko and the oracle — the command-level
-// error (bad limit), the per-statement write errors (a malformed filter, top-level or path operator),
-// and an $expr filter that throws mid-scan (partial deletes persist; the write-error code matches and
-// the surviving documents are byte-identical). ordered=true throughout.
-func TestDiffDeleteErrors(t *testing.T) {
+// TestDiffDeleteRapid: random delete statements (a generated filter; limit 0/1 plus the occasional
+// invalid limit) over random corpora must agree on moncko and the oracle on the deleted count, the
+// command/write-error code, and the surviving documents. Reuses genFilter, so the whole matcher surface
+// rides the delete path; $nosuchop yields write-error parity and an invalid limit yields command-error
+// parity for free.
+func TestDiffDeleteRapid(t *testing.T) {
 	b := dialBackends(t)
-	docs := []bson.Raw{
-		vdoc(1, value.Int32(3)),
-		vdoc(2, value.Int32(7)),
-		vdoc(3, value.Int32(2)),
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		limit := rapid.SampledFrom([]int{0, 1, 2}).Draw(t, "limit") // 2 is invalid -> command-error parity
+		deletes := bson.A{bD(bE("q", genDeleteFilter(t)), bE("limit", limit))}
+		seedDeleteCompareIn(t, b, coll, docs, deletes)
+	})
+}
+
+// genDeleteFilter draws a delete predicate: usually a normal generated filter, occasionally a $expr
+// that throws (a $switch with no default). When the case is non-constant it fails 40066 at eval on a
+// document its case rejects (partial delete + write error); when the case constant-folds to false it
+// fails 40069 at optimize time (whole command fails) — both paths must agree with mongo, so this
+// exercises the expression optimizer as well as the partial-delete path.
+func genDeleteFilter(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 5).Draw(t, "throwexpr") == 0 {
+		return bD(bE("$expr", bD(bE("$switch", bD(
+			bE("branches", bson.A{bD(bE("case", genExpr(t, 2, nil)), bE("then", true))}))))))
 	}
-	// an $expr that matches v<5 but throws (40066) on v>=5 (a $switch with no matching branch and no
-	// default): scanning in natural order deletes _id:1 (v3), then throws on _id:2 (v7).
-	switchExpr := bD(bE("$expr", bD(bE("$switch", bD(
-		bE("branches", bson.A{bD(bE("case", bD(bE("$lt", bson.A{"$v", 5}))), bE("then", true))}))))))
-	cases := map[string]bson.A{
-		"badLimit":  {bD(bE("q", bD()), bE("limit", 2))},                                // command error
-		"badTopOp":  {bD(bE("q", bD(bE("$nosuchop", 1))), bE("limit", 0))},              // write error
-		"badPathOp": {bD(bE("q", bD(bE("v", bD(bE("$nosuchop", 1))))), bE("limit", 0))}, // write error
-		"exprThrow": {bD(bE("q", switchExpr), bE("limit", 0))},                          // write error + partial delete
-	}
-	for name, deletes := range cases {
-		t.Run(name, func(t *testing.T) {
-			seedDeleteErrCompare(t, b, docs, deletes, true)
-		})
-	}
+	return genFilter(t, 3)
 }
 
 // runCmd runs a command on database "d" and returns its reply (on success) or the command-error code.

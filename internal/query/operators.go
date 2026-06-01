@@ -491,7 +491,11 @@ func asInt64Trunc(v value.Value) (int64, bool) {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return 0, false
 		}
-		return int64(math.Trunc(f)), true
+		tf := math.Trunc(f)
+		if tf >= 9223372036854775808.0 || tf < -9223372036854775808.0 { // outside int64 range (mongo's representAs)
+			return 0, false
+		}
+		return int64(tf), true
 	case value.Decimal:
 		return x.Int64Trunc()
 	default:
