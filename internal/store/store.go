@@ -319,7 +319,11 @@ type UpdateResult struct {
 // matching mongod's nModified). With upsert and no match, the document built by mkInsert is inserted
 // (its _id generated like a normal insert). Matching, mutation, and the upsert are atomic under the
 // write lock.
-func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) error, multi, upsert bool, mkInsert func() (bson.Raw, error)) (UpdateResult, *mongoerr.CommandError) {
+// replacementRaw, when non-nil, is the raw replacement document for a replacement-style update: nModified
+// then follows mongod's object_replace_executor noop rule (binaryEqual(original, replacement)) rather
+// than the operator rule (the re-encoded document differs from the original), so a replacement that
+// omits _id but reconstructs the same stored bytes still counts as modified.
+func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) error, multi, upsert bool, mkInsert func() (bson.Raw, error), replacementRaw bson.Raw) (UpdateResult, *mongoerr.CommandError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res := UpdateResult{}
@@ -345,7 +349,11 @@ func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(
 			if eerr != nil {
 				return res, mongoerr.Internal("encode updated document: " + eerr.Error())
 			}
-			if !bytes.Equal(raw, coll.docs[i].raw) {
+			modified := !bytes.Equal(raw, coll.docs[i].raw)
+			if replacementRaw != nil {
+				modified = !bytes.Equal(coll.docs[i].raw, replacementRaw) // replacement noop = binaryEqual(original, replacement)
+			}
+			if modified {
 				id, _ := doc.Get("_id")
 				coll.docs[i] = storedDoc{raw: raw, id: id}
 				res.Modified++

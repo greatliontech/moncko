@@ -100,11 +100,17 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 // applyUpdate compiles a statement's filter and update and applies it via the store. A malformed
 // filter or update is a per-statement write error (compiled at execution).
 func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, *mongoerr.CommandError) {
-	m, err := query.Parse(st.q)
+	// The update spec is validated before the filter (mongod parses the write op before the query), so
+	// a replacement+multi error (9) outranks a malformed-filter error (2) on the same statement.
+	upd, err := update.Parse(st.u)
 	if err != nil {
 		return store.UpdateResult{}, toCommandError(err)
 	}
-	upd, err := update.Parse(st.u)
+	if st.multi && upd.IsReplacement() {
+		return store.UpdateResult{}, mongoerr.New(mongoerr.CodeFailedToParse,
+			"multi update is not supported for replacement-style update")
+	}
+	m, err := query.Parse(st.q)
 	if err != nil {
 		return store.UpdateResult{}, toCommandError(err)
 	}
@@ -126,7 +132,18 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 		}
 		return seed.ToRaw()
 	}
-	return d.store.Update(ns, pred, apply, st.multi, st.upsert, mkInsert)
+	// A NON-EMPTY replacement-style update follows mongod's binaryEqual(original, replacement) noop rule,
+	// so the store needs the raw replacement document. An empty replacement ({}) and operator updates
+	// pass nil and use the byte-compare (final vs original) rule, matching mongod's observed nModified.
+	var replacementRaw bson.Raw
+	if upd.IsReplacement() {
+		if rep, ok := st.u.DocumentOK(); ok {
+			if elems, _ := bson.Raw(rep).Elements(); len(elems) > 0 {
+				replacementRaw = bson.Raw(rep)
+			}
+		}
+	}
+	return d.store.Update(ns, pred, apply, st.multi, st.upsert, mkInsert, replacementRaw)
 }
 
 // equalitySeed builds the document an upsert insert starts from: the filter's top-level equality

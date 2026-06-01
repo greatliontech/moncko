@@ -18,6 +18,9 @@ import (
 // sealed to this package.
 type Update interface {
 	Apply(doc *value.Document, isInsert bool) (bool, error)
+	// IsReplacement reports whether this is a replacement-style update (a literal document) rather than
+	// an operator update — mongod forbids multi:true for replacement-style updates.
+	IsReplacement() bool
 	isUpdate()
 }
 
@@ -112,7 +115,8 @@ func parseOperators(elems []bson.RawElement) (Update, error) {
 
 type replacement struct{ doc *value.Document }
 
-func (*replacement) isUpdate() {}
+func (*replacement) isUpdate()           {}
+func (*replacement) IsReplacement() bool { return true }
 
 // Apply replaces every field except _id with the replacement document's fields (mongod preserves the
 // existing _id; the replacement may not specify a different _id, but moncko's command layer guards

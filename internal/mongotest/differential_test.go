@@ -134,6 +134,96 @@ func compareResults(t failer, oracle, moncko findResult) {
 	}
 }
 
+// compareResultsLogical is compareResults with field-order-INSENSITIVE document equality (still
+// value-exact and array-order-sensitive). Update results carry server-constructed fields whose order
+// mongod itself does not guarantee (a documented non-contract, testing.md §5), so a $set/upsert that
+// agrees on every field+value but orders them differently is not a divergence.
+func compareResultsLogical(t failer, oracle, moncko findResult) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if len(oracle.docs) != len(moncko.docs) {
+		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+		return
+	}
+	for i := range oracle.docs {
+		if !docLogicalEqual(oracle.docs[i], moncko.docs[i]) {
+			t.Errorf("doc %d differs (field-order-insensitive):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		}
+	}
+}
+
+// docLogicalEqual reports whether two BSON documents are equal ignoring FIELD ORDER (recursively into
+// sub-documents), but value-exact for scalars and array-order-sensitive. BSON permits duplicate field
+// names, so values are matched as a multiset per key (and a byte-identical fast path short-circuits the
+// common untouched-document case).
+func docLogicalEqual(a, b bson.Raw) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	ae, errA := a.Elements()
+	be, errB := b.Elements()
+	if errA != nil || errB != nil || len(ae) != len(be) {
+		return false
+	}
+	bm := make(map[string][]bson.RawValue, len(be))
+	for _, e := range be {
+		bm[e.Key()] = append(bm[e.Key()], e.Value())
+	}
+	for _, e := range ae {
+		cands := bm[e.Key()]
+		found := -1
+		for i, bv := range cands {
+			if valLogicalEqual(e.Value(), bv) {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return false
+		}
+		bm[e.Key()] = append(cands[:found], cands[found+1:]...)
+	}
+	return true
+}
+
+func valLogicalEqual(a, b bson.RawValue) bool {
+	if a.Type != b.Type {
+		return false
+	}
+	switch a.Type {
+	case bson.TypeEmbeddedDocument:
+		ad, _ := a.DocumentOK()
+		bd, _ := b.DocumentOK()
+		return docLogicalEqual(bson.Raw(ad), bson.Raw(bd))
+	case bson.TypeArray:
+		aa, _ := a.ArrayOK()
+		ba, _ := b.ArrayOK()
+		ae, errA := bson.Raw(aa).Elements()
+		be, errB := bson.Raw(ba).Elements()
+		if errA != nil || errB != nil || len(ae) != len(be) {
+			return false
+		}
+		for i := range ae { // arrays are order-sensitive
+			if !valLogicalEqual(ae[i].Value(), be[i].Value()) {
+				return false
+			}
+		}
+		return true
+	default:
+		return bytes.Equal(a.Value, b.Value) // value-exact for scalars
+	}
+}
+
 // insertBoth inserts docs into coll on both backends.
 func insertBoth(t failer, b *backends, coll string, docs []bson.Raw) {
 	t.Helper()
@@ -980,67 +1070,157 @@ func TestDiffListDatabases(t *testing.T) {
 	}
 }
 
-// seedUpdateCompare seeds docs, runs one update statement on both backends, and compares the result
-// counts (n, nModified, whether an upsert occurred) AND the resulting collection byte-exact.
-func seedUpdateCompare(t failer, b *backends, docs []bson.Raw, filter, u bson.D, multi, upsert bool) {
-	t.Helper()
-	coll := seedBoth(t, b, docs)
-	defer dropColl(b, coll)
-	run := func(name string, c *mongo.Client) (int32, int32, bool) {
-		cmd := bD(bE("update", coll), bE("updates", bson.A{
-			bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert)),
-		}))
-		res, _, ok := runCmd(t, c, cmd)
-		if !ok {
-			t.Fatalf("%s update failed", name)
-		}
-		n, _ := res.Lookup("n").Int32OK()
-		nm, _ := res.Lookup("nModified").Int32OK()
-		_, hasUp := res.Lookup("upserted").ArrayOK()
-		return n, nm, hasUp
-	}
-	on, onm, oup := run("oracle", b.oracle)
-	mn, mnm, mup := run("moncko", b.moncko)
-	if on != mn || onm != mnm || oup != mup {
-		t.Errorf("update result differs: oracle(n=%d,nMod=%d,upserted=%v) moncko(n=%d,nMod=%d,upserted=%v)", on, onm, oup, mn, mnm, mup)
-	}
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+// updateOutcome is the contract-relevant projection of an update reply: a command-level failure (ok:0)
+// with its code, or success (ok:1) with n/nModified, whether an upsert occurred, and the per-statement
+// write-error codes.
+type updateOutcome struct {
+	failed   bool
+	cmdErr   int32
+	n, nMod  int32
+	upserted bool
+	errCodes []int32
 }
 
-// TestDiffUpdate: update must produce the same counts and resulting collection on moncko and the
-// oracle — across $set (multi/one), no-op modification (nModified 0), $unset, $min/$max, $rename,
-// nested-path creation, document replacement, no-match, and upsert (with a deterministic _id).
-func TestDiffUpdate(t *testing.T) {
+// runUpdate sends a raw update command and projects the reply, distinguishing a command-level error
+// (ok:0), per-statement write errors (ok:1 + writeErrors), and success — paralleling runDelete.
+func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOutcome {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("d").RunCommand(context.Background(), bD(bE("update", coll), bE("updates", updates))).Raw()
+	if err != nil {
+		var we mongo.WriteException
+		if errors.As(err, &we) {
+			out := updateOutcome{}
+			for _, w := range we.WriteErrors {
+				out.errCodes = append(out.errCodes, int32(w.Code))
+			}
+			return out
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return updateOutcome{failed: true, cmdErr: ce.Code}
+		}
+		fatalOp(t, "update", err)
+		return updateOutcome{}
+	}
+	out := updateOutcome{}
+	out.n, _ = res.Lookup("n").Int32OK()
+	out.nMod, _ = res.Lookup("nModified").Int32OK()
+	_, out.upserted = res.Lookup("upserted").ArrayOK()
+	if arr, ok := res.Lookup("writeErrors").ArrayOK(); ok {
+		elems, _ := bson.Raw(arr).Elements()
+		for _, e := range elems {
+			doc, _ := e.Value().DocumentOK()
+			if code, ok := bson.Raw(doc).Lookup("code").Int32OK(); ok {
+				out.errCodes = append(out.errCodes, code)
+			}
+		}
+	}
+	return out
+}
+
+func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("update command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
+		return
+	}
+	if oracle.failed {
+		if oracle.cmdErr != moncko.cmdErr {
+			t.Errorf("update command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
+		}
+		return
+	}
+	if oracle.n != moncko.n || oracle.nMod != moncko.nMod || oracle.upserted != moncko.upserted {
+		t.Errorf("update result differs: oracle(n=%d,nMod=%d,ups=%v) moncko(n=%d,nMod=%d,ups=%v)",
+			oracle.n, oracle.nMod, oracle.upserted, moncko.n, moncko.nMod, moncko.upserted)
+	}
+	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
+		t.Errorf("update writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
+	}
+}
+
+// seedUpdateCompareIn runs one generated update against a reused, freshly-cleared collection on both
+// backends and asserts the full outcome (command/write-error parity, n/nModified/upserted) AND the
+// resulting collection match.
+func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter, u bson.D, multi, upsert bool) {
+	t.Helper()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
+	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
+	// order (testing.md §5); values and array order are still exact.
+	compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+}
+
+// --- rapid update generator: the U.1a operator surface ($set/$unset/$min/$max/$rename) and the
+// replacement form, over the corpus fields (a divergence is a real bug, never an unimplemented stub). ---
+
+var updateFields = []string{"a", "b", "c"}
+
+func genUpdatePath(t *rapid.T) string {
+	return rapid.SampledFrom([]string{"a", "b", "c", "a.x", "b.y", "c.d"}).Draw(t, "upath")
+}
+
+func genUpdate(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 6).Draw(t, "uop") {
+	case 0: // replacement document — no operators, no _id, so the original _id is preserved.
+		d := bD()
+		for _, f := range updateFields {
+			if rapid.Bool().Draw(t, "rep_"+f) {
+				d = append(d, bE(f, genConst(t)))
+			}
+		}
+		return d
+	case 1:
+		return bD(bE("$set", bD(bE(genUpdatePath(t), genConst(t)))))
+	case 2:
+		return bD(bE("$min", bD(bE(genUpdatePath(t), genConst(t)))))
+	case 3:
+		return bD(bE("$max", bD(bE(genUpdatePath(t), genConst(t)))))
+	case 4:
+		return bD(bE("$unset", bD(bE(genUpdatePath(t), ""))))
+	case 5:
+		src := rapid.SampledFrom(updateFields).Draw(t, "rsrc")
+		dst := rapid.SampledFrom([]string{"a", "b", "c", "d"}).Draw(t, "rdst")
+		return bD(bE("$rename", bD(bE(src, dst))))
+	default: // multi-operator: $set + $setOnInsert on distinct fields ($setOnInsert applies only on upsert-insert).
+		pair := rapid.SampledFrom([][2]string{{"a", "b"}, {"b", "c"}, {"a", "c"}, {"c", "a"}, {"b", "a"}}).Draw(t, "soipair")
+		return bD(bE("$set", bD(bE(pair[0], genConst(t)))), bE("$setOnInsert", bD(bE(pair[1], genConst(t)))))
+	}
+}
+
+// TestDiffUpdateRapid: random updates (operator or replacement) over random corpora must agree on
+// moncko and the oracle — the result counts, the command/write-error code, and the resulting
+// collection. Reuses genFilter for the query; upsert (deterministic _id) is exercised separately.
+func TestDiffUpdateRapid(t *testing.T) {
 	b := dialBackends(t)
-	docs := []bson.Raw{
-		abDoc(1, value.Int32(5), value.Int32(3)),
-		abDoc(2, value.Int32(7), value.Int32(1)),
-		abDoc(3, value.Int32(5), value.Int32(9)),
-	}
-	type uc struct {
-		filter, u     bson.D
-		multi, upsert bool
-	}
-	cases := map[string]uc{
-		"setMany":        {bD(bE("a", 5)), bD(bE("$set", bD(bE("b", 0)))), true, false},
-		"setOne":         {bD(bE("a", 5)), bD(bE("$set", bD(bE("b", 0)))), false, false},
-		"setNoChange":    {bD(bE("_id", 1)), bD(bE("$set", bD(bE("a", 5)))), false, false},
-		"unset":          {bD(bE("a", 5)), bD(bE("$unset", bD(bE("b", "")))), true, false},
-		"min":            {bD(bE("_id", 1)), bD(bE("$min", bD(bE("a", 3)))), false, false},
-		"maxNoChange":    {bD(bE("_id", 1)), bD(bE("$max", bD(bE("a", 1)))), false, false},
-		"rename":         {bD(bE("_id", 1)), bD(bE("$rename", bD(bE("b", "c")))), false, false},
-		"setNested":      {bD(bE("_id", 1)), bD(bE("$set", bD(bE("c.d", 7)))), false, false},
-		"replace":        {bD(bE("_id", 1)), bD(bE("x", 99)), false, false},
-		"noMatch":        {bD(bE("_id", 1000)), bD(bE("$set", bD(bE("a", 1)))), true, false},
-		"upsertId":       {bD(bE("_id", 99)), bD(bE("$set", bD(bE("a", 1)))), false, true},
-		"upsertOnInsert": {bD(bE("_id", 98)), bD(bE("$set", bD(bE("a", 1))), bE("$setOnInsert", bD(bE("b", 2)))), false, true},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			seedUpdateCompare(t, b, docs, c.filter, c.u, c.multi, c.upsert)
-		})
-	}
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		u := genUpdate(t)
+		var filter bson.D
+		var multi, upsert bool
+		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+			// Upsert with an _id-pinned filter so an inserted document has a deterministic _id (a general
+			// filter would make mongo synthesize a random ObjectID — non-differentiable). upid may or may
+			// not match the corpus (_id 0..n-1), exercising both upsert-update and upsert-insert.
+			filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid")))
+			upsert = true
+		} else {
+			filter = genFilter(t, 3)
+			multi = rapid.Bool().Draw(t, "multi")
+		}
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
+	})
 }
 
 // --- rapid matcher generator (architecture §5.3): a filter over the corpus fields, spanning the

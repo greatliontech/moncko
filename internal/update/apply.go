@@ -35,7 +35,8 @@ type operatorUpdate struct {
 	hasOnInsert bool
 }
 
-func (*operatorUpdate) isUpdate() {}
+func (*operatorUpdate) isUpdate()           {}
+func (*operatorUpdate) IsReplacement() bool { return false }
 
 func (u *operatorUpdate) Apply(doc *value.Document, isInsert bool) (bool, error) {
 	changed := false
@@ -92,6 +93,10 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		dp, derr := parsePath(dest)
 		if derr != nil {
 			return modifier{}, derr
+		}
+		if dest == path { // rename_node.cpp: source and target must differ
+			return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
+				"The source and target field for $rename must differ: "+path)
 		}
 		return modifier{kind: modRename, path: p, destPath: dp}, nil
 	case "$inc", "$mul", "$currentDate", "$push", "$pull", "$pullAll", "$pop", "$addToSet", "$bit":
