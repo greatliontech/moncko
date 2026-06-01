@@ -19,12 +19,14 @@ type Store struct {
 	mu    sync.RWMutex
 	dbs   map[string]map[string]*collection // db → coll → collection
 	newID func() bson.ObjectID
+	newTS func() value.Timestamp
 }
 
-// New returns an empty Store. newID supplies a server-generated _id for inserts that omit one (the
-// deterministic ObjectID source, architecture §1).
-func New(newID func() bson.ObjectID) *Store {
-	return &Store{dbs: map[string]map[string]*collection{}, newID: newID}
+// New returns an empty Store. newID supplies a server-generated _id for inserts that omit one and
+// newTS a server cluster timestamp for empty-timestamp replacement (both deterministic moncko-specific
+// sources, architecture §1).
+func New(newID func() bson.ObjectID, newTS func() value.Timestamp) *Store {
+	return &Store{dbs: map[string]map[string]*collection{}, newID: newID, newTS: newTS}
 }
 
 // storedDoc is one stored document: its byte-faithful raw BSON and its decoded _id (kept for the
@@ -84,22 +86,69 @@ func (s *Store) Insert(ns string, docs []bson.Raw, ordered bool) (int, []WriteEr
 }
 
 // prepareDoc returns the document to store and its decoded _id. If the document has no _id, a fresh
-// ObjectID is prepended (mongod adds _id at the front); the result is what gets stored and later
-// returned by find (byte-faithful). A document that already has an _id is stored verbatim.
+// ObjectID is prepended (mongod adds _id at the front). Any top-level field that is an empty timestamp
+// (Timestamp(0,0)) is replaced with a server cluster timestamp, exactly as mongod does on insert
+// (object_replace_executor.cpp); _id and nested fields are exempt. The result is what gets stored and
+// later returned by find (byte-faithful — untouched unless a replacement actually occurs).
 func (s *Store) prepareDoc(raw bson.Raw) (bson.Raw, value.Value, *mongoerr.CommandError) {
-	rv, err := raw.LookupErr("_id")
-	if err != nil { // absent → generate and prepend
+	var doc bson.Raw
+	var id value.Value
+	if rv, err := raw.LookupErr("_id"); err != nil { // absent → generate and prepend
 		oid := s.newID()
-		return prependID(raw, oid), value.ObjectID(oid), nil
+		doc, id = prependID(raw, oid), value.ObjectID(oid)
+	} else {
+		decoded, derr := value.Decode(rv)
+		if derr != nil {
+			return nil, nil, mongoerr.New(mongoerr.CodeBadValue, "invalid _id value")
+		}
+		if decoded.Type() == value.TypeArray {
+			return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "The '_id' value cannot be of type %s", decoded.Type().Name())
+		}
+		doc, id = raw, decoded
 	}
-	id, derr := value.Decode(rv)
-	if derr != nil {
-		return nil, nil, mongoerr.New(mongoerr.CodeBadValue, "invalid _id value")
+	return s.replaceEmptyTimestamps(doc), id, nil
+}
+
+// replaceEmptyTimestamps rewrites every top-level field that is an empty timestamp (Timestamp(0,0))
+// with a fresh server cluster timestamp — mongod's insert behavior (object_replace_executor.cpp:78):
+// the loop is top-level only (nested timestamps are kept) and _id is exempt. The exact value is a
+// server-generated source (like a generated _id), not byte-reproducible across servers. The bytes are
+// returned untouched when no top-level empty timestamp is present (the common case).
+func (s *Store) replaceEmptyTimestamps(raw bson.Raw) bson.Raw {
+	elems, err := raw.Elements()
+	if err != nil {
+		return raw
 	}
-	if id.Type() == value.TypeArray {
-		return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "The '_id' value cannot be of type %s", id.Type().Name())
+	hasEmpty := false
+	for _, e := range elems {
+		if isEmptyTimestamp(e) {
+			hasEmpty = true
+			break
+		}
 	}
-	return raw, id, nil
+	if !hasEmpty {
+		return raw
+	}
+	idx, dst := bsoncore.AppendDocumentStart(nil)
+	for _, e := range elems {
+		if isEmptyTimestamp(e) {
+			ts := s.newTS()
+			dst = bsoncore.AppendTimestampElement(dst, e.Key(), ts.T, ts.I)
+		} else {
+			dst = append(dst, e...)
+		}
+	}
+	dst, _ = bsoncore.AppendDocumentEnd(dst, idx)
+	return bson.Raw(dst)
+}
+
+// isEmptyTimestamp reports whether e is a non-_id field holding Timestamp(0,0) (the 64-bit value is 0).
+func isEmptyTimestamp(e bson.RawElement) bool {
+	if e.Key() == "_id" {
+		return false
+	}
+	t, i, ok := e.Value().TimestampOK()
+	return ok && t == 0 && i == 0
 }
 
 // prependID builds {_id: oid, <original fields...>} byte-faithfully (the original elements are copied

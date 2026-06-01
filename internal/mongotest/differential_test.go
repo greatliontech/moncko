@@ -586,3 +586,64 @@ func TestDiffExprRapid(t *testing.T) {
 		seedAndCompare(t, b, docs, filter, byID)
 	})
 }
+
+// TestDiffEmptyTimestamp: a top-level Timestamp(0,0) is a server-generated value — mongod (and now
+// moncko) replace it with a cluster timestamp on insert (object_replace_executor.cpp:78). The exact
+// value is non-deterministic (each server's own clock), so it is NOT byte-differentiable — like a
+// generated _id; the contract both backends honor is that the stored field is no longer Timestamp(0,0).
+// A NESTED empty timestamp and an _id empty timestamp are exempt → preserved byte-identically.
+func TestDiffEmptyTimestamp(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	tsDoc := func(id int, key string, v value.Value) bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(int32(id)))
+		d.Set(key, v)
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		return raw
+	}
+	docs := []bson.Raw{
+		tsDoc(1, "ts", value.Timestamp{T: 0, I: 0}),               // top-level empty → replaced on both
+		tsDoc(2, "arr", value.Array{value.Timestamp{T: 0, I: 0}}), // nested empty → preserved
+		tsDoc(3, "ts", value.Timestamp{T: 0, I: 5}),               // value ≠ 0 → preserved
+	}
+	coll := seedBoth(t, b, docs)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	read := func(name string, c *mongo.Client) []bson.Raw {
+		cur, err := c.Database("d").Collection(coll).Find(ctx, bson.D{}, byID)
+		if err != nil {
+			t.Fatalf("%s find: %v", name, err)
+		}
+		var out []bson.Raw
+		if err := cur.All(ctx, &out); err != nil {
+			t.Fatalf("%s cursor: %v", name, err)
+		}
+		return out
+	}
+	o, m := read("oracle", b.oracle), read("moncko", b.moncko)
+	if len(o) != 3 || len(m) != 3 {
+		t.Fatalf("expected 3 docs, got oracle=%d moncko=%d", len(o), len(m))
+	}
+	// _id:1 — the top-level empty timestamp must be replaced (non-(0,0)) on BOTH; the value is each
+	// server's own clock, so it is asserted, not byte-compared.
+	for _, r := range []struct {
+		name string
+		doc  bson.Raw
+	}{{"oracle", o[0]}, {"moncko", m[0]}} {
+		tt, ii, ok := r.doc.Lookup("ts").TimestampOK()
+		if !ok {
+			t.Errorf("%s: _id:1 'ts' is not a timestamp: %s", r.name, r.doc.String())
+		} else if tt == 0 && ii == 0 {
+			t.Errorf("%s: _id:1 top-level Timestamp(0,0) was not replaced: %s", r.name, r.doc.String())
+		}
+	}
+	// _id:2 (nested empty) and _id:3 (non-empty) — exempt, preserved byte-identically on both.
+	for i := 1; i <= 2; i++ {
+		if !bytes.Equal(o[i], m[i]) {
+			t.Errorf("doc _id:%d differs:\n oracle: %s\n moncko: %s", i+1, o[i].String(), m[i].String())
+		}
+	}
+}

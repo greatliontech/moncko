@@ -5,10 +5,12 @@
 package moncko
 
 import (
+	"sync"
 	"time"
 
 	"github.com/greatliontech/moncko/internal/command"
 	"github.com/greatliontech/moncko/internal/store"
+	"github.com/greatliontech/moncko/internal/value"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -48,10 +50,33 @@ func New(opts ...Option) *Server {
 	if s.newID == nil {
 		s.newID = bson.NewObjectID
 	}
-	s.store = store.New(s.newID)
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	s.store = store.New(s.newID, clusterTimeSource(s.clock))
 	disp := command.New(s.clock, s.store)
 	s.transport = &wire.Transport{Handle: disp.Handle}
 	return s
+}
+
+// clusterTimeSource derives a monotonic server cluster timestamp from the clock: the seconds come from
+// the clock, the increment disambiguates multiple ticks within one second. It backs the empty-
+// timestamp replacement on insert (store), so the result is never Timestamp(0,0). Deterministic given
+// a deterministic clock (WithClock), like the ObjectID source.
+func clusterTimeSource(clock func() time.Time) func() value.Timestamp {
+	var mu sync.Mutex
+	var lastT, lastI uint32
+	return func() value.Timestamp {
+		mu.Lock()
+		defer mu.Unlock()
+		t := uint32(clock().Unix())
+		if t == lastT {
+			lastI++
+		} else {
+			lastT, lastI = t, 1
+		}
+		return value.Timestamp{T: lastT, I: lastI}
+	}
 }
 
 // Dialer returns the in-process dialer (an options.ContextDialer): each DialContext serves one
