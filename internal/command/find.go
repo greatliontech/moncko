@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/value"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -15,10 +16,12 @@ import (
 // are later layers); result-changing options moncko cannot yet honor are loud too — never silently
 // ignored. Filtering arrives with the query layer.
 func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
-	if filter := subDoc(req.Body, "filter"); filter != nil {
-		if elems, _ := filter.Elements(); len(elems) > 0 {
-			return nil, mongoerr.Unimplemented("query filters")
-		}
+	// Parse the filter eagerly — parse is validation, so a malformed/unknown operator errors here,
+	// before any document is examined (and so even over an empty collection). A nil/empty filter
+	// matches everything.
+	matcher, err := query.Parse(subDoc(req.Body, "filter"))
+	if err != nil {
+		return nil, err
 	}
 	if subDoc(req.Body, "projection") != nil {
 		return nil, mongoerr.Unimplemented("projection")
@@ -30,7 +33,10 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 	}
 
 	ns := nsOf(req.Body, req.Command)
-	docs := d.store.Find(ns)
+	docs, err := d.match(ns, matcher)
+	if err != nil {
+		return nil, err
+	}
 	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
 		if err := sortDocs(docs, sortSpec); err != nil {
 			return nil, err
@@ -44,6 +50,27 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 		id = d.cursors.register(ns, rest)
 	}
 	return cursorReply("firstBatch", id, ns, first), nil
+}
+
+// match returns the stored documents in ns that satisfy the matcher. Each candidate is decoded to a
+// value.Document for matching (decode-on-demand), but the byte-faithful stored raw is what is
+// returned for a hit (passthrough bytes on read, §2.1).
+func (d *Dispatcher) match(ns string, m query.MatchExpr) ([]bson.Raw, error) {
+	var hits []bson.Raw
+	for _, raw := range d.store.Find(ns) {
+		doc, err := value.FromRaw(raw)
+		if err != nil {
+			return nil, mongoerr.Internal("decode stored document: " + err.Error())
+		}
+		ok, err := m.Matches(doc)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			hits = append(hits, raw)
+		}
+	}
+	return hits, nil
 }
 
 // cursorReply builds {cursor: {<batchField>: [...], id, ns}, ok: 1}. The batch documents are the

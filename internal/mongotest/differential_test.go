@@ -32,7 +32,7 @@ func freshColl() string { return "diff_" + strconv.FormatInt(collSeq.Add(1), 10)
 // run find (with opts) on each, and assert the result document sequences are byte-identical. For
 // client-sent documents that is the contract-relevant projection — byte-exact (the cursor envelope is
 // excluded; only the documents are compared). A divergence here is a real moncko↔mongo difference.
-func seedAndCompare(t failer, b *backends, docs []bson.Raw, opts ...options.Lister[options.FindOptions]) {
+func seedAndCompare(t failer, b *backends, docs []bson.Raw, filter bson.D, opts ...options.Lister[options.FindOptions]) {
 	t.Helper()
 	ctx := context.Background()
 	coll := freshColl()
@@ -47,7 +47,7 @@ func seedAndCompare(t failer, b *backends, docs []bson.Raw, opts ...options.List
 		t.Fatalf("moncko insert: %v", err)
 	}
 	read := func(name string, c *mongo.Client) []bson.Raw {
-		cur, err := c.Database("d").Collection(coll).Find(ctx, bson.D{}, opts...)
+		cur, err := c.Database("d").Collection(coll).Find(ctx, filter, opts...)
 		if err != nil {
 			t.Fatalf("%s find: %v", name, err)
 		}
@@ -115,7 +115,7 @@ func TestDiffOrdering(t *testing.T) {
 	for i, v := range vals {
 		docs[i] = vdoc(i, v)
 	}
-	seedAndCompare(t, b, docs, sortByV)
+	seedAndCompare(t, b, docs, bson.D{}, sortByV)
 }
 
 // genInsertableScalar generates scalar values that mongo definitely accepts on insert, spanning
@@ -162,6 +162,51 @@ func TestDiffOrderingRapid(t *testing.T) {
 		for i := 0; i < n; i++ {
 			docs[i] = vdoc(i, genInsertableScalar(t))
 		}
-		seedAndCompare(t, b, docs, sortByV)
+		seedAndCompare(t, b, docs, bson.D{}, sortByV)
 	})
+}
+
+// idDoc builds {_id: i} (no v) — the missing-field corpus element.
+func idDoc(i int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(i)))
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffFind: find with a filter must return identical documents (same set, same _id order,
+// byte-identical) from moncko and the oracle — across comparison, the type-bracket corner, array
+// traversal, $in, negation+missing ($ne), $exists, $eq-null-matches-missing, and $or.
+func TestDiffFind(t *testing.T) {
+	b := dialBackends(t)
+	docs := []bson.Raw{
+		vdoc(1, value.Int32(5)),
+		vdoc(2, value.Str("5")), // string "5" — type bracket vs number 5
+		vdoc(3, value.Int32(10)),
+		vdoc(4, value.Array{value.Int32(5), value.Int32(6)}), // array traversal
+		vdoc(5, value.Null{}),
+		idDoc(6), // v missing
+	}
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	cases := map[string]bson.D{
+		"eq":     {{Key: "v", Value: int32(5)}},
+		"gt":     {{Key: "v", Value: bson.D{{Key: "$gt", Value: 4}}}},
+		"range":  {{Key: "v", Value: bson.D{{Key: "$gte", Value: 5}, {Key: "$lt", Value: 11}}}},
+		"in":     {{Key: "v", Value: bson.D{{Key: "$in", Value: bson.A{int32(5), int32(10)}}}}},
+		"ne":     {{Key: "v", Value: bson.D{{Key: "$ne", Value: int32(5)}}}},
+		"exists": {{Key: "v", Value: bson.D{{Key: "$exists", Value: true}}}},
+		"eqNull": {{Key: "v", Value: nil}},
+		"or": {{Key: "$or", Value: bson.A{
+			bson.D{{Key: "v", Value: int32(10)}},
+			bson.D{{Key: "v", Value: bson.D{{Key: "$gte", Value: 100}}}},
+		}}},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedAndCompare(t, b, docs, f, byID)
+		})
+	}
 }

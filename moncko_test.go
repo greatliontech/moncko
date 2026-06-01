@@ -245,15 +245,48 @@ func TestInsertDuplicateKey(t *testing.T) {
 	}
 }
 
-// TestFindFilterUnimplemented: a non-empty filter is loud-unimplemented (never silently match-all).
-func TestFindFilterUnimplemented(t *testing.T) {
+// TestFindWithFilter: find applies a filter via the matcher.
+func TestFindWithFilter(t *testing.T) {
+	cli := testClient(t)
+	coll := cli.Database("test").Collection("filt")
+	_, err := coll.InsertMany(ctx(t), []any{
+		bson.D{{Key: "_id", Value: int32(1)}, {Key: "n", Value: int32(1)}},
+		bson.D{{Key: "_id", Value: int32(2)}, {Key: "n", Value: int32(2)}},
+		bson.D{{Key: "_id", Value: int32(3)}, {Key: "n", Value: int32(3)}},
+	})
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	cur, err := coll.Find(ctx(t),
+		bson.D{{Key: "n", Value: bson.D{{Key: "$gte", Value: 2}}}},
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	var got []bson.Raw
+	if err := cur.All(ctx(t), &got); err != nil {
+		t.Fatalf("all: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d docs, want 2 ($gte 2)", len(got))
+	}
+	for i, d := range got {
+		if n := d.Lookup("n").Int32(); n != int32(i+2) {
+			t.Errorf("doc %d n=%d, want %d", i, n, i+2)
+		}
+	}
+}
+
+// TestFindUnimplementedOperatorIsLoud: a recognized-but-unimplemented match operator errors loudly at
+// parse (data-independent) — never silently ignored.
+func TestFindUnimplementedOperatorIsLoud(t *testing.T) {
 	cli := testClient(t)
 	err := cli.Database("test").RunCommand(ctx(t), bson.D{
 		{Key: "find", Value: "c"},
-		{Key: "filter", Value: bson.D{{Key: "x", Value: 1}}},
+		{Key: "filter", Value: bson.D{{Key: "a", Value: bson.D{{Key: "$size", Value: 1}}}}},
 	}).Err()
 	if err == nil {
-		t.Fatal("expected a non-empty filter to error (matcher not yet implemented)")
+		t.Fatal("expected $size (unimplemented) to error")
 	}
 	var ce mongo.CommandError
 	if !errors.As(err, &ce) {

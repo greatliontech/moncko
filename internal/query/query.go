@@ -1,0 +1,283 @@
+package query
+
+import (
+	"strings"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// Parse compiles a filter document into a MatchExpr, validating it as it parses (parse = validation,
+// architecture §3): a malformed or unknown operator errors here, before any document is examined, so
+// it errors even over an empty collection. A nil or empty filter matches everything.
+func Parse(filter bson.Raw) (MatchExpr, error) {
+	if len(filter) == 0 {
+		return matchAll(), nil
+	}
+	elems, err := filter.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed filter document")
+	}
+	clauses := make([]MatchExpr, 0, len(elems))
+	for _, e := range elems {
+		var m MatchExpr
+		if strings.HasPrefix(e.Key(), "$") {
+			m, err = parsePathless(e.Key(), e.Value())
+		} else {
+			m, err = parseField(e.Key(), e.Value())
+		}
+		if err != nil {
+			return nil, err
+		}
+		clauses = append(clauses, m)
+	}
+	if len(clauses) == 1 {
+		return clauses[0], nil
+	}
+	return &logical{kind: kindAnd, children: clauses}, nil
+}
+
+func matchAll() MatchExpr { return &logical{kind: kindAnd} }
+
+func leaf(path string) pathLeaf { return pathLeaf{path: strings.Split(path, ".")} }
+
+// parseField parses a `path: value` clause: an operator document ({$gt:5}) → its operators on the
+// path; a bare regex → $regex (stub); anything else → equality to that value (including equality to a
+// non-operator sub-document).
+func parseField(path string, rv bson.RawValue) (MatchExpr, error) {
+	if rv.Type == bson.TypeRegex {
+		return nil, mongoerr.Unimplemented("$regex")
+	}
+	if isOperatorDoc(rv) {
+		sub, _ := rv.DocumentOK()
+		return parseSub(path, bson.Raw(sub))
+	}
+	v, err := decodeVal(rv)
+	if err != nil {
+		return nil, err
+	}
+	return &comparison{pathLeaf: leaf(path), op: opEQ, rhs: v}, nil
+}
+
+// parseSub parses an operator document {$gt:5, $lt:10} into the AND of its path operators. It is only
+// called when the first field starts with '$'; a non-'$' field among them is an error.
+func parseSub(path string, sub bson.Raw) (MatchExpr, error) {
+	elems, err := sub.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed operator document")
+	}
+	ops := make([]MatchExpr, 0, len(elems))
+	for _, e := range elems {
+		op := e.Key()
+		if !strings.HasPrefix(op, "$") {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)
+		}
+		m, err := parsePathOp(op, path, e.Value())
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, m)
+	}
+	if len(ops) == 1 {
+		return ops[0], nil
+	}
+	return &logical{kind: kindAnd, children: ops}, nil
+}
+
+func isOperatorDoc(rv bson.RawValue) bool {
+	d, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	e, err := bson.Raw(d).IndexErr(0)
+	if err != nil {
+		return false // empty document → equality to {}, not an operator document
+	}
+	return strings.HasPrefix(e.Key(), "$")
+}
+
+func decodeVal(rv bson.RawValue) (value.Value, error) {
+	v, err := value.Decode(rv)
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed value in filter")
+	}
+	return v, nil
+}
+
+// --- path-accepting operator dispatch ---
+
+type pathParser func(path string, rv bson.RawValue) (MatchExpr, error)
+
+// parsePathOp dispatches a path operator ({path: {$op: arg}}). Implemented operators build a node;
+// recognized-but-unimplemented operators are loud (define fully, implement incrementally); an unknown
+// $op is the "unknown operator" error. This switch is the path-operator surface (the eventual
+// scope-ledger source).
+func parsePathOp(op, path string, rv bson.RawValue) (MatchExpr, error) {
+	switch op {
+	case "$eq":
+		return cmpParser(opEQ)(path, rv)
+	case "$gt":
+		return cmpParser(opGT)(path, rv)
+	case "$gte":
+		return cmpParser(opGTE)(path, rv)
+	case "$lt":
+		return cmpParser(opLT)(path, rv)
+	case "$lte":
+		return cmpParser(opLTE)(path, rv)
+	case "$ne":
+		return neParser(path, rv)
+	case "$in":
+		return inParser(false)(path, rv)
+	case "$nin":
+		return inParser(true)(path, rv)
+	case "$exists":
+		return existsParser(path, rv)
+	case "$not":
+		return notParser(path, rv)
+	case "$elemMatch", "$size", "$all", "$regex", "$options", "$mod", "$type",
+		"$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear",
+		"$geoWithin", "$geoIntersects", "$near", "$nearSphere":
+		return nil, mongoerr.Unimplemented(op)
+	default:
+		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)
+	}
+}
+
+func cmpParser(op cmpOp) pathParser {
+	return func(path string, rv bson.RawValue) (MatchExpr, error) {
+		if op != opEQ && rv.Type == bson.TypeRegex {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue,
+				"Can't have RegEx as arg to non-equality predicate over field '%s'", path)
+		}
+		v, err := decodeVal(rv)
+		if err != nil {
+			return nil, err
+		}
+		return &comparison{pathLeaf: leaf(path), op: op, rhs: v}, nil
+	}
+}
+
+// $ne is the negation of $eq (so array-traversal semantics fall out correctly: {a:{$ne:5}} matches a
+// document where no element of a equals 5, and where a is missing).
+func neParser(path string, rv bson.RawValue) (MatchExpr, error) {
+	eq, err := cmpParser(opEQ)(path, rv)
+	if err != nil {
+		return nil, err
+	}
+	return &notNode{child: eq}, nil
+}
+
+func inParser(negate bool) pathParser {
+	return func(path string, rv bson.RawValue) (MatchExpr, error) {
+		arr, ok := rv.ArrayOK()
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "$in needs an array")
+		}
+		elems, err := bson.Raw(arr).Elements()
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $in array")
+		}
+		vals := make([]value.Value, 0, len(elems))
+		for _, e := range elems {
+			if e.Value().Type == bson.TypeRegex {
+				return nil, mongoerr.Unimplemented("$regex inside $in")
+			}
+			v, err := decodeVal(e.Value())
+			if err != nil {
+				return nil, err
+			}
+			vals = append(vals, v)
+		}
+		return &inNode{pathLeaf: leaf(path), values: vals, negate: negate}, nil
+	}
+}
+
+func existsParser(path string, rv bson.RawValue) (MatchExpr, error) {
+	return &existsNode{pathLeaf: leaf(path), want: truthy(rv)}, nil
+}
+
+// truthy is mongo's coercion of a $exists argument to a boolean: false/0/null/undefined are false,
+// everything else is true.
+func truthy(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeBoolean:
+		b, _ := rv.BooleanOK()
+		return b
+	case bson.TypeNull, bson.TypeUndefined:
+		return false
+	case bson.TypeInt32:
+		return rv.Int32() != 0
+	case bson.TypeInt64:
+		return rv.Int64() != 0
+	case bson.TypeDouble:
+		return rv.Double() != 0
+	default:
+		return true
+	}
+}
+
+// $not wraps an operator document (or a regex — a stub) and negates its whole-document match.
+func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
+	if rv.Type == bson.TypeRegex {
+		return nil, mongoerr.Unimplemented("$not with a regex")
+	}
+	sub, ok := rv.DocumentOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$not argument must be a regex or an object")
+	}
+	inner, err := parseSub(path, bson.Raw(sub))
+	if err != nil {
+		return nil, err
+	}
+	return &notNode{child: inner}, nil
+}
+
+// --- pathless (top-level) operator dispatch ---
+
+// parsePathless dispatches a top-level operator ({$op: ...}). Same three-way shape as path operators.
+func parsePathless(op string, rv bson.RawValue) (MatchExpr, error) {
+	switch op {
+	case "$and":
+		return listParser(kindAnd)(rv)
+	case "$or":
+		return listParser(kindOr)(rv)
+	case "$nor":
+		return listParser(kindNor)(rv)
+	case "$comment":
+		return matchAll(), nil // no-op
+	case "$expr", "$where", "$text", "$jsonSchema":
+		return nil, mongoerr.Unimplemented(op)
+	default:
+		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown top level operator: %s", op)
+	}
+}
+
+func listParser(kind logicalKind) func(bson.RawValue) (MatchExpr, error) {
+	return func(rv bson.RawValue) (MatchExpr, error) {
+		arr, ok := rv.ArrayOK()
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor must be an array")
+		}
+		elems, err := bson.Raw(arr).Elements()
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $and/$or/$nor array")
+		}
+		if len(elems) == 0 {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor argument must be a nonempty array")
+		}
+		children := make([]MatchExpr, 0, len(elems))
+		for _, e := range elems {
+			sub, ok := e.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "$or/$and/$nor entries need to be full objects")
+			}
+			m, err := Parse(bson.Raw(sub))
+			if err != nil {
+				return nil, err
+			}
+			children = append(children, m)
+		}
+		return &logical{kind: kind, children: children}, nil
+	}
+}
