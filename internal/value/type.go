@@ -50,8 +50,8 @@ func (t Type) CanonicalRank() int {
 		return int(TypeMinKey) // -1, the floor
 	case TypeMaxKey:
 		return int(TypeMaxKey) // 127, the ceiling
-	case TypeUndefined:
-		return 0
+	case typeMissing, TypeUndefined:
+		return 0 // Missing is mongo's eoo, sharing undefined's rank (and comparing equal to it)
 	case TypeNull:
 		return 5
 	case TypeDouble, TypeInt32, TypeInt64, TypeDecimal128:
