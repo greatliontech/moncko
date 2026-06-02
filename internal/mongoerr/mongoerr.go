@@ -134,6 +134,21 @@ const (
 	CodeFacetArgElemNotObject Code = 40171 // elements of arrays in a $facet spec must be objects
 	CodeFacetStageNotAllowed  Code = 40600 // a stage is not allowed to be used within a $facet stage
 
+	// $bucket (document_source_bucket.cpp). $bucket desugars to a $group over a $switch on the
+	// boundaries plus a $sort; the no-default no-matching-boundary case rides $switch's 40066.
+	CodeBucketBoundaryNotConst Code = 40191 // a 'boundaries' value must be a constant
+	CodeBucketTooFewBoundaries Code = 40192 // 'boundaries' must have at least 2 values
+	CodeBucketBoundaryTypes    Code = 40193 // all 'boundaries' values must share a canonical type
+	CodeBucketBoundariesUnsort Code = 40194 // 'boundaries' must be sorted ascending (and unique)
+	CodeBucketDefaultNotConst  Code = 40195 // 'default' must be a constant expression
+	CodeBucketOutputNotObject  Code = 40196 // 'output' must be an object
+	CodeBucketUnknownArg       Code = 40197 // unrecognized option to $bucket
+	CodeBucketMissingRequired  Code = 40198 // $bucket requires 'groupBy' and 'boundaries'
+	CodeBucketDefaultInRange   Code = 40199 // 'default' must be outside the boundary range
+	CodeBucketBoundariesType   Code = 40200 // 'boundaries' must be an array
+	CodeBucketSpecObject       Code = 40201 // the $bucket argument must be an object
+	CodeBucketGroupByType      Code = 40202 // 'groupBy' must be a $-prefixed path or an expression
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string
@@ -150,15 +165,16 @@ const (
 	CodeReplaceRootSpecType  Code = 40229 // $replaceRoot specification must be an object
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
-	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
-	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'
-	CodeSwitchBranchNotObject Code = 40062 // $switch expected each branch to be an object
-	CodeSwitchBranchUnknownA  Code = 40063 // $switch found an unknown argument to a branch
-	CodeSwitchBranchNoCase    Code = 40064 // $switch requires each branch have a 'case' expression
-	CodeSwitchBranchNoThen    Code = 40065 // $switch requires each branch have a 'then' expression
-	CodeSwitchNoMatchNoDflt   Code = 40066 // no matching branch and no default (eval time)
-	CodeSwitchUnknownArg      Code = 40067 // $switch found an unknown argument
-	CodeSwitchAllFalseNoDflt  Code = 40069 // all cases evaluate to false without a default (optimize time)
+	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
+	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'
+	CodeSwitchBranchNotObject Code = 40062   // $switch expected each branch to be an object
+	CodeSwitchBranchUnknownA  Code = 40063   // $switch found an unknown argument to a branch
+	CodeSwitchBranchNoCase    Code = 40064   // $switch requires each branch have a 'case' expression
+	CodeSwitchBranchNoThen    Code = 40065   // $switch requires each branch have a 'then' expression
+	CodeSwitchNoMatchNoDflt   Code = 40066   // no matching branch and no default (classic interpreter, eval time)
+	CodeSwitchNoMatchSBE      Code = 7158303 // no matching branch and no default (SBE expression path, eval time)
+	CodeSwitchUnknownArg      Code = 40067   // $switch found an unknown argument
+	CodeSwitchAllFalseNoDflt  Code = 40069   // all cases evaluate to false without a default (optimize time)
 )
 
 // Name returns the mongod codeName for c (the `codeName` field of an error reply). ErrorCodes return

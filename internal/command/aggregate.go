@@ -108,6 +108,7 @@ var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
+	"$bucket": true,
 }
 
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
@@ -236,6 +237,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseFacet(pc, spec)
 	case "$lookup":
 		return parseLookup(pc, spec)
+	case "$bucket":
+		return parseBucket(spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -580,6 +583,175 @@ func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExp
 	return query.Parse(raw)
 }
 
+// parseBucket compiles $bucket (document_source_bucket.cpp), which mongod desugars to a $group over a
+// $switch on the sorted boundaries followed by $sort {_id:1}. moncko builds the identical $group spec
+// (as a value tree, so the decoded constants round-trip) and reuses parseGroup; a value that falls
+// outside every boundary with no 'default' rides the $switch's 40066 at group time. groupBy must be a
+// $-path/expression (40202); boundaries an array (40200) of ≥2 (40192) constant (40191)
+// same-canonical-type (40193) ascending (40194) values; default a constant (40195) outside the range
+// (40199); output an object (40196); groupBy+boundaries are required (40198); an unknown option is
+// 40197; the spec must be an object (40201).
+func parseBucket(spec bson.RawValue) (stageFn, error) {
+	doc, ok := spec.DocumentOK()
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeBucketSpecObject, "Argument to $bucket stage must be an object, but found type: %s.", spec.Type.String())
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	var groupBy, defVal value.Value
+	var boundaries []value.Value
+	var haveGroupBy, haveBoundaries, haveDefault, haveOutput bool
+	output := value.NewDocument()
+	for _, e := range elems {
+		switch e.Key() {
+		case "groupBy":
+			rv := e.Value()
+			if !((rv.Type == bson.TypeString && strings.HasPrefix(rv.StringValue(), "$")) || isOperatorDoc(rv)) {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketGroupByType, "The $bucket 'groupBy' field must be defined as a $-prefixed path or an expression, but found: %s.", rv.String())
+			}
+			groupBy, _ = value.Decode(rv)
+			haveGroupBy = true
+		case "boundaries":
+			arr, ok := e.Value().ArrayOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketBoundariesType, "The $bucket 'boundaries' field must be an array, but found type: %s.", e.Value().Type.String())
+			}
+			belems, _ := bson.Raw(arr).Elements()
+			for _, be := range belems {
+				v, isConst := bucketConstant(be.Value())
+				if !isConst {
+					return nil, mongoerr.Newf(mongoerr.CodeBucketBoundaryNotConst, "The $bucket 'boundaries' field must be an array of constant values, but found value: %s.", be.Value().String())
+				}
+				boundaries = append(boundaries, v)
+			}
+			if len(boundaries) < 2 {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketTooFewBoundaries, "The $bucket 'boundaries' field must have at least 2 values, but found %d value(s).", len(boundaries))
+			}
+			for i := 1; i < len(boundaries); i++ {
+				if boundaries[i-1].Type().CanonicalRank() != boundaries[i].Type().CanonicalRank() {
+					return nil, mongoerr.New(mongoerr.CodeBucketBoundaryTypes, "All values in the 'boundaries' option to $bucket must have the same type.")
+				}
+				if value.Compare(boundaries[i-1], boundaries[i]) >= 0 { // strictly ascending (also rejects duplicates)
+					return nil, mongoerr.Newf(mongoerr.CodeBucketBoundariesUnsort, "The 'boundaries' option to $bucket must be sorted, but elements %d and %d are not in ascending order.", i-1, i)
+				}
+			}
+			haveBoundaries = true
+		case "default":
+			v, isConst := bucketConstant(e.Value())
+			if !isConst {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketDefaultNotConst, "The $bucket 'default' field must be a constant expression, but found: %s.", e.Value().String())
+			}
+			defVal, haveDefault = v, true
+		case "output":
+			od, ok := e.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketOutputNotObject, "The $bucket 'output' field must be an object, but found type: %s.", e.Value().Type.String())
+			}
+			oelems, _ := bson.Raw(od).Elements()
+			for _, oe := range oelems {
+				ov, _ := value.Decode(oe.Value())
+				output.Set(oe.Key(), ov)
+			}
+			haveOutput = true
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeBucketUnknownArg, "Unrecognized option to $bucket: %s.", e.Key())
+		}
+	}
+	if !haveGroupBy || !haveBoundaries {
+		return nil, mongoerr.New(mongoerr.CodeBucketMissingRequired, "$bucket requires 'groupBy' and 'boundaries' to be specified.")
+	}
+	if haveDefault && defVal.Type().CanonicalRank() == boundaries[0].Type().CanonicalRank() {
+		lo, hi := boundaries[0], boundaries[len(boundaries)-1]
+		if !(value.Compare(defVal, lo) < 0 || value.Compare(defVal, hi) >= 0) {
+			return nil, mongoerr.New(mongoerr.CodeBucketDefaultInRange, "The $bucket 'default' field must be less than the lowest boundary or greater than or equal to the highest boundary.")
+		}
+	}
+	// Build the equivalent $group spec: _id = $switch over [lower,upper) branches (then=lower), plus the
+	// output accumulators (or a default count). Constants round-trip through the value encoding.
+	branches := value.Array{}
+	for i := 1; i < len(boundaries); i++ {
+		lo, hi := boundaries[i-1], boundaries[i]
+		caseExpr := bucketDoc("$and", value.Array{
+			bucketDoc("$gte", value.Array{groupBy, lo}),
+			bucketDoc("$lt", value.Array{groupBy, hi}),
+		})
+		br := value.NewDocument()
+		br.Set("case", caseExpr)
+		br.Set("then", lo)
+		branches = append(branches, br)
+	}
+	sw := value.NewDocument()
+	sw.Set("branches", branches)
+	if haveDefault {
+		sw.Set("default", defVal)
+	}
+	groupDoc := value.NewDocument()
+	groupDoc.Set("_id", bucketDoc("$switch", sw))
+	if haveOutput {
+		for k, v := range output.All() {
+			groupDoc.Set(k, v)
+		}
+	} else {
+		groupDoc.Set("count", bucketDoc("$sum", value.Int32(1)))
+	}
+	groupRaw, err := groupDoc.ToRaw()
+	if err != nil {
+		return nil, mongoerr.Internal("encode $bucket group: " + err.Error())
+	}
+	g, err := parseGroup(groupRaw)
+	if err != nil {
+		return nil, err
+	}
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		grouped, gerr := g.stage(docs)
+		if gerr != nil {
+			// mongod executes $bucket's desugared $group via SBE, so a value outside every boundary
+			// with no 'default' reports the SBE $switch code (7158303), not the classic interpreter's
+			// 40066 that moncko's expr emits. (The broader aggregate-$switch SBE-code divergence for an
+			// explicit $switch in $group/$project is tracked in docs/issues/aggregate-switch-sbe-code.md.)
+			if ce, ok := gerr.(*mongoerr.CommandError); ok && ce.Code == mongoerr.CodeSwitchNoMatchNoDflt {
+				return nil, mongoerr.New(mongoerr.CodeSwitchNoMatchSBE, ce.Message)
+			}
+			return nil, gerr
+		}
+		out := append([]bson.Raw(nil), grouped...)
+		sort.SliceStable(out, func(i, j int) bool { return value.Compare(bucketID(out[i]), bucketID(out[j])) < 0 })
+		return out, nil
+	}, nil
+}
+
+// bucketConstant returns the decoded value of a $bucket boundary/default if it is a scalar constant
+// (mongod's getExpressionConstant): a $-prefixed string is a field path and an object/array is an
+// expression — neither is a constant.
+func bucketConstant(rv bson.RawValue) (value.Value, bool) {
+	switch rv.Type {
+	case bson.TypeString:
+		if strings.HasPrefix(rv.StringValue(), "$") {
+			return nil, false
+		}
+	case bson.TypeEmbeddedDocument, bson.TypeArray:
+		return nil, false
+	}
+	v, err := value.Decode(rv)
+	if err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+// bucketDoc builds a single-field document {key: v} for assembling the $bucket group expression tree.
+func bucketDoc(key string, v value.Value) *value.Document {
+	d := value.NewDocument()
+	d.Set(key, v)
+	return d
+}
+
+// bucketID extracts a grouped document's _id for ordering the $bucket output ($sort {_id:1}); the _id
+// values are the boundary constants (and the default), so value.Compare is the exact order.
+func bucketID(raw bson.Raw) value.Value {
+	v, _ := value.Decode(raw.Lookup("_id"))
+	return v
+}
+
 // d2match filters docs by the matcher (decode-on-demand, returning the byte-faithful stored raw).
 func d2match(docs []bson.Raw, m query.MatchExpr) ([]bson.Raw, error) {
 	var out []bson.Raw
@@ -648,7 +820,7 @@ func countField(rv bson.RawValue) (string, error) {
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
 	"$redact": true, "$sortByCount": true, "$sample": true,
-	"$bucket": true, "$bucketAuto": true, "$graphLookup": true,
+	"$bucketAuto": true, "$graphLookup": true,
 	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,

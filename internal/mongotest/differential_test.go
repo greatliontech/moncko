@@ -3202,6 +3202,95 @@ func TestDiffLookupRapid(t *testing.T) {
 	})
 }
 
+// --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
+// 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
+// or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066
+// (it desugars to a $group over a $switch). A leading $sort {_id:1} fixes the input order so $push
+// output is deterministic. groupBy values span inside / below / above the range plus null/missing (all
+// of which fall outside the numeric branches). Covers the parse errors 40191-40202. ---
+
+func genBucketDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 3).Draw(t, "bvk") {
+	case 0:
+		// v missing → outside every numeric branch
+	case 1:
+		d = append(d, bE("v", nil)) // null → outside every numeric branch
+	default:
+		d = append(d, bE("v", int32(rapid.IntRange(-2, 11).Draw(t, "bv")))) // inside or outside [0,9]
+	}
+	d = append(d, bE("w", int32(rapid.IntRange(0, 9).Draw(t, "bw"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genBucketSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 5).Draw(t, "bkinvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("$bucket", int32(5))), // not object → 40201
+			bD(bE("$bucket", bD(bE("groupBy", "v"), bE("boundaries", bson.A{int32(0), int32(3)})))),                                     // groupBy not $-path → 40202
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", int32(5))))),                                                      // boundaries not array → 40200
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0)})))),                                              // <2 boundaries → 40192
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0), "a"})))),                                         // mixed type → 40193
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(3), int32(0)})))),                                    // unsorted → 40194
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0), int32(0)})))),                                    // duplicate → 40194
+			bD(bE("$bucket", bD(bE("boundaries", bson.A{int32(0), int32(3)})))),                                                         // missing groupBy → 40198
+			bD(bE("$bucket", bD(bE("groupBy", "$v")))),                                                                                  // missing boundaries → 40198
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0), int32(3), int32(6)}), bE("default", int32(1))))), // default in range → 40199
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0), int32(3)}), bE("output", int32(5))))),            // output not object → 40196
+			bD(bE("$bucket", bD(bE("groupBy", "$v"), bE("boundaries", bson.A{int32(0), int32(3)}), bE("bad", int32(1))))),               // unknown option → 40197
+		}).Draw(t, "bkbad")
+	}
+	inner := bD(bE("groupBy", "$v"))
+	inner = append(inner, bE("boundaries", rapid.SampledFrom([]bson.A{
+		{int32(0), int32(3), int32(6), int32(9)}, {int32(0), int32(5), int32(10)}, {int32(0), int32(10)},
+	}).Draw(t, "bkb")))
+	switch rapid.IntRange(0, 3).Draw(t, "bkdef") {
+	case 1:
+		inner = append(inner, bE("default", int32(-1))) // below the range
+	case 2:
+		inner = append(inner, bE("default", int32(100))) // above the range
+	case 3:
+		inner = append(inner, bE("default", "other")) // different type (always a valid default)
+		// case 0: no default → a value outside the range errors 40066 on both backends
+	}
+	switch rapid.IntRange(0, 3).Draw(t, "bkout") {
+	case 1:
+		inner = append(inner, bE("output", bD(bE("total", bD(bE("$sum", "$w"))))))
+	case 2:
+		inner = append(inner, bE("output", bD(bE("total", bD(bE("$sum", "$w"))), bE("vals", bD(bE("$push", "$v"))))))
+	case 3:
+		inner = append(inner, bE("output", bD(bE("avg", bD(bE("$avg", "$w"))))))
+		// case 0: no output → a default count field
+	}
+	return bD(bE("$bucket", inner))
+}
+
+// TestDiffBucketRapid: a random $bucket over a corpus must agree with the oracle on the per-bucket
+// output (and the no-default-out-of-range 40066) and on the parse-error codes.
+func TestDiffBucketRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genBucketDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genBucketSpec(t)}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).
