@@ -220,6 +220,17 @@ const (
 	CodeIndexOfNonIntegralIndex Code = 40096 // $indexOf* start/end index not integral
 	CodeIndexOfNegativeIndex    Code = 40097 // $indexOf* start/end index negative
 
+	// $range (expression.cpp:ExpressionRange::evaluate). Classic codes; the over-large-result guard is
+	// ErrorCodes::ExceededMemoryLimit. Output elements are NumberInt (int32).
+	CodeRangeStartNonNumeric Code = 34443 // $range start not numeric
+	CodeRangeStartNonInt     Code = 34444 // $range start not a 32-bit integer
+	CodeRangeEndNonNumeric   Code = 34445 // $range end not numeric
+	CodeRangeEndNonInt       Code = 34446 // $range end not a 32-bit integer
+	CodeRangeStepNonNumeric  Code = 34447 // $range step not numeric
+	CodeRangeStepNonInt      Code = 34448 // $range step not a 32-bit integer
+	CodeRangeStepZero        Code = 34449 // $range step must be non-zero
+	// (CodeExceededMemoryLimit, 146, is in codes.go — used for the $range over-large-result guard.)
+
 	// object expressions ($mergeObjects/$objectToArray/$arrayToObject — expression.cpp +
 	// accumulator_merge_objects.cpp). All classic codes; verified identical on the SBE aggregate path
 	// (probe). The $mergeObjects EXPRESSION form uses the classic 40400 (the SBE 5911200 above is only

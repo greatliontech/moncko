@@ -479,7 +479,85 @@ func (e *indexOfArrayExpr) Optimize() (Expr, error) {
 	return e, nil
 }
 
-// --- parsing for $reverseArray / $slice / $indexOfArray ---
+// --- $range (arity 2 or 3: start, end, [step]) ---
+
+type rangeExpr struct{ args []Expr }
+
+func (*rangeExpr) isExpr() {}
+
+func (e *rangeExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	startV, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	endV, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	start, err := rangeInt(startV, mongoerr.CodeRangeStartNonNumeric, mongoerr.CodeRangeStartNonInt, "starting")
+	if err != nil {
+		return nil, err
+	}
+	end, err := rangeInt(endV, mongoerr.CodeRangeEndNonNumeric, mongoerr.CodeRangeEndNonInt, "ending")
+	if err != nil {
+		return nil, err
+	}
+	step := int64(1)
+	if len(e.args) == 3 {
+		stepV, err := e.args[2].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if step, err = rangeInt(stepV, mongoerr.CodeRangeStepNonNumeric, mongoerr.CodeRangeStepNonInt, "step"); err != nil {
+			return nil, err
+		}
+		if step == 0 {
+			return nil, mongoerr.New(mongoerr.CodeRangeStepZero, "$range requires a non-zero step value")
+		}
+	}
+	// Guard an over-large result before allocating (mongod's memNeeded check): 16 B per int Value +
+	// 24 B vector overhead vs the 100 MiB internalQueryMaxRangeBytes default.
+	steps := (end - start) / step
+	length := int64(0)
+	if steps >= 0 {
+		length = 1 + steps
+	}
+	const elemSize, vecOverhead, memLimit = 16, 24, 100 * 1024 * 1024
+	if memNeeded := vecOverhead + length*elemSize; memNeeded >= memLimit {
+		return nil, mongoerr.Newf(mongoerr.CodeExceededMemoryLimit,
+			"$range would use too much memory (%d bytes) and cannot spill to disk. Memory limit: %d bytes", memNeeded, memLimit)
+	}
+	out := value.Array{}
+	for cur := start; iff(step > 0, cur < end, cur > end); cur += step {
+		out = append(out, value.Int32(int32(cur)))
+	}
+	return out, nil
+}
+
+func (e *rangeExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+// iff is a small ternary for the $range loop's direction-dependent bound.
+func iff(cond, a, b bool) bool {
+	if cond {
+		return a
+	}
+	return b
+}
+
+// rangeInt validates a $range bound: numeric (numCode) and representable as a 32-bit integer (intCode).
+func rangeInt(v value.Value, numCode, intCode mongoerr.Code, which string) (int64, error) {
+	if !value.IsNumeric(v) {
+		return 0, mongoerr.Newf(numCode, "$range requires a numeric %s value, found value of type: %s", which, typeName(v))
+	}
+	i, ok := value.Integral32(v)
+	if !ok {
+		return 0, mongoerr.Newf(intCode,
+			"$range requires a %s value that can be represented as a 32-bit integer, found value: %v", which, value.CoerceToDouble(v))
+	}
+	return i, nil
+}
+
+// --- parsing for $reverseArray / $slice / $indexOfArray / $range ---
 
 func parseReverseArray(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	args, err := parseArgs(rv, pc)
@@ -512,4 +590,15 @@ func parseIndexOfArray(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return nil, rangedArityErr("$indexOfArray", 2, 4, len(args))
 	}
 	return &indexOfArrayExpr{args: args}, nil
+}
+
+func parseRange(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 || len(args) > 3 {
+		return nil, rangedArityErr("$range", 2, 3, len(args))
+	}
+	return &rangeExpr{args: args}, nil
 }

@@ -87,6 +87,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSlice(rv, pc)
 	case "$indexOfArray":
 		return parseIndexOfArray(rv, pc)
+	case "$range":
+		return parseRange(rv, pc)
 	case "$anyElementTrue":
 		return parseElementsTrue(false, "$anyElementTrue", rv, pc)
 	case "$allElementsTrue":
@@ -850,7 +852,7 @@ var unimplementedExprOps = map[string]bool{
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
-	"rand": true, "range": true,
+	"rand":   true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"rtrim": true, "second": true,
 	"setField":  true,

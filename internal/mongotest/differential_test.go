@@ -2785,6 +2785,88 @@ func TestDiffArrayOpsRapid(t *testing.T) {
 	})
 }
 
+// --- $range differential ---
+
+// genRangeField draws a $range corpus field: a small number, or a string/null/absent value to exercise
+// the non-numeric (34443/34445/34447) path via a field-path argument.
+func genRangeField(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 5).Draw(t, "rf") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return value.Str("x")
+	case 3:
+		return value.Double(float64(rapid.IntRange(-8, 8).Draw(t, "rfd")))
+	case 4:
+		return value.Int64(int64(rapid.IntRange(-8, 8).Draw(t, "rfl")))
+	default:
+		return value.Int32(int32(rapid.IntRange(-8, 8).Draw(t, "rfi")))
+	}
+}
+
+// genRangeArg draws a $range argument: a field path, a small integer (the common case), a large ±2e9
+// magnitude (so the over-large-result ExceededMemoryLimit guard fires — mongod errors before allocating),
+// or a non-numeric / non-integral constant (the 3444x paths). A small integer can be 0, exercising the
+// non-zero-step check (34449) when drawn for the step argument.
+func genRangeArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 11).Draw(t, "ra") {
+	case 0:
+		return "$a"
+	case 1:
+		return "$b"
+	case 2:
+		return "x" // non-numeric
+	case 3:
+		return 1.5 // non-integral
+	case 4:
+		return rapid.SampledFrom([]int32{-2000000000, 2000000000}).Draw(t, "rabig")
+	default:
+		return int32(rapid.IntRange(-8, 8).Draw(t, "rav"))
+	}
+}
+
+// TestDiffRangeRapid: $range must agree with the oracle byte-for-byte on the generated int32 array, or on
+// the same error — numeric/32-bit-integral start/end/step (34443-34448), non-zero step (34449), and the
+// ExceededMemoryLimit guard for an over-large result.
+func TestDiffRangeRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 4).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b"} {
+				if v := genRangeField(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		args := bson.A{genRangeArg(t), genRangeArg(t)}
+		if rapid.Bool().Draw(t, "range3") {
+			args = append(args, genRangeArg(t))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE("$range", args)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
