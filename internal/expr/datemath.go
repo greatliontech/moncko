@@ -412,7 +412,7 @@ func (e *dateArithExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if isNullish(am) {
 		return value.Null{}, nil
 	}
-	loc, tnull, err := e.tz.resolve(ctx)
+	loc, _, tnull, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +557,7 @@ func (e *dateDiffExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		}
 		sow = d
 	}
-	loc, tnull, err := e.tz.resolve(ctx)
+	loc, _, tnull, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -724,7 +724,7 @@ func (e *dateTruncExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		}
 		sow = d
 	}
-	loc, tnull, err := e.tz.resolve(ctx)
+	loc, _, tnull, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}

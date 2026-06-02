@@ -302,6 +302,15 @@ const (
 	CodeDateTruncBinPos   Code = 5439018 // 'binSize' is not greater than 0
 	CodeDateTruncBinRange Code = 5439006 // 'binSize' exceeds the supported maximum (day-or-larger units)
 
+	// $dateToString (ExpressionDateToString) + the strftime format layer (date_time_support.cpp).
+	CodeDateToStringNotObj     Code = 18629 // argument is not an object
+	CodeDateToStringUnknown    Code = 18534 // unrecognized argument
+	CodeDateToStringNoDate     Code = 18628 // missing 'date'
+	CodeDateToStringFormatType Code = 18533 // 'format' did not evaluate to a string
+	CodeDateFormatUnmatched    Code = 18535 // unmatched '%' at the end of a format string
+	CodeDateFormatInvalid      Code = 18536 // invalid format character after '%'
+	CodeDateToStringRange      Code = 18537 // a date component is outside the printable range [0, 9999]
+
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
 	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'

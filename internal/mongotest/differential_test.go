@@ -8105,3 +8105,72 @@ func TestDiffDateConstNullFold(t *testing.T) {
 		})
 	}
 }
+
+// d2sSpecifiers are the $dateToString format pieces (every valid specifier + literal separators) the
+// differential composes into random format strings.
+var d2sSpecifiers = []string{"%Y", "%G", "%m", "%d", "%H", "%M", "%S", "%L", "%j", "%w", "%u", "%U",
+	"%V", "%b", "%B", "%z", "%Z", "%%", "%Q", "-", ":", " ", "T", "x", "%"}
+
+// d2sZones spans UTC, named (no "Z" in the default format), and offset (zero → "Z") zones plus
+// bad/non-string cases, exercising the isUtcZone branch of the default format.
+var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_Howe", "Asia/Kathmandu",
+	"GMT", "Etc/UTC", "+00", "+05:30", "-08:00", nil, int32(5), "Bogus/Z", "$tz"}
+
+// TestDiffDateToStringRapid: $dateToString over modern dates with random format strings (all valid
+// specifiers, literals, and the bad '%Q'/dangling '%' cases) and the UTC/named/offset zones must agree
+// with the oracle byte-for-byte — the rendered string, the default-format "Z" suffix (UTC/zero-offset
+// only), nullish/onNull handling, the 18533/18535/18536 format errors, 18537 out-of-range components,
+// 16006 non-date, and the timezone errors. Modern dates keep named zones byte-exact
+// (docs/issues/date-tz-snapshot.md); occasional far dates exercise the 18537 range guard.
+func TestDiffDateToStringRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		switch rapid.IntRange(0, 6).Draw(t, "dk") {
+		case 0:
+			d.Set("d", value.Null{})
+		case 1:
+			// missing date
+		case 2:
+			d.Set("d", value.Str("x")) // non-date → 16006
+		case 3:
+			d.Set("d", value.Datetime(rapid.Int64Range(253402300800000, 290000000000000).Draw(t, "far"))) // year ≥10000 → 18537
+		default:
+			d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "d")))
+		}
+		if v := genDateTZFieldV(t); !value.IsMissing(v) {
+			d.Set("tz", v)
+		}
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		insertBoth(t, b, coll, []bson.Raw{raw})
+
+		args := bson.D{bE("date", rapid.SampledFrom([]any{"$d", "$nope"}).Draw(t, "dop"))}
+		switch rapid.IntRange(0, 4).Draw(t, "fk") { // format: random string / null / non-string / absent
+		case 0, 1, 2:
+			n := rapid.IntRange(0, 6).Draw(t, "flen")
+			var f string
+			for i := 0; i < n; i++ {
+				f += rapid.SampledFrom(d2sSpecifiers).Draw(t, "fs")
+			}
+			args = append(args, bE("format", f))
+		case 3:
+			args = append(args, bE("format", nil))
+		}
+		if rapid.Bool().Draw(t, "htz") {
+			args = append(args, bE("timezone", rapid.SampledFrom(d2sZones).Draw(t, "tz")))
+		}
+		if rapid.Bool().Draw(t, "honnull") {
+			args = append(args, bE("onNull", rapid.SampledFrom([]any{"N/A", int32(7), nil}).Draw(t, "on")))
+		}
+		expr := bD(bE("$dateToString", args))
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

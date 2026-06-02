@@ -184,6 +184,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseDateDiff(rv, pc)
 	case "$dateTrunc":
 		return parseDateTrunc(rv, pc)
+	case "$dateToString":
+		return parseDateToString(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -928,7 +930,6 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 var unimplementedExprOps = map[string]bool{
 	"convert":        true,
 	"dateFromString": true,
-	"dateToString":   true,
 	"expr":           true,
 	"function":       true,
 	"meta":           true,

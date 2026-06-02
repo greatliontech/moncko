@@ -142,19 +142,24 @@ func parseUtcOffset(spec string) (int, bool) {
 
 // resolveTimeZone is TimeZoneDatabase::getTimeZone: a UTC-offset spec or a named IANA zone, else the
 // 40485 error. Go's time.LoadLocation has non-timelib special cases — "" → UTC and "Local" → the host
-// zone — which mongod rejects, so they are guarded to 40485 to keep resolution host-independent.
-func resolveTimeZone(id string) (*time.Location, error) {
+// zone — which mongod rejects, so they are guarded to 40485 to keep resolution host-independent. The
+// isUtc return is mongod's TimeZone::isUtcZone (the default $dateToString format appends "Z" only for
+// it): true for "UTC" and a zero-offset UTC-offset spec, but false for a named zone (even GMT/Etc/UTC).
+func resolveTimeZone(id string) (loc *time.Location, isUtc bool, err error) {
 	if off, ok := parseUtcOffset(id); ok {
-		return time.FixedZone(id, off), nil
+		return time.FixedZone(id, off), off == 0, nil
 	}
 	if id == "" || id == "Local" {
-		return nil, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
+		return nil, false, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
 	}
-	loc, err := time.LoadLocation(id)
-	if err != nil {
-		return nil, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
+	if id == "UTC" { // mongod stores "UTC" as TimeZone{nullptr}, the canonical UTC zone
+		return time.UTC, true, nil
 	}
-	return loc, nil
+	loc, e := time.LoadLocation(id)
+	if e != nil {
+		return nil, false, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
+	}
+	return loc, false, nil
 }
 
 // tzArg is the optional timezone argument shared by the date operators. A constant timezone is
@@ -170,6 +175,7 @@ type tzArg struct {
 
 	constResolved bool           // expr was a constant and has been resolved at Optimize
 	constLoc      *time.Location // the resolved constant zone (nil when constNullish)
+	constIsUtc    bool           // the resolved constant zone is mongod's UTC zone
 	constNullish  bool           // the constant timezone evaluated to nullish → result is null
 }
 
@@ -202,26 +208,27 @@ func (z *tzArg) resolveConst() (constNull bool, err error) {
 	if !ok {
 		return false, nil
 	}
-	loc, null, err := z.resolveValue(c.v)
+	loc, isUtc, null, err := z.resolveValue(c.v)
 	if err != nil {
 		return false, err
 	}
-	z.constResolved, z.constLoc, z.constNullish = true, loc, null
+	z.constResolved, z.constLoc, z.constIsUtc, z.constNullish = true, loc, isUtc, null
 	return null, nil
 }
 
 // resolve returns the target zone for an evaluation (UTC if no timezone; the pre-resolved constant
-// zone; else the per-eval dynamic resolution). The bool reports a nullish timezone (→ null result).
-func (z *tzArg) resolve(ctx *EvalCtx) (*time.Location, bool, error) {
+// zone; else the per-eval dynamic resolution). isUtc is mongod's isUtcZone; the null bool reports a
+// nullish timezone (→ null result).
+func (z *tzArg) resolve(ctx *EvalCtx) (loc *time.Location, isUtc, null bool, err error) {
 	switch {
 	case z.expr == nil:
-		return time.UTC, false, nil
+		return time.UTC, true, false, nil
 	case z.constResolved:
-		return z.constLoc, z.constNullish, nil
+		return z.constLoc, z.constIsUtc, z.constNullish, nil
 	default:
 		tv, err := z.expr.Eval(ctx)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		return z.resolveValue(tv)
 	}
@@ -230,20 +237,20 @@ func (z *tzArg) resolve(ctx *EvalCtx) (*time.Location, bool, error) {
 // resolveValue maps an evaluated timezone value to a zone (mongod's makeTimeZone body): nullish → null
 // result; a non-string is the type-mismatch error; a string resolves via resolveTimeZone (40485 if
 // unrecognized).
-func (z *tzArg) resolveValue(tv value.Value) (*time.Location, bool, error) {
+func (z *tzArg) resolveValue(tv value.Value) (loc *time.Location, isUtc, null bool, err error) {
 	if isNullish(tv) {
-		return nil, true, nil
+		return nil, false, true, nil
 	}
 	s, ok := tv.(value.Str)
 	if !ok {
-		return nil, false, mongoerr.Newf(z.typeErrCode,
+		return nil, false, false, mongoerr.Newf(z.typeErrCode,
 			"%s requires a string for the timezone argument, but was given a %s", z.op, typeName(tv))
 	}
-	loc, err := resolveTimeZone(string(s))
+	loc, isUtc, err = resolveTimeZone(string(s))
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return loc, false, nil
+	return loc, isUtc, false, nil
 }
 
 // dateExtractExpr is one date component operator: a date argument, an optional timezone, and the
@@ -269,7 +276,7 @@ func (e *dateExtractExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	loc, null, err := e.tz.resolve(ctx)
+	loc, _, null, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -534,7 +541,7 @@ func (e *dateFromPartsExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		return nullOr(err)
 	}
 
-	loc, tnull, err := e.tz.resolve(ctx)
+	loc, _, tnull, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +717,7 @@ func (e *dateToPartsExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	loc, tnull, err := e.tz.resolve(ctx)
+	loc, _, tnull, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
