@@ -288,6 +288,18 @@ func dropColl(b *backends, coll string) {
 	_ = b.moncko.Database("d").Collection(coll).Drop(ctx)
 }
 
+// dropDatabaseBoth removes a whole database from both backends — the cleanup for tests that use a
+// dedicated database (listCollections/listDatabases), so they leave nothing accumulating on a shared
+// oracle. Best-effort (like dropColl): skipped once the oracle is known down.
+func dropDatabaseBoth(b *backends, db string) {
+	if oracleDown.Load() {
+		return
+	}
+	ctx := context.Background()
+	_ = b.oracle.Database(db).Drop(ctx)
+	_ = b.moncko.Database(db).Drop(ctx)
+}
+
 // vdoc builds {_id: i, v: val} as raw BSON via the value codec — the corpus element for ordering
 // differentials. _id is distinct per element, so it is a deterministic secondary sort key.
 func vdoc(i int, val value.Value) bson.Raw {
@@ -959,9 +971,11 @@ func TestDiffUnknownField(t *testing.T) {
 	}
 }
 
-// TestDiffRename: renameCollection must move the documents and agree on the error paths (source
-// missing → 26, target exists without dropTarget → 48, dropTarget replaces) between moncko and the
-// oracle. It is an admin command whose arguments are full namespaces.
+// TestDiffRename: renameCollection must move the documents and agree on the error paths (rename-to-self
+// → IllegalOperation 26→20, source missing → 26, target exists without dropTarget → 48, dropTarget
+// replaces) between moncko and the oracle. It is an admin command whose arguments are full namespaces.
+// The enumerated cases cover the discrete rename semantics precisely without the storage-engine churn a
+// high-volume rapid state machine would impose on a small, finite DDL space.
 func TestDiffRename(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
@@ -988,6 +1002,8 @@ func TestDiffRename(t *testing.T) {
 
 	t.Run("move", func(t *testing.T) {
 		src, dst := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, dst)
 		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
 		rename("move", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst)))
 		compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID)) // moved
@@ -996,14 +1012,29 @@ func TestDiffRename(t *testing.T) {
 	t.Run("sourceMissing", func(t *testing.T) {
 		rename("sourceMissing", bD(bE("renameCollection", "d."+freshColl()), bE("to", "d."+freshColl())))
 	})
+	t.Run("self", func(t *testing.T) {
+		// A rename to the same namespace is IllegalOperation (20), and mongod checks it BEFORE the source
+		// existence check (rename_collection_cmd.cpp typedRun) — so it fails 20 whether or not the source
+		// exists. Both cases must agree with the oracle, which pins the command-layer ordering.
+		existing := freshColl()
+		defer dropColl(b, existing)
+		insertBoth(t, b, existing, []bson.Raw{vdoc(1, value.Int32(1))})
+		rename("selfExisting", bD(bE("renameCollection", "d."+existing), bE("to", "d."+existing)))
+		missing := freshColl()
+		rename("selfMissing", bD(bE("renameCollection", "d."+missing), bE("to", "d."+missing)))
+	})
 	t.Run("targetExists", func(t *testing.T) {
 		src, dst := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, dst)
 		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
 		insertBoth(t, b, dst, []bson.Raw{vdoc(2, value.Int32(2))})
 		rename("targetExists", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst))) // no dropTarget → 48
 	})
 	t.Run("dropTarget", func(t *testing.T) {
 		src, dst := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, dst)
 		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
 		insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
 		rename("dropTarget", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", true)))
@@ -1059,6 +1090,7 @@ func TestDiffListCollections(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
 	db := "lc_" + freshColl()
+	defer dropDatabaseBoth(b, db)
 	for _, c := range []string{"alpha", "beta", "gamma"} {
 		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
 			t.Fatalf("oracle seed %s: %v", c, err)
@@ -1106,6 +1138,9 @@ func TestDiffListDatabases(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
 	dbs := []string{"lda_" + freshColl(), "ldb_" + freshColl()}
+	for _, db := range dbs {
+		defer dropDatabaseBoth(b, db)
+	}
 	for _, db := range dbs {
 		if _, err := b.oracle.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
 			t.Fatalf("oracle seed %s: %v", db, err)
