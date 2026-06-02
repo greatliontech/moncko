@@ -1095,6 +1095,7 @@ func TestDiffUnknownField(t *testing.T) {
 	defer dropColl(b, coll)
 	cases := map[string]bson.D{
 		"find":     bD(bE("find", coll), bE("nosuchfield", 1)),
+		"count":    bD(bE("count", coll), bE("nosuchfield", 1)),
 		"insert":   bD(bE("insert", coll), bE("nosuchfield", 1), bE("documents", bson.A{bD(bE("x", 1))})),
 		"delete":   bD(bE("delete", coll), bE("nosuchfield", 1), bE("deletes", bson.A{bD(bE("q", bD()), bE("limit", 1))})),
 		"create":   bD(bE("create", freshColl()), bE("nosuchfield", 1)),
@@ -1576,5 +1577,43 @@ func TestDiffFindRapid(t *testing.T) {
 			docs[i] = genExprDoc(t, i)
 		}
 		seedAndCompareIn(t, b, coll, docs, genFilter(t, 3), byID)
+	})
+}
+
+// TestDiffCountRapid: the count command must agree with the oracle on the matching-document count for a
+// random filter over a random corpus, across random skip/limit (incl. negative limit, which mongod
+// treats by absolute value — countParseLimit). Reuses genFilter, so the matcher surface (and its
+// invalid-operator error parity) rides the count path; the {n} reply field is compared by BSON type +
+// bytes so the int32-when-it-fits reply type is pinned, not just the magnitude.
+func TestDiffCountRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		q := genFilter(t, 3)
+		skip := rapid.IntRange(0, 3).Draw(t, "skip")
+		limit := rapid.IntRange(-3, 3).Draw(t, "limit") // negative exercises the abs-value rule
+		cmd := bD(bE("count", coll), bE("query", q), bE("skip", skip), bE("limit", limit))
+		oRes, oc, ook := runCmd(t, b.oracle, cmd)
+		mRes, mc, mok := runCmd(t, b.moncko, cmd)
+		if ook != mok || oc != mc {
+			t.Fatalf("count success/code differs: filter=%v skip=%d limit=%d oracle ok=%v code=%d, moncko ok=%v code=%d",
+				q, skip, limit, ook, oc, mok, mc)
+		}
+		if !ook {
+			return
+		}
+		on, mn := oRes.Lookup("n"), mRes.Lookup("n")
+		if on.Type != mn.Type || !bytes.Equal(on.Value, mn.Value) {
+			t.Errorf("count n differs: filter=%v skip=%d limit=%d oracle=(type %d, %v) moncko=(type %d, %v)",
+				q, skip, limit, on.Type, on, mn.Type, mn)
+		}
 	})
 }

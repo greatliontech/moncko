@@ -96,7 +96,9 @@ func TestUnknownCommandIsLoud(t *testing.T) {
 // doesn't exist (which would diverge from mongod), and must not silently succeed.
 func TestRecognizedCommandIsUnsupported(t *testing.T) {
 	cli := testClient(t)
-	err := cli.Database("test").RunCommand(ctx(t), bson.D{{Key: "count", Value: "c"}}).Err()
+	// serverStatus is a real MongoDB command moncko recognizes but has not implemented (a diagnostic
+	// command outside the data/DDL surface). Any still-unimplemented recognized command works here.
+	err := cli.Database("test").RunCommand(ctx(t), bson.D{{Key: "serverStatus", Value: 1}}).Err()
 	if err == nil {
 		t.Fatal("expected an error for an unimplemented command, got nil")
 	}
@@ -105,7 +107,7 @@ func TestRecognizedCommandIsUnsupported(t *testing.T) {
 		t.Fatalf("expected mongo.CommandError, got %T: %v", err, err)
 	}
 	if ce.Code == int32(mongoerr.CodeCommandNotFound) {
-		t.Errorf("recognized command 'find' returned CommandNotFound; want a distinct not-supported code")
+		t.Errorf("recognized command returned CommandNotFound; want a distinct not-supported code")
 	}
 	if ce.Code != int32(mongoerr.CodeCommandNotSupported) {
 		t.Errorf("code = %d, want %d (CommandNotSupported)", ce.Code, mongoerr.CodeCommandNotSupported)
