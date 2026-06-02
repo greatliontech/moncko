@@ -375,6 +375,14 @@ const (
 	CodeSplitSepType   Code = 40086 // $split separator is not a string
 	CodeSplitEmptySep  Code = 40087 // $split separator is empty
 
+	// $trim / $ltrim / $rtrim (ExpressionTrim, str_trim_utils). Object form {input, chars?}.
+	CodeTrimNotObject    Code = 50696   // argument is not an object
+	CodeTrimUnknownArg   Code = 50694   // unknown argument (only input/chars)
+	CodeTrimMissingInput Code = 50695   // missing 'input'
+	CodeTrimInputType    Code = 50699   // 'input' is not a string
+	CodeTrimCharsType    Code = 50700   // 'chars' is not a string
+	CodeTrimInvalidUTF8  Code = 5156305 // 'chars' contains invalid UTF-8
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

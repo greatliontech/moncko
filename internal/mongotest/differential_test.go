@@ -2945,6 +2945,59 @@ func TestDiffSplitRapid(t *testing.T) {
 	})
 }
 
+// TestDiffTrimRapid: $trim/$ltrim/$rtrim must agree with the oracle byte-for-byte (value + error code).
+// The object form is exercised over: the default whitespace set (ASCII run, NBSP, the Unicode spaces) vs
+// an explicit 'chars' code-point set (ASCII + multibyte), nullish input/chars (→ null), a non-string
+// input/chars (→ 50699/50700), a missing 'input' (→ 50695), and an unknown argument (→ 50694).
+func TestDiffTrimRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genStrFieldV(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$trim", "$ltrim", "$rtrim"}).Draw(t, "trimop")
+		// input: a corpus field path or a constant with surrounding whitespace / trim chars.
+		input := rapid.SampledFrom([]any{"$a", "  hi  ", "\t\n x \x00", "  pad  ", "xyaxyx", "ééxéé", "nopad", ""}).Draw(t, "trin")
+		// build the {input, chars?} spec, sometimes with an unknown field or a missing input.
+		var spec bson.D
+		switch rapid.IntRange(0, 6).Draw(t, "trshape") {
+		case 0:
+			spec = bD(bE("input", input)) // default whitespace
+		case 1:
+			spec = bD(bE("input", input), bE("chars", rapid.SampledFrom([]any{"xy", "é", " ", "", "$a", int32(3), nil}).Draw(t, "trchars")))
+		case 2:
+			spec = bD(bE("chars", "x")) // missing input → 50695
+		case 3:
+			spec = bD(bE("input", input), bE("bogus", int32(1))) // unknown arg → 50694
+		default:
+			spec = bD(bE("input", input))
+		}
+		expr := bD(bE(op, spec))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

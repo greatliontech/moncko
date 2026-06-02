@@ -543,3 +543,202 @@ func parseSplit(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	}
 	return &splitExpr{args: args}, nil
 }
+
+// defaultTrimWhitespace is str_trim_utils::kDefaultTrimWhitespaceChars — the code points $trim/$ltrim/
+// $rtrim strip when no 'chars' is given, each as its UTF-8 bytes: NUL, the ASCII whitespace run, NBSP,
+// the Ogham space, and the En-quad…Hair-space block.
+var defaultTrimWhitespace = []string{
+	"\x00", " ", "\t", "\n", "\v", "\f", "\r",
+	" ", " ",
+	" ", " ", " ", " ", " ", " ",
+	" ", " ", " ", " ", " ",
+}
+
+// trimCodePointLen is str_trim_utils::numberOfBytesForCodePoint: the UTF-8 byte count for the code point
+// beginning with lead byte b (4/3/2 for the multibyte lead patterns, else 1 — an invalid lead byte
+// degrades to 1, as mongod's does).
+func trimCodePointLen(b byte) int {
+	switch {
+	case b&0xF8 == 0xF0:
+		return 4
+	case b&0xF0 == 0xE0:
+		return 3
+	case b&0xE0 == 0xC0:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// extractTrimCodePoints splits the 'chars' string into its code points (one byte-slice each), erroring
+// 5156305 on a continuation byte where a code point should start (invalid UTF-8) — str_trim_utils::
+// extractCodePointsFromChars.
+func extractTrimCodePoints(s string) ([]string, error) {
+	var cps []string
+	i := 0
+	for i < len(s) {
+		if isCont(s[i]) {
+			return nil, mongoerr.New(mongoerr.CodeTrimInvalidUTF8,
+				`Failed to parse "chars" argument to $trim/$ltrim/$rtrim: Detected invalid UTF-8. Got continuation byte when expecting the start of a new code point.`)
+		}
+		end := i + trimCodePointLen(s[i])
+		if end > len(s) {
+			end = len(s)
+		}
+		cps = append(cps, s[i:end])
+		i = end
+	}
+	return cps, nil
+}
+
+// cpMatchesAt reports whether the bytes of code point cp appear in input starting at idx (false past the
+// end) — str_trim_utils::codePointMatchesAtIndex.
+func cpMatchesAt(input string, idx int, cp string) bool {
+	for i := 0; i < len(cp); i++ {
+		if idx+i >= len(input) || input[idx+i] != cp[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// doTrim strips, from the requested ends, any leading/trailing run of code points in cps (byte-wise
+// matching) — str_trim_utils::doTrim/trimFromLeft/trimFromRight.
+func doTrim(input string, cps []string, trimLeft, trimRight bool) string {
+	left, right := 0, len(input)
+	if trimLeft {
+	leftLoop:
+		for left < right {
+			for _, cp := range cps {
+				if len(cp) > 0 && cpMatchesAt(input, left, cp) {
+					left += len(cp)
+					continue leftLoop
+				}
+			}
+			break
+		}
+	}
+	if trimRight {
+	rightLoop:
+		for right > left {
+			for _, cp := range cps {
+				n := len(cp)
+				if n > 0 && right-left >= n && cpMatchesAt(input, right-n, cp) {
+					right -= n
+					continue rightLoop
+				}
+			}
+			break
+		}
+	}
+	return input[left:right]
+}
+
+// trimExpr is $trim / $ltrim / $rtrim (ExpressionTrim). Object form {input, chars?}: input nullish → null,
+// non-string → 50699; chars (a code-point set) absent → the default whitespace set, nullish → null,
+// non-string → 50700. The trim is byte-wise code-point matching from the requested end(s).
+type trimExpr struct {
+	op    string
+	left  bool
+	right bool
+	input Expr
+	chars Expr // nil when the 'chars' argument is absent
+}
+
+func (*trimExpr) isExpr() {}
+
+func (e *trimExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	in, err := e.input.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(in) {
+		return value.Null{}, nil
+	}
+	is, ok := in.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeTrimInputType, "%s requires its input to be a string, got a value of type %s instead.", e.op, typeName(in))
+	}
+	cps := defaultTrimWhitespace
+	if e.chars != nil {
+		cv, err := e.chars.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if isNullish(cv) {
+			return value.Null{}, nil
+		}
+		cs, ok := cv.(value.Str)
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodeTrimCharsType, "%s requires 'chars' to be a string, got a value of type %s instead.", e.op, typeName(cv))
+		}
+		if cps, err = extractTrimCodePoints(string(cs)); err != nil {
+			return nil, err
+		}
+	}
+	return value.Str(doTrim(string(is), cps, e.left, e.right)), nil
+}
+
+func (e *trimExpr) Optimize() (Expr, error) {
+	in, err := e.input.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.input = in
+	allConst := isConst(e.input)
+	if e.chars != nil {
+		ch, err := e.chars.Optimize()
+		if err != nil {
+			return nil, err
+		}
+		e.chars = ch
+		allConst = allConst && isConst(e.chars)
+	}
+	if allConst { // ExpressionTrim::optimize folds when input (and chars, if present) are constant
+		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		return &constant{v}, nil
+	}
+	return e, nil
+}
+
+func parseTrim(op string, left, right bool) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		if rv.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.Newf(mongoerr.CodeTrimNotObject, "%s only supports an object as an argument, found %s", op, rv.Type.String())
+		}
+		doc, _ := rv.DocumentOK()
+		elems, err := bson.Raw(doc).Elements()
+		if err != nil {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "malformed %s object", op)
+		}
+		var inputRV, charsRV bson.RawValue
+		var haveInput, haveChars bool
+		for _, el := range elems {
+			switch el.Key() {
+			case "input":
+				inputRV, haveInput = el.Value(), true
+			case "chars":
+				charsRV, haveChars = el.Value(), true
+			default:
+				return nil, mongoerr.Newf(mongoerr.CodeTrimUnknownArg, "%s found an unknown argument: %s", op, el.Key())
+			}
+		}
+		if !haveInput {
+			return nil, mongoerr.Newf(mongoerr.CodeTrimMissingInput, "%s requires an 'input' field", op)
+		}
+		input, err := parseOperand(inputRV, pc)
+		if err != nil {
+			return nil, err
+		}
+		e := &trimExpr{op: op, left: left, right: right, input: input}
+		if haveChars {
+			if e.chars, err = parseOperand(charsRV, pc); err != nil {
+				return nil, err
+			}
+		}
+		return e, nil
+	}
+}
