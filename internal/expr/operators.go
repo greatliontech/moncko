@@ -1,6 +1,8 @@
 package expr
 
 import (
+	"math"
+
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -99,6 +101,36 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseLog(rv, pc)
 	case "$pow":
 		return parsePow(rv, pc)
+	case "$sin":
+		return parseSingleNumeric("$sin", trigBounded("$sin", math.Sin, math.Inf(-1), math.Inf(1), false))(rv, pc)
+	case "$cos":
+		return parseSingleNumeric("$cos", trigBounded("$cos", math.Cos, math.Inf(-1), math.Inf(1), false))(rv, pc)
+	case "$tan":
+		return parseSingleNumeric("$tan", trigBounded("$tan", math.Tan, math.Inf(-1), math.Inf(1), false))(rv, pc)
+	case "$asin":
+		return parseSingleNumeric("$asin", trigBounded("$asin", math.Asin, -1, 1, true))(rv, pc)
+	case "$acos":
+		return parseSingleNumeric("$acos", trigBounded("$acos", math.Acos, -1, 1, true))(rv, pc)
+	case "$atanh":
+		return parseSingleNumeric("$atanh", trigBounded("$atanh", math.Atanh, -1, 1, true))(rv, pc)
+	case "$acosh":
+		return parseSingleNumeric("$acosh", trigBounded("$acosh", math.Acosh, 1, math.Inf(1), true))(rv, pc)
+	case "$atan":
+		return parseSingleNumeric("$atan", trigUnbounded(math.Atan))(rv, pc)
+	case "$sinh":
+		return parseSingleNumeric("$sinh", trigUnbounded(math.Sinh))(rv, pc)
+	case "$cosh":
+		return parseSingleNumeric("$cosh", trigUnbounded(math.Cosh))(rv, pc)
+	case "$tanh":
+		return parseSingleNumeric("$tanh", trigUnbounded(math.Tanh))(rv, pc)
+	case "$asinh":
+		return parseSingleNumeric("$asinh", trigUnbounded(math.Asinh))(rv, pc)
+	case "$atan2":
+		return parseTwoNumeric("$atan2", atan2Numeric)(rv, pc)
+	case "$degreesToRadians":
+		return parseSingleNumeric("$degreesToRadians", degreeRadian(math.Pi/180.0))(rv, pc)
+	case "$radiansToDegrees":
+		return parseSingleNumeric("$radiansToDegrees", degreeRadian(180.0/math.Pi))(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -778,24 +810,22 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"acos": true, "acosh": true,
-	"asin": true, "asinh": true, "atan": true, "atan2": true,
-	"atanh": true, "binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
-	"bsonSize": true, "concat": true, "convert": true, "cos": true,
-	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
+	"binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
+	"bsonSize": true, "concat": true, "convert": true,
+	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
-	"degreesToRadians": true, "expr": true,
+	"expr":     true,
 	"function": true, "getField": true, "hour": true, "indexOfArray": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
-	"radiansToDegrees": true, "rand": true, "range": true,
+	"rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
-	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true, "sin": true, "sinh": true,
+	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true,
 	"slice": true, "sortArray": true, "split": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
-	"tan": true, "tanh": true, "toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
+	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,
 	"toString": true, "toUpper": true,
 	"toUUID": true, "trim": true, "trunc": true, "tsIncrement": true, "tsSecond": true, "type": true,

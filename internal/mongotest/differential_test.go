@@ -2253,6 +2253,84 @@ func TestDiffMathRapid(t *testing.T) {
 	})
 }
 
+// --- trigonometric operators differential ---
+
+// genTrigField draws a trig-corpus field. Doubles are CURATED (domain boundaries ±1/1, ±Inf, NaN, -0,
+// and a few moderate values) rather than arbitrary: arbitrary large doubles diverge between libm and
+// Go math via argument reduction (sin/cos) or near asymptotes (tan), which is not a correctness gap.
+// Decimal is excluded (decimal-math-ops.md). null/missing/non-numeric exercise the null and 28765 paths.
+func genTrigField(t *rapid.T, label string) (value.Value, bool) {
+	switch rapid.IntRange(0, 6).Draw(t, label) {
+	case 0:
+		return nil, false // missing
+	case 1:
+		return value.Null{}, true
+	case 2:
+		return value.Str("x"), true // non-numeric → 28765
+	case 3:
+		return value.Double(rapid.SampledFrom([]float64{
+			math.Inf(1), math.Inf(-1), math.NaN(), math.Copysign(0, -1),
+			-2.5, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2.5, 10,
+		}).Draw(t, label+"d")), true
+	case 4:
+		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, label+"i"))), true
+	default:
+		return value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, label+"l"))), true
+	}
+}
+
+func genTrigDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	if v, ok := genTrigField(t, "n"); ok {
+		d.Set("n", v)
+	}
+	if v, ok := genTrigField(t, "m"); ok {
+		d.Set("m", v)
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genTrigSpec(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 9).Draw(t, "isatan2") == 0 {
+		return bD(bE("r", bD(bE("$atan2", bson.A{"$n", "$m"}))))
+	}
+	op := rapid.SampledFrom([]string{
+		"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
+		"$sinh", "$cosh", "$tanh", "$asinh", "$degreesToRadians", "$radiansToDegrees",
+	}).Draw(t, "top")
+	return bD(bE("r", bD(bE(op, "$n"))))
+}
+
+// TestDiffTrigRapid: a random trig expression over int/long/double operands must agree with the oracle
+// on the result within a double tolerance, or on the domain/type error code (50989 out-of-bounds,
+// 28765 non-numeric, 51044/51045 for $atan2). NaN passes through the bound check; ±Inf is out of
+// bounds for $sin/$cos/$tan. A leading $sort fixes the stream for deterministic error codes.
+func TestDiffTrigRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genTrigDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genTrigSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
