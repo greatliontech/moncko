@@ -63,10 +63,12 @@ type modifier struct {
 	typeIsDate bool            // $currentDate: true → Date, false → Timestamp
 }
 
-// operatorUpdate is a set of field modifications applied in document order.
+// operatorUpdate is a set of field modifications applied in document order, with the array filters the
+// modifiers' $[<id>] placeholders resolve against.
 type operatorUpdate struct {
 	mods        []modifier
 	hasOnInsert bool
+	filters     arrayFilterSet
 }
 
 func (*operatorUpdate) isUpdate()           {}
@@ -75,7 +77,7 @@ func (*operatorUpdate) IsReplacement() bool { return false }
 func (u *operatorUpdate) Apply(doc *value.Document, isInsert bool) (bool, error) {
 	changed := false
 	for _, m := range u.mods {
-		c, err := applyMod(doc, m, isInsert)
+		c, err := applyMod(doc, m, u.filters, isInsert)
 		if err != nil {
 			return changed, err
 		}
@@ -107,16 +109,14 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	if err != nil {
 		return modifier{}, err
 	}
-	// Positional placeholders. $[] (all-positional) is applied via fan-out at apply time; the
-	// first-match $ and the $[<identifier>] array-filter forms are not yet implemented — loud, never a
-	// wrong result. $rename rejects every dynamic form ("may not be dynamic"), handled in its own case.
+	// Positional placeholders. $[] (all-positional) and $[<id>] (array-filter) are applied via fan-out
+	// at apply time (the $[<id>] / first-position validation is in parseOperators, which has the filter
+	// set); the first-match $ is not yet implemented — loud, never a wrong result. $rename rejects every
+	// dynamic form ("may not be dynamic"), handled in its own case.
 	if op != "$rename" {
 		for _, seg := range p {
 			if seg == "$" {
 				return modifier{}, mongoerr.Unimplemented("the positional $ update operator")
-			}
-			if isNamedArrayFilter(seg) {
-				return modifier{}, mongoerr.Unimplemented("the $[<identifier>] array-filter update operator")
 			}
 		}
 	}
@@ -278,24 +278,26 @@ func containsValue(arr value.Array, v value.Value) bool {
 	return false
 }
 
-// applyMod applies one modifier, recursing through any all-positional ($[]) segments to fan the
+// applyMod applies one modifier, recursing through any positional ($[] / $[<id>]) segments to fan the
 // operator out over array elements, else applying directly at the modifier's path.
-func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
-	return applyModRec(doc, m, m.path, isInsert)
+func applyMod(doc *value.Document, m modifier, filters arrayFilterSet, isInsert bool) (bool, error) {
+	return applyModRec(doc, m, m.path, filters, isInsert)
 }
 
-// applyModRec walks path left to right; at the first $[] it resolves the array it addresses (which
-// must already exist and be an array, else BadValue — update_array_node.cpp), then recurses into each
-// element IN ORDER, applying the operator depth-first. Depth-first, element-by-element application
-// (rather than expand-all-then-apply) is what makes a per-element error surface in mongod's order —
-// e.g. a $pop on the first element's scalar leaf is reached before a later element's non-array $[].
-// The iterated array's length is stable across the loop because the operator targets the element or
-// deeper, never the iterated array itself. A per-element error aborts the whole document update (the
-// store discards the partially-mutated document), matching mongod's atomic-per-document semantics.
-func applyModRec(doc *value.Document, m modifier, path []string, isInsert bool) (bool, error) {
+// applyModRec walks path left to right; at the first positional placeholder it resolves the array it
+// addresses (which must already exist and be an array, else BadValue — update_array_node.cpp), then
+// recurses into each element IN ORDER, applying the operator depth-first. For $[] every element is
+// updated; for a named $[<id>] only elements its array filter matches (the element is bound to the
+// identifier and tested, as in $pull). Depth-first, element-by-element application (rather than
+// expand-all-then-apply) is what makes a per-element error surface in mongod's order — e.g. a $pop on
+// the first element's scalar leaf is reached before a later element's non-array $[]. The iterated
+// array's length is stable across the loop because the operator targets the element or deeper, never
+// the iterated array itself. A per-element error aborts the whole document update (the store discards
+// the partially-mutated document), matching mongod's atomic-per-document semantics.
+func applyModRec(doc *value.Document, m modifier, path []string, filters arrayFilterSet, isInsert bool) (bool, error) {
 	idx := -1
 	for i, s := range path {
-		if s == "$[]" {
+		if isArrayFilterSeg(s) {
 			idx = i
 			break
 		}
@@ -303,6 +305,7 @@ func applyModRec(doc *value.Document, m modifier, path []string, isInsert bool) 
 	if idx == -1 {
 		return applyModAtPath(doc, m, path, isInsert)
 	}
+	id := filterID(path[idx])
 	prefix := path[:idx]
 	suffix := path[idx+1:]
 	target, st := resolvePath(doc, prefix)
@@ -315,13 +318,28 @@ func applyModRec(doc *value.Document, m modifier, path []string, isInsert bool) 
 		return false, mongoerr.Newf(mongoerr.CodeBadValue,
 			"Cannot apply array updates to non-array element of type %s", target.Type().Name())
 	}
+	var matcher query.MatchExpr // nil for $[] (matches every element); the filter's expr for $[<id>]
+	if id != "" {
+		matcher = filters[id] // present: validatePositional rejected a $[<id>] without a declared filter
+	}
 	changed := false
 	for i := range arr {
+		if matcher != nil {
+			d := value.NewDocument()
+			d.Set(id, arr[i]) // bind the element to the placeholder, then test the filter (cf. $pull)
+			match, merr := matcher.Matches(d)
+			if merr != nil {
+				return changed, merr
+			}
+			if !match {
+				continue
+			}
+		}
 		concrete := make([]string, 0, len(prefix)+1+len(suffix))
 		concrete = append(concrete, prefix...)
 		concrete = append(concrete, strconv.Itoa(i))
 		concrete = append(concrete, suffix...)
-		c, err := applyModRec(doc, m, concrete, isInsert)
+		c, err := applyModRec(doc, m, concrete, filters, isInsert)
 		if err != nil {
 			return changed, err
 		}
@@ -819,12 +837,6 @@ func nonViablePathErr(path []string) error {
 }
 
 // --- positional ($[]) placeholders (field_checker.cpp) ---
-
-// isNamedArrayFilter reports whether seg is a $[<identifier>] array-filter placeholder with a
-// non-empty identifier (the all-positional $[] has an empty identifier and is handled separately).
-func isNamedArrayFilter(seg string) bool {
-	return len(seg) >= 4 && seg[0] == '$' && seg[1] == '[' && seg[len(seg)-1] == ']'
-}
 
 // pathIsDynamic reports whether any segment is a positional placeholder — the first-match $, the
 // all-positional $[], or a named array filter $[<id>] — which $rename forbids on either endpoint.

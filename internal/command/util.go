@@ -32,6 +32,26 @@ func present(body bson.Raw, key string) bool {
 	return err == nil
 }
 
+// rawArray reads rv as a BSON array and returns its elements as raw documents (each element decoded as
+// bson.Raw); nil when rv is not an array. The caller validates element shape.
+func rawArray(rv bson.RawValue) []bson.Raw {
+	arr, ok := rv.ArrayOK()
+	if !ok {
+		return nil
+	}
+	elems, err := bson.Raw(arr).Elements()
+	if err != nil {
+		return nil
+	}
+	out := make([]bson.Raw, 0, len(elems))
+	for _, e := range elems {
+		if d, ok := e.Value().DocumentOK(); ok {
+			out = append(out, bson.Raw(d))
+		}
+	}
+	return out
+}
+
 // intVal reads key as an int64, accepting int32/int64/double; missing or non-numeric → 0.
 func intVal(body bson.Raw, key string) int64 {
 	switch rv := body.Lookup(key); rv.Type {

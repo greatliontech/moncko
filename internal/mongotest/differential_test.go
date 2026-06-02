@@ -3035,6 +3035,98 @@ func TestDiffUpdatePositionalAllRapid(t *testing.T) {
 	})
 }
 
+// --- $[<identifier>] array-filter update operator: a $[id] segment applies the operator to the array
+// elements its declared arrayFilter matches (the element is bound to the identifier and tested). The
+// corpus is an array of {v,k} sub-documents; the generator exercises element- and field-targeted
+// updates plus the parse/validation errors (unused / missing / bad-placeholder / duplicate /
+// first-position). ---
+
+func genArrayFilterDoc(t *rapid.T, id int) bson.Raw {
+	n := rapid.IntRange(0, 5).Draw(t, "afn")
+	arr := make(bson.A, n)
+	for i := range arr {
+		arr[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "afv"))), bE("k", int32(rapid.IntRange(0, 3).Draw(t, "afk"))))
+	}
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("arr", arr)))
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genArrayFilterUpdate returns an update document and its arrayFilters array, spanning the valid
+// element-/field-targeted forms and the parse/validation-error forms.
+func genArrayFilterUpdate(t *rapid.T) (bson.D, bson.A) {
+	n := int32(rapid.IntRange(0, 9).Draw(t, "afthr"))
+	k := int32(rapid.IntRange(0, 3).Draw(t, "afmk"))
+	switch rapid.IntRange(0, 9).Draw(t, "afmode") {
+	case 0: // $inc the v of elements whose v >= n
+		return bD(bE("$inc", bD(bE("arr.$[e].v", int32(rapid.IntRange(-3, 3).Draw(t, "afi")))))),
+			bson.A{bD(bE("e.v", bD(bE("$gte", n))))}
+	case 1: // $set the v of elements whose k == k
+		return bD(bE("$set", bD(bE("arr.$[e].v", int32(rapid.IntRange(0, 9).Draw(t, "afs")))))),
+			bson.A{bD(bE("e.k", k))}
+	case 2: // $mul the v of elements whose v < n
+		return bD(bE("$mul", bD(bE("arr.$[e].v", int32(rapid.IntRange(-3, 3).Draw(t, "afm")))))),
+			bson.A{bD(bE("e.v", bD(bE("$lt", n))))}
+	case 3: // $unset the v field of elements whose k == k
+		return bD(bE("$unset", bD(bE("arr.$[e].v", "")))),
+			bson.A{bD(bE("e.k", k))}
+	case 4: // $set the whole matched element (replacing the sub-document) for elements whose k == k
+		return bD(bE("$set", bD(bE("arr.$[e]", genConst(t))))),
+			bson.A{bD(bE("e.k", k))}
+	case 5: // a declared filter no path uses → FailedToParse
+		return bD(bE("$set", bD(bE("arr.$[].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n))))}
+	case 6: // a $[z] with no declared filter → BadValue
+		return bD(bE("$set", bD(bE("arr.$[z].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n))))}
+	case 7: // a placeholder that is not [a-z][a-zA-Z0-9]* → BadValue
+		return bD(bE("$set", bD(bE("arr.$[E].v", int32(1))))),
+			bson.A{bD(bE("E.v", bD(bE("$gt", n))))}
+	case 8: // two filters with the same identifier → FailedToParse
+		return bD(bE("$set", bD(bE("arr.$[e].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n)))), bD(bE("e.k", k))}
+	default: // a $[<id>] in the first position of a path → BadValue
+		return bD(bE("$set", bD(bE("$[e]", int32(1))))),
+			bson.A{bD(bE("e", bD(bE("$gt", n))))}
+	}
+}
+
+// seedArrayFilterCompare runs one generated update (with arrayFilters) against a reused, freshly
+// cleared collection on both backends and asserts the full outcome and the resulting collection.
+func seedArrayFilterCompare(t failer, b *backends, coll string, docs []bson.Raw, u bson.D, af bson.A, multi bool) {
+	t.Helper()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	stmt := bD(bE("q", bD()), bE("u", u), bE("multi", multi))
+	if len(af) > 0 {
+		stmt = append(stmt, bE("arrayFilters", af))
+	}
+	updates := bson.A{stmt}
+	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+}
+
+// TestDiffUpdateArrayFilterRapid: random $[<id>] updates with array filters must agree with the oracle
+// on the update outcome (matched-element semantics, plus the parse/validation error codes) and the
+// resulting documents.
+func TestDiffUpdateArrayFilterRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrayFilterDoc(t, i)
+		}
+		u, af := genArrayFilterUpdate(t)
+		seedArrayFilterCompare(t, b, coll, docs, u, af, rapid.Bool().Draw(t, "multi"))
+	})
+}
+
 // --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
 
 // indexCreateOutcome is the contract-relevant projection of a createIndexes reply.

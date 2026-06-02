@@ -25,33 +25,38 @@ type Update interface {
 	isUpdate()
 }
 
-// Parse compiles the update argument. An array is a pipeline update (unimplemented-loud); an object
-// whose first field starts with '$' is an operator update; any other object is a replacement.
-func Parse(rv bson.RawValue) (Update, error) {
+// Parse compiles the update argument with its declared array filters (nil when none). An array is a
+// pipeline update (unimplemented-loud); an object whose first field starts with '$' is an operator
+// update; any other object is a replacement.
+func Parse(rv bson.RawValue, filters arrayFilterSet) (Update, error) {
 	switch rv.Type {
 	case bson.TypeArray:
 		return nil, mongoerr.Unimplemented("pipeline-style update")
 	case bson.TypeEmbeddedDocument:
 		doc, _ := rv.DocumentOK()
-		return parseObject(bson.Raw(doc))
+		return parseObject(bson.Raw(doc), filters)
 	default:
 		return nil, mongoerr.New(mongoerr.CodeFailedToParse,
 			"Update document must be either an object or an array")
 	}
 }
 
-func parseObject(doc bson.Raw) (Update, error) {
+func parseObject(doc bson.Raw, filters arrayFilterSet) (Update, error) {
 	elems, err := doc.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed update document")
 	}
-	if len(elems) == 0 {
-		return &replacement{doc: value.NewDocument()}, nil // {} replaces with an empty document (keeps _id)
-	}
-	if !strings.HasPrefix(elems[0].Key(), "$") {
+	if len(elems) == 0 || !strings.HasPrefix(elems[0].Key(), "$") {
+		// A replacement uses no array filters, so any declared filter is unused.
+		for id := range filters {
+			return nil, unusedFilterErr(id)
+		}
+		if len(elems) == 0 {
+			return &replacement{doc: value.NewDocument()}, nil // {} replaces with an empty document (keeps _id)
+		}
 		return parseReplacement(elems)
 	}
-	return parseOperators(elems)
+	return parseOperators(elems, filters)
 }
 
 // parseReplacement builds a whole-document replacement. mongod rejects $-prefixed fields and dotted
@@ -78,9 +83,12 @@ func parseReplacement(elems []bson.RawElement) (Update, error) {
 }
 
 // parseOperators builds an operator update: every top-level field must be a $-operator whose value is
-// a document of field-path → argument.
-func parseOperators(elems []bson.RawElement) (Update, error) {
-	u := &operatorUpdate{}
+// a document of field-path → argument. Each modifier's path is checked against the declared array
+// filters (a $[<id>] needs a matching filter and may not be first; the all-positional $[] needs none),
+// and every declared filter must be used by some path.
+func parseOperators(elems []bson.RawElement, filters arrayFilterSet) (Update, error) {
+	u := &operatorUpdate{filters: filters}
+	used := make(map[string]bool, len(filters))
 	for _, e := range elems {
 		op := e.Key()
 		if !strings.HasPrefix(op, "$") {
@@ -100,6 +108,9 @@ func parseOperators(elems []bson.RawElement) (Update, error) {
 			if err != nil {
 				return nil, err
 			}
+			if verr := validatePositional(m.path, filters, used); verr != nil {
+				return nil, verr
+			}
 			u.mods = append(u.mods, m)
 			if m.kind == modSetOnInsert {
 				u.hasOnInsert = true
@@ -109,7 +120,37 @@ func parseOperators(elems []bson.RawElement) (Update, error) {
 	if len(u.mods) == 0 {
 		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "'$' update operator must specify at least one field")
 	}
+	for id := range filters {
+		if !used[id] {
+			return nil, unusedFilterErr(id)
+		}
+	}
 	return u, nil
+}
+
+// validatePositional checks the array-filter placeholders in a path against the declared filters
+// (update_object_node.cpp parseArrayFilterIdentifier): a placeholder may not be first; a named $[<id>]
+// needs a declared filter (recorded in used); the all-positional $[] needs none.
+func validatePositional(p []string, filters arrayFilterSet, used map[string]bool) error {
+	for i, seg := range p {
+		if !isArrayFilterSeg(seg) {
+			continue
+		}
+		if i == 0 {
+			return mongoerr.Newf(mongoerr.CodeBadValue,
+				"Cannot have array filter identifier (i.e. '$[<id>]') element in the first position in path '%s'", strings.Join(p, "."))
+		}
+		id := filterID(seg)
+		if id == "" {
+			continue // $[] applies to every element; no filter required
+		}
+		if _, ok := filters[id]; !ok {
+			return mongoerr.Newf(mongoerr.CodeBadValue,
+				"No array filter found for identifier '%s' in path '%s'", id, strings.Join(p, "."))
+		}
+		used[id] = true
+	}
+	return nil
 }
 
 // --- replacement update ---
