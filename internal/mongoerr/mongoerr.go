@@ -236,6 +236,10 @@ const (
 	CodeReplaceFindType           Code = 51745 // 'find' is not a string or nullish
 	CodeReplaceReplacementType    Code = 51744 // 'replacement' is not a string or nullish
 
+	// type-inspection / size operators (expression.cpp).
+	CodeBinarySizeType Code = 51276 // $binarySize argument is not a string or BinData
+	CodeBsonSizeType   Code = 31393 // $bsonSize argument is not a document
+
 	// $range (expression.cpp:ExpressionRange::evaluate). Classic codes; the over-large-result guard is
 	// ErrorCodes::ExceededMemoryLimit. Output elements are NumberInt (int32).
 	CodeRangeStartNonNumeric Code = 34443 // $range start not numeric

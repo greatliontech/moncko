@@ -3246,6 +3246,46 @@ func TestDiffBitwiseRapid(t *testing.T) {
 	})
 }
 
+// TestDiffTypeOpsRapid: $type (BSON type name; missing → "missing"), $isArray, $isNumber, $binarySize
+// (string/BinData byte length, nullish → null, else 51276), and $bsonSize (document objsize, nullish →
+// null, else 31393) over a corpus of arbitrary-typed fields (the full genValue space, incl. subdocuments,
+// arrays, BinData) must agree with the oracle byte-for-byte (value + error code). $$ROOT and a missing
+// field path are included.
+func TestDiffTypeOpsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c", "d"} {
+				if rapid.IntRange(0, 5).Draw(t, "p_"+f) != 0 { // ~83% present (so "missing" is exercised)
+					d.Set(f, genValue(2).Draw(t, "v_"+f))
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$type", "$isArray", "$isNumber", "$binarySize", "$bsonSize"}).Draw(t, "top")
+		operand := rapid.SampledFrom([]any{"$a", "$b", "$c", "$d", "$nope", "$$ROOT"}).Draw(t, "toperand")
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE(op, operand)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

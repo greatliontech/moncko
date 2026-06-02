@@ -153,6 +153,16 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseBitwise("$bitXor", 0, func(a, b int64) int64 { return a ^ b })(rv, pc)
 	case "$bitNot":
 		return parseBitNot(rv, pc)
+	case "$type":
+		return parseSingleArg("$type", typeOf)(rv, pc)
+	case "$isArray":
+		return parseSingleArg("$isArray", isArrayOf)(rv, pc)
+	case "$isNumber":
+		return parseSingleArg("$isNumber", isNumberOf)(rv, pc)
+	case "$binarySize":
+		return parseSingleArg("$binarySize", binarySizeOf)(rv, pc)
+	case "$bsonSize":
+		return parseSingleArg("$bsonSize", bsonSizeOf)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -895,13 +905,12 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"binarySize": true,
-	"bsonSize":   true, "convert": true,
+	"convert": true,
 	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
 	"function": true, "getField": true, "hour": true,
-	"isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
+	"isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true,
 	"meta":        true, "millisecond": true, "minute": true, "month": true,
 	"rand":     true,
@@ -910,6 +919,6 @@ var unimplementedExprOps = map[string]bool{
 	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,
-	"toUUID":   true, "tsIncrement": true, "tsSecond": true, "type": true,
+	"toUUID":   true, "tsIncrement": true, "tsSecond": true,
 	"unsetField": true, "week": true, "year": true,
 }
