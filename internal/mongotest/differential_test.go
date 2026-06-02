@@ -2655,6 +2655,7 @@ func genNAccSpec(t *rapid.T) any {
 			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("n", int32(2))))))),                                         // missing input → 5787907
 			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(2)), bE("bad", int32(1))))))), // unknown arg → 5787901
 			bD(bE("_id", "$g"), bE("r", bD(bE(op, int32(5))))),                                                      // spec not object → 5787900/5787801
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bson.A{int32(1), int32(2)})))),                                    // array spec → 40237 (unary check precedes the N parser)
 		}).Draw(t, "nabad")
 	}
 	spec := bson.D{bE("_id", "$g")}
@@ -2740,6 +2741,7 @@ func genTopBottomSpec(t *rapid.T) any {
 			bD(bE("_id", "$g"), bE("r", bD(bE("$bottomN", bD(bE("n", 2.5), bE("output", "$_id"), bE("sortBy", sb)))))),                        // fractional n → 7548606
 			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", bD(bE("s", int32(0))))))))),   // bad direction 0 → 15975
 			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", bD(bE("s", int32(2))))))))),   // bad direction 2 → 15975
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bson.A{1, 2})))),                                                                       // array spec → 40237 (unary check precedes the top/bottom parser)
 		}).Draw(t, "tbbad")
 	}
 	op := rapid.SampledFrom([]string{"$top", "$bottom", "$topN", "$bottomN"}).Draw(t, "tbop")
@@ -2850,6 +2852,85 @@ func TestDiffGroupStdDevRapid(t *testing.T) {
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))), // fix the accumulation order
 			bD(bE("$group", genStdDevSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// --- $percentile/$median differential. v8.0 uses the t-digest "approximate" method, but for the small
+// groups a $group sees (far below the t-digest compaction delta) every value stays its own weight-1
+// centroid, so the result is the EXACT nearest-rank percentile (sorted[ceil(n*p)-1], p>=1→max, p<=0→
+// min). $percentile returns an array (one value per p; N nulls if the group has no numeric value);
+// $median a scalar (null if empty). Results are doubles (t-digest converts inputs), so the relative-
+// tolerance compare applies (the values are exact here, but tolerance is harmless). ---
+
+func genPercentileDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "pcg"))))
+	switch rapid.IntRange(0, 4).Draw(t, "pcxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(0, 20).Draw(t, "pcx"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genPercentileSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 4).Draw(t, "pcinvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bson.A{1, 2})))),                                                                           // array arg → 40237
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{1.5}), bE("method", "approximate")))))),               // p out of range → 7750303
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{}), bE("method", "approximate")))))),                  // p empty → 7750301
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", 0.5), bE("method", "approximate")))))),                       // p not array → 7750301
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{"a"}), bE("method", "approximate")))))),               // p non-numeric → 7750302
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{0.5}), bE("method", "exact")))))),                     // bad method → 2
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{0.5}), bE("method", "approximate"), bE("bad", 1)))))), // unknown field → 40415
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("p", bson.A{0.5}), bE("method", "approximate")))))),                                  // missing input → 40414
+			bD(bE("_id", "$g"), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("method", "approximate")))))),                                     // missing p → 40414
+			bD(bE("_id", "$g"), bE("r", bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"), bE("p", bson.A{0.5})))))),                   // median: p is unknown → 40415
+			bD(bE("_id", "$g"), bE("r", bD(bE("$median", bD(bE("input", "$x")))))),                                                                      // median: missing method → 40414
+		}).Draw(t, "pcbad")
+	}
+	var id any = "$g"
+	if rapid.Bool().Draw(t, "pcsingleid") {
+		id = nil
+	}
+	if rapid.Bool().Draw(t, "pcmedian") {
+		return bD(bE("_id", id), bE("r", bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"))))))
+	}
+	p := rapid.SampledFrom([]bson.A{
+		{0.5}, {0.25, 0.75}, {0.0, 0.5, 1.0}, {0.1, 0.9}, {1.0}, {0.0},
+	}).Draw(t, "pcp")
+	return bD(bE("_id", id), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", p), bE("method", "approximate"))))))
+}
+
+// TestDiffGroupPercentileRapid: random $percentile/$median over a small numeric corpus must agree with
+// the oracle on the nearest-rank percentile values (exact for these group sizes) and on the
+// parse/validation error codes.
+func TestDiffGroupPercentileRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 12).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPercentileDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$group", genPercentileSpec(t))),
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))

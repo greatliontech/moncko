@@ -29,6 +29,7 @@ type groupAcc struct {
 	arg    expr.Expr     // the accumulator argument (per-document expr; the OUTPUT expr for $top/$bottom); nil for $count
 	nExpr  expr.Expr     // the per-group 'n' expression for the N/top-bottom-N accumulators; nil otherwise
 	sortBy []sortKeyPart // the $top/$bottom/$topN/$bottomN sort pattern; nil otherwise
+	pcts   []float64     // the $percentile/$median percentiles (constant, in [0,1]); $median is [0.5]
 }
 
 // sortKeyPart is one component of a $top/$bottom sortBy: a field-path expression (mongod builds
@@ -61,6 +62,8 @@ const (
 	accBottomN
 	accStdDevPop
 	accStdDevSamp
+	accPercentile
+	accMedian
 )
 
 // isNAcc reports whether a kind is an N-accumulator (an {input, n} object spec).
@@ -74,6 +77,12 @@ func isTopBottom(k accumKind) bool {
 	return k == accTop || k == accBottom || k == accTopN || k == accBottomN
 }
 
+// isPercentile reports whether a kind is a $percentile/$median accumulator (a {input, p, method}
+// object spec; $median is the implicit-p=[0.5] case).
+func isPercentile(k accumKind) bool {
+	return k == accPercentile || k == accMedian
+}
+
 // accKinds maps an implemented accumulator name to its kind. knownAccs additionally names the real
 // v8.0 accumulators moncko recognises but has not implemented (loud-failed as CommandNotSupported,
 // distinct from mongod's 15952 for an unknown operator).
@@ -84,6 +93,7 @@ var accKinds = map[string]accumKind{
 	"$minN": accMinN, "$maxN": accMaxN, "$firstN": accFirstN, "$lastN": accLastN,
 	"$top": accTop, "$bottom": accBottom, "$topN": accTopN, "$bottomN": accBottomN,
 	"$stdDevPop": accStdDevPop, "$stdDevSamp": accStdDevSamp,
+	"$percentile": accPercentile, "$median": accMedian,
 }
 
 // knownAccs names the real v8.0 accumulators moncko recognises but has not implemented (loud-failed as
@@ -91,7 +101,7 @@ var accKinds = map[string]accumKind{
 // are deliberately absent: they are array EXPRESSIONS in v8.0, not accumulators (added as accumulators
 // only in a later release), so as group operators they are unknown (15952), like any other non-operator.
 var knownAccs = map[string]bool{
-	"$median": true, "$percentile": true, "$accumulator": true,
+	"$accumulator": true,
 }
 
 // parseGroup compiles a $group spec: a required _id group-key expression plus zero or more
@@ -173,18 +183,22 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 	}
 	accName := sel[0].Key()
 	argRV := sel[0].Value()
+	// The array-unary check (40237) is structural and applies to EVERY accumulator before its parser
+	// runs (accumulation_statement.cpp:104), so an array spec is "is a unary operator" even for the
+	// object-spec accumulators ($minN, $topN, $percentile, …) — it precedes their spec parsing.
+	if argRV.Type == bson.TypeArray {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeAccUnary, "The %s accumulator is a unary operator", accName)
+	}
 	if k, ok := accKinds[accName]; ok {
-		// The {object}-spec accumulators are parsed before the array-unary check: an array spec is
-		// "specification must be an object" for them, not "is a unary operator".
 		if isNAcc(k) {
 			return parseNAcc(field, k, accName, argRV) // {input, n} object form
 		}
 		if isTopBottom(k) {
 			return parseTopBottom(field, k, accName, argRV) // {output, sortBy[, n]} object form
 		}
-	}
-	if argRV.Type == bson.TypeArray {
-		return groupAcc{}, mongoerr.Newf(mongoerr.CodeAccUnary, "The %s accumulator is a unary operator", accName)
+		if isPercentile(k) {
+			return parsePercentileMedian(field, k, accName, argRV) // {input, p, method} object form
+		}
 	}
 	kind, ok := accKinds[accName]
 	if !ok {
@@ -357,6 +371,90 @@ func fieldPathExpr(field string) (expr.Expr, error) {
 	return expr.Parse(bson.RawValue{Type: tp, Value: data})
 }
 
+// parsePercentileMedian parses a $percentile {input, p, method} or $median {input, method} statement
+// (accumulator_percentile.cpp / .idl, a strict struct). v8.0 supports only method "approximate"
+// (BadValue otherwise). The struct is strict: an unrecognised field is 40415 and a missing required
+// field is 40414 (checked after the field loop). The method validator runs while iterating, so a bad
+// method outranks a missing field; 'p' contents are validated after the IDL parse (parseP). $median
+// has no 'p' field (so a 'p' field is "unknown") and uses an implicit p=[0.5].
+func parsePercentileMedian(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+	median := kind == accMedian
+	obj, ok := argRV.DocumentOK()
+	if !ok {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLFailedToParse, "BSON field '%s' is the wrong type '%s', expected type 'object'", accName, argRV.Type.String())
+	}
+	elems, _ := bson.Raw(obj).Elements()
+	var inputRV, pRV bson.RawValue
+	var haveInput, haveP, haveMethod bool
+	for _, e := range elems {
+		switch e.Key() {
+		case "input":
+			inputRV, haveInput = e.Value(), true
+		case "p":
+			if median { // $median is strict and has no 'p' field
+				return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field '%s.p' is an unknown field.", accName[1:])
+			}
+			pRV, haveP = e.Value(), true
+		case "method":
+			haveMethod = true
+			if s, _ := e.Value().StringValueOK(); s != "approximate" {
+				return groupAcc{}, mongoerr.New(mongoerr.CodeBadValue, "Currently only 'approximate' can be used as percentile 'method'.")
+			}
+		default:
+			return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field '%s.%s' is an unknown field.", accName[1:], e.Key())
+		}
+	}
+	if !haveInput {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLFailedToParse, "BSON field '%s.input' is missing but a required field", accName[1:])
+	}
+	if !median && !haveP {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLFailedToParse, "BSON field '%s.p' is missing but a required field", accName[1:])
+	}
+	if !haveMethod {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeIDLFailedToParse, "BSON field '%s.method' is missing but a required field", accName[1:])
+	}
+	pcts := []float64{0.5} // $median
+	if !median {
+		ps, err := parsePercentileArray(pRV)
+		if err != nil {
+			return groupAcc{}, err
+		}
+		pcts = ps
+	}
+	arg, err := expr.Parse(inputRV)
+	if err != nil {
+		return groupAcc{}, err
+	}
+	return groupAcc{name: field, kind: kind, arg: arg, pcts: pcts}, nil
+}
+
+// parsePercentileArray validates the $percentile 'p' field (accumulator_percentile.cpp parseP): a
+// non-empty array (7750301) of numbers (7750302) each in [0.0, 1.0] (7750303). In a $group the array
+// is a literal, so the constant-expression requirement (7750300) is implicit.
+func parsePercentileArray(rv bson.RawValue) ([]float64, error) {
+	arr, ok := rv.ArrayOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodePercentilePNotArray, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]")
+	}
+	elems, _ := bson.Raw(arr).Elements()
+	if len(elems) == 0 {
+		return nil, mongoerr.New(mongoerr.CodePercentilePNotArray, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]")
+	}
+	ps := make([]float64, 0, len(elems))
+	for _, e := range elems {
+		v, derr := value.Decode(e.Value())
+		if derr != nil || !value.IsNumeric(v) {
+			return nil, mongoerr.New(mongoerr.CodePercentilePNotNumeric, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]")
+		}
+		p := numToFloat(v)
+		if p < 0 || p > 1 {
+			return nil, mongoerr.New(mongoerr.CodePercentilePRange, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]")
+		}
+		ps = append(ps, p)
+	}
+	return ps, nil
+}
+
 // makeAcc builds a fresh accumulator for a new group. For the N-accumulators the per-group 'n' is
 // evaluated against the group key and validated (numeric, integral, > 0) before constructing.
 func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
@@ -403,6 +501,8 @@ func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
 			asc[i] = sp.asc
 		}
 		return &topBottomNAcc{n: n, sense: sense, asc: asc, single: single}, nil
+	case isPercentile(a.kind):
+		return &percentileAcc{pcts: a.pcts, median: a.kind == accMedian}, nil
 	default:
 		return newAccumulator(a.kind), nil
 	}
@@ -846,6 +946,62 @@ func (a *stdDevAcc) result() value.Value {
 		adjusted = a.count - 1
 	}
 	return value.Double(math.Sqrt(a.m2 / float64(adjusted)))
+}
+
+// percentileAcc implements $percentile (an array result, one value per requested p) and $median (a
+// single value, p=[0.5]) — accumulator_percentile.cpp. v8.0 uses the t-digest "approximate" method,
+// but for the group sizes a $group sees (far below the t-digest delta) no centroid is ever compacted,
+// so every value stays its own weight-1 centroid and the result is the EXACT nearest-rank percentile:
+// the value at computeTrueRank(n, p) in the sorted finite inputs (p>=1 → max, p<=0 → min). Inputs are
+// taken as float64 (non-numeric ignored). An empty group yields N nulls ($percentile) or null
+// ($median). Output values are always doubles (t-digest converts inputs to double).
+type percentileAcc struct {
+	pcts   []float64
+	median bool
+	vals   []float64
+}
+
+func (a *percentileAcc) add(v value.Value) error {
+	if value.IsNumeric(v) {
+		a.vals = append(a.vals, numToFloat(v))
+	}
+	return nil
+}
+
+func (a *percentileAcc) result() value.Value {
+	if len(a.vals) == 0 {
+		if a.median {
+			return value.Null{}
+		}
+		out := make(value.Array, len(a.pcts)) // one null per requested percentile
+		for i := range out {
+			out[i] = value.Null{}
+		}
+		return out
+	}
+	sorted := append([]float64(nil), a.vals...)
+	sort.Float64s(sorted)
+	if a.median {
+		return value.Double(sorted[percentileRank(len(sorted), a.pcts[0])])
+	}
+	out := make(value.Array, len(a.pcts))
+	for i, p := range a.pcts {
+		out[i] = value.Double(sorted[percentileRank(len(sorted), p)])
+	}
+	return out
+}
+
+// percentileRank is mongod's PercentileAlgorithm::computeTrueRank (percentile_algo.h): the 0-based rank
+// of the p-th percentile over n sorted values. p>=1 selects the max (n-1); p<=0 selects the min (0).
+func percentileRank(n int, p float64) int {
+	if p >= 1.0 {
+		return n - 1
+	}
+	r := int(math.Ceil(float64(n)*p)) - 1
+	if r < 0 {
+		return 0
+	}
+	return r
 }
 
 // topBottomNAcc implements $top/$bottom/$topN/$bottomN (accumulator_multi.cpp AccumulatorTopBottomN).

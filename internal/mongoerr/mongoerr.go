@@ -116,6 +116,15 @@ const (
 	CodeSortKeyBadDirection  Code = 15975   // sort key ordering must be 1 (ascending) or -1 (descending)
 	CodeSortKeyDuplicate     Code = 7472500 // sort key must not contain duplicate keys
 
+	// $percentile/$median (accumulator_percentile.cpp + accumulator_percentile.idl, strict). v8.0
+	// accepts only method "approximate" (BadValue otherwise); the spec is a strict IDL struct, so a
+	// missing required field is CodeIDLFailedToParse (40414) and an unknown field CodeIDLUnknownField
+	// (40415). The 'p' array is validated after the IDL parse.
+	CodePercentilePNotConst   Code = 7750300 // $percentile 'p' must be an array of constant values
+	CodePercentilePNotArray   Code = 7750301 // $percentile 'p' must be a non-empty array
+	CodePercentilePNotNumeric Code = 7750302 // a $percentile 'p' element must be a number
+	CodePercentilePRange      Code = 7750303 // a $percentile 'p' element must be in [0.0, 1.0]
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string
