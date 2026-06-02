@@ -1,12 +1,14 @@
 package query
 
 import (
+	"errors"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/mongoregex"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -252,31 +254,28 @@ func parseRegex(path string, regexRV, optionsRV bson.RawValue) (MatchExpr, error
 	return &regexNode{pathLeaf: leaf(path), re: re}, nil
 }
 
+// compileRE2 compiles a $regex pattern via the shared mongoregex engine, mapping every failure to the
+// matcher's BadValue code (a pattern/flag RE2 cannot do — a PCRE-only construct or the x flag — is the
+// accepted opted-partial: loud, never a wrong match, architecture.md §6).
 func compileRE2(pattern, options string) (*regexp.Regexp, error) {
-	var flags string
-	for _, o := range options {
-		switch o {
-		case 'i', 'm', 's':
-			flags += string(o)
-		case 'u':
-			// unicode — RE2 is unicode-aware by default; accept as a no-op.
-		case 'x':
+	re, err := mongoregex.Compile(pattern, options)
+	if err == nil {
+		return re, nil
+	}
+	var re2 *mongoregex.Error
+	if errors.As(err, &re2) {
+		switch re2.Kind {
+		case mongoregex.FailUnsupported:
 			return nil, mongoerr.New(mongoerr.CodeBadValue,
 				"moncko: the regex 'x' (extended) option is not supported (RE2; architecture.md §6)")
+		case mongoregex.FailBadFlag:
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "invalid regex option: %c", re2.Flag)
 		default:
-			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "invalid regex option: %c", o)
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue,
+				"moncko: regex not compilable by RE2 (PCRE-only constructs — backreferences, lookaround, x — are unsupported, architecture.md §6): %v", re2.Detail)
 		}
 	}
-	expr := pattern
-	if flags != "" {
-		expr = "(?" + flags + ")" + pattern
-	}
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return nil, mongoerr.Newf(mongoerr.CodeBadValue,
-			"moncko: regex not compilable by RE2 (PCRE-only constructs — backreferences, lookaround, x — are unsupported, architecture.md §6): %v", err)
-	}
-	return re, nil
+	return nil, mongoerr.Newf(mongoerr.CodeBadValue, "moncko: regex compile failed: %v", err)
 }
 
 // --- $all (plain values; $elemMatch/regex elements are not yet supported) ---

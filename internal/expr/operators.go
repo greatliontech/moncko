@@ -79,6 +79,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseObjectToArray(rv, pc)
 	case "$arrayToObject":
 		return parseArrayToObject(rv, pc)
+	case "$regexMatch":
+		return parseRegexMatch(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -770,7 +772,7 @@ var unimplementedExprOps = map[string]bool{
 	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
 	"pow": true, "radiansToDegrees": true, "rand": true, "range": true,
-	"reduce": true, "regexFind": true, "regexFindAll": true, "regexMatch": true, "replaceAll": true, "replaceOne": true,
+	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
 	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true, "sin": true, "sinh": true,
 	"slice": true, "sortArray": true, "split": true, "sqrt": true, "strcasecmp": true,

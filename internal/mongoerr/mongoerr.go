@@ -209,6 +209,22 @@ const (
 	CodeArrayToObjectObjKeyType   Code = 40394   // object-format 'k' value must be a string
 	CodeArrayToObjectObjKeyNul    Code = 4940401 // object-format key cannot contain an embedded null
 
+	// $regexMatch (expression.cpp ExpressionRegex/ExpressionRegexMatch + pcre_util::flagsToOptions).
+	// Classic codes, verified identical on the SBE aggregate path (probe). The pattern/flags engine is
+	// RE2 (internal/mongoregex), shared with the $regex matcher; PCRE-only constructs are opted-partial.
+	CodeRegexNotObject    Code = 51103 // $regexMatch expects an object of named arguments
+	CodeRegexInputType    Code = 51104 // 'input' must be a string (or nullish)
+	CodeRegexRegexType    Code = 51105 // 'regex' must be a string or regex (or nullish)
+	CodeRegexOptionsType  Code = 51106 // 'options' must be a string (or nullish)
+	CodeRegexOptionsBoth  Code = 51107 // options specified in both 'regex' literal and 'options'
+	CodeRegexBadFlag      Code = 51108 // an invalid flag in the regex options
+	CodeRegexPatternNul   Code = 51109 // the regular expression cannot contain an embedded null byte
+	CodeRegexOptionsNul   Code = 51110 // the regex options cannot contain an embedded null byte
+	CodeRegexInvalid      Code = 51111 // invalid regular expression
+	CodeRegexMissingInput Code = 31022 // $regexMatch requires 'input'
+	CodeRegexMissingRegex Code = 31023 // $regexMatch requires 'regex'
+	CodeRegexUnknownArg   Code = 31024 // $regexMatch found an unknown argument
+
 	// $map / $filter (expression.cpp:ExpressionMap::parse / ExpressionFilter::parse + evaluate). Both
 	// force the classic engine (sbeCompatibility=notCompatible), so these classic codes hold in the
 	// aggregate path too; an invalid 'as' name rides validateVarName's CodeFailedToParse (9).

@@ -2657,6 +2657,108 @@ func TestDiffObjectRapid(t *testing.T) {
 	})
 }
 
+// --- $regexMatch differential ---
+
+// safeRegexPatterns are RE2-compatible patterns (no PCRE-only constructs) that compile identically on
+// both engines, plus genuinely-invalid ones ("(", "[") that fail on both with 51111. The 'x' flag and
+// PCRE-only constructs are excluded (moncko opts-partial-loud where mongod's PCRE would succeed).
+var safeRegexPatterns = []string{"^a", "b", "[0-9]", "x.*", "ell", "^z", "H.*", "abc", "", ".*", "[a-z]+", "(", "["}
+
+// genRegexMatchDoc builds {_id, s, rx}: s is the input (string/non-string/null/missing → exercises the
+// match, 51104, and nullish→false), rx is a per-doc regex source (string pattern, regex literal, null,
+// or a non-string → 51105).
+func genRegexMatchDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	switch rapid.IntRange(0, 4).Draw(t, "sk") {
+	case 0:
+		// s missing
+	case 1:
+		d.Set("s", value.Null{})
+	case 2:
+		d.Set("s", value.Int32(int32(rapid.IntRange(0, 9).Draw(t, "sint")))) // non-string → 51104
+	default:
+		d.Set("s", value.Str(rapid.SampledFrom([]string{"hello", "Hello", "abc", "abc123", "", "XYZ", "axb", "line\ntwo"}).Draw(t, "sstr")))
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "rxk") {
+	case 0:
+		// rx missing
+	case 1:
+		d.Set("rx", value.Null{})
+	case 2:
+		d.Set("rx", value.Int32(5)) // non-string/regex → 51105
+	case 3:
+		d.Set("rx", value.Regex{Pattern: rapid.SampledFrom(safeRegexPatterns).Draw(t, "rxpat"), Options: rapid.SampledFrom([]string{"", "i", "s"}).Draw(t, "rxflag")})
+	default:
+		d.Set("rx", value.Str(rapid.SampledFrom(safeRegexPatterns).Draw(t, "rxstr")))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genRegexMatchSpec builds a $regexMatch $project spec, spanning constant patterns (precompiled at
+// parse), regex literals with flags, per-doc field-path regex/input, the 51106/51107/51108 option
+// errors, and the parse-shape errors (51103/31022/31023/31024).
+func genRegexMatchSpec(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 8).Draw(t, "rminvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("r", bD(bE("$regexMatch", int32(5))))),                                                                                       // 51103 not object
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("regex", "a")))))),                                                                           // 31022 missing input
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("input", "$s")))))),                                                                          // 31023 missing regex
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("input", "$s"), bE("regex", "a"), bE("z", 1)))))),                                            // 31024 unknown
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("input", "$s"), bE("regex", "a"), bE("options", 5)))))),                                      // 51106 options type
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("input", "$s"), bE("regex", "a"), bE("options", "z")))))),                                    // 51108 bad flag
+			bD(bE("r", bD(bE("$regexMatch", bD(bE("input", "$s"), bE("regex", bson.Regex{Pattern: "a", Options: "i"}), bE("options", "m")))))), // 51107 both
+		}).Draw(t, "rmbad")
+	}
+	input := rapid.SampledFrom([]any{"$s", "$s", "hello", "Hello", "abc123", "XYZ"}).Draw(t, "rminput")
+	inner := bD(bE("input", input))
+	switch rapid.IntRange(0, 5).Draw(t, "regexkind") {
+	case 0, 1:
+		inner = append(inner, bE("regex", rapid.SampledFrom(safeRegexPatterns).Draw(t, "cpat")))
+		if o := rapid.SampledFrom([]string{"", "", "i", "m", "s"}).Draw(t, "copt"); o != "" {
+			inner = append(inner, bE("options", o))
+		}
+	case 2:
+		inner = append(inner, bE("regex", bson.Regex{Pattern: rapid.SampledFrom(safeRegexPatterns).Draw(t, "lpat"), Options: rapid.SampledFrom([]string{"", "i", "s"}).Draw(t, "lflag")}))
+	case 3:
+		inner = append(inner, bE("regex", "$rx")) // per-doc field-path regex
+	default:
+		inner = append(inner, bE("regex", nil)) // nullish regex → false
+	}
+	return bD(bE("r", bD(bE("$regexMatch", inner))))
+}
+
+// TestDiffRegexMatchRapid: a random $regexMatch over a random corpus must agree with the oracle on the
+// boolean result (RE2-compatible patterns/flags, nullish input/regex → false) or on the argument-error
+// code (51103-51111, 31022-31024). The corpus size includes 0 so a constant pattern's parse-time
+// precompile is exercised over an empty collection. A leading $sort fixes the stream.
+func TestDiffRegexMatchRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genRegexMatchDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genRegexMatchSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $addFields / $set differential ---
 
 // genReshapeValue mirrors genInsertableValue but builds sub-documents with DISTINCT field names
