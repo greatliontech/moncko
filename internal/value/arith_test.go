@@ -132,3 +132,46 @@ func sameNum(a, b Value) bool {
 	}
 	return false
 }
+
+// SafeAdd/SafeMul are mongod's SafeNum (the $inc/$mul arithmetic): like AddState/MultiplyState for type
+// promotion, but an int64 overflow is INVALID (ok=false → "Failed to apply"), not a double.
+func TestSafeAddMul(t *testing.T) {
+	mustVal := func(v Value, ok bool) Value {
+		if !ok {
+			t.Fatalf("unexpected invalid SafeNum result")
+		}
+		return v
+	}
+	cases := []struct {
+		name string
+		got  Value
+		want Value
+	}{
+		{"int+int fits int32", mustVal(SafeAdd(Int32(1), Int32(2))), Int32(3)},
+		{"int+int overflows to long", mustVal(SafeAdd(Int32(2000000000), Int32(2000000000))), Int64(4000000000)},
+		{"int+long stays long", mustVal(SafeAdd(Int32(1), Int64(5000000000))), Int64(5000000001)},
+		{"int+double -> double", mustVal(SafeAdd(Int32(1), Double(2.5))), Double(3.5)},
+		{"int*int fits int32", mustVal(SafeMul(Int32(3), Int32(4))), Int32(12)},
+		{"int*int overflows to long", mustVal(SafeMul(Int32(100000), Int32(100000))), Int64(10000000000)},
+		{"long*int -> long", mustVal(SafeMul(Int64(3), Int32(4))), Int64(12)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if !sameNum(c.got, c.want) {
+				t.Errorf("got %#v, want %#v", c.got, c.want)
+			}
+		})
+	}
+	// int64 overflow is invalid (the SafeNum vs AddState/MultiplyState distinction): mongod fails the
+	// $inc/$mul with BadValue rather than promoting to double.
+	if _, ok := SafeAdd(Int64(math.MaxInt64), Int64(1)); ok {
+		t.Errorf("SafeAdd int64 overflow should be invalid")
+	}
+	if _, ok := SafeMul(Int64(math.MaxInt64), Int64(2)); ok {
+		t.Errorf("SafeMul int64 overflow should be invalid")
+	}
+	// ...whereas the aggregation operators DO promote int64 overflow to double.
+	if _, isDouble := AddNumeric([]Value{Int64(math.MaxInt64), Int64(1)}).(Double); !isDouble {
+		t.Errorf("AddNumeric int64 overflow should promote to double")
+	}
+}

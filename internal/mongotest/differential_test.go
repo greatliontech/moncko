@@ -1812,3 +1812,96 @@ func TestDiffArithmeticRapid(t *testing.T) {
 		seedAndCompareIn(t, b, coll, docs, filter, byID)
 	})
 }
+
+// --- update arithmetic ($inc/$mul) differential ---
+//
+// A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
+// decimal128 BYTES, and moncko's value-exact (big.Rat) decimal arithmetic does not reproduce mongod's
+// IEEE cohort/exponent — so decimal $inc/$mul byte-parity is a distinct gap (docs/issues/
+// decimal-update-bytes.md) and decimal is kept out of this corpus. int/long/double results ARE
+// byte-exact and are compared as such; a non-numeric field (string/bool/date/null) is a TypeMismatch
+// (14) write error, a missing field is created (= increment, or factor×0). Dates appear as a non-numeric
+// field (→ error), not as a date-arithmetic operand ($inc/$mul are pure numeric).
+
+// genIncScalar draws an update-arithmetic corpus field: int/long/double (numeric → computed), or a
+// non-numeric (string/bool/date/null → TypeMismatch). No decimal (see above).
+func genIncScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "ikind") {
+	case 0, 1, 2:
+		return value.Int32(rapid.Int32().Draw(t, "ii32"))
+	case 3, 4:
+		return value.Int64(rapid.Int64().Draw(t, "ii64"))
+	case 5, 6:
+		return value.Double(genFloat(t))
+	case 7:
+		return value.Str(rapid.SampledFrom([]string{"x", "5"}).Draw(t, "istr"))
+	default:
+		return value.Null{}
+	}
+}
+
+func genIncDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b", "c"} {
+		if rapid.IntRange(0, 5).Draw(t, "ip_"+f) != 0 {
+			d.Set(f, genIncScalar(t))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genNumConst draws a non-decimal numeric increment/factor (incl. 0 for the $inc-no-op / $mul-by-zero
+// and negative for sign coverage).
+func genNumConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "nc") {
+	case 0:
+		return rapid.Int32().Draw(t, "nci32")
+	case 1:
+		return int64(rapid.Int64().Draw(t, "nci64"))
+	case 2:
+		return genFloat(t)
+	case 3:
+		return int32(0)
+	default:
+		return rapid.SampledFrom([]int32{0, 1, 2, -1, 5}).Draw(t, "ncs")
+	}
+}
+
+func genIncUpdate(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$inc", "$mul"}).Draw(t, "iop")
+	path := rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "ipath")
+	return bD(bE(op, bD(bE(path, genNumConst(t)))))
+}
+
+// TestDiffUpdateArithRapid: random $inc/$mul over a random non-decimal numeric corpus must agree with
+// the oracle on the update outcome (n/nModified/writeErrors — a non-numeric field is a TypeMismatch 14
+// write error) AND on the resulting documents, value+type exact (so the int/long/double result-type
+// rendering of the stored value is pinned through the wire). rapid shrinks any divergence.
+func TestDiffUpdateArithRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genIncDoc(t, i)
+		}
+		u := genIncUpdate(t)
+		var filter bson.D
+		var multi, upsert bool
+		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+			filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))) // _id-pinned so an upsert insert is differentiable
+			upsert = true
+		} else {
+			filter = genFilter(t, 3)
+			multi = rapid.Bool().Draw(t, "multi")
+		}
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
+	})
+}

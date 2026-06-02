@@ -323,7 +323,7 @@ type UpdateResult struct {
 // then follows mongod's object_replace_executor noop rule (binaryEqual(original, replacement)) rather
 // than the operator rule (the re-encoded document differs from the original), so a replacement that
 // omits _id but reconstructs the same stored bytes still counts as modified.
-func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) error, multi, upsert bool, mkInsert func() (bson.Raw, error), replacementRaw bson.Raw) (UpdateResult, *mongoerr.CommandError) {
+func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) (bool, error), multi, upsert bool, mkInsert func() (bson.Raw, error), replacementRaw bson.Raw) (UpdateResult, *mongoerr.CommandError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res := UpdateResult{}
@@ -342,16 +342,20 @@ func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(
 			if derr != nil {
 				return res, mongoerr.Internal("decode stored document: " + derr.Error())
 			}
-			if aerr := apply(doc); aerr != nil {
+			applyModified, aerr := apply(doc)
+			if aerr != nil {
 				return res, asErr(aerr)
 			}
 			raw, eerr := doc.ToRaw()
 			if eerr != nil {
 				return res, mongoerr.Internal("encode updated document: " + eerr.Error())
 			}
-			modified := !bytes.Equal(raw, coll.docs[i].raw)
+			// The apply layer reports the authoritative per-operator "modified" (byte-equality for $set
+			// and the value ops, SafeNum::isIdentical for $inc/$mul, whole-doc for an empty replacement);
+			// a non-empty replacement instead follows mongod's binaryEqual(original, replacement) rule.
+			modified := applyModified
 			if replacementRaw != nil {
-				modified = !bytes.Equal(coll.docs[i].raw, replacementRaw) // replacement noop = binaryEqual(original, replacement)
+				modified = !bytes.Equal(coll.docs[i].raw, replacementRaw)
 			}
 			if modified {
 				id, _ := doc.Get("_id")

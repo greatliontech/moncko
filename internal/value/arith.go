@@ -243,6 +243,49 @@ func ModNumeric(a, b Value) (Value, bool) {
 	return Int32(int32(safeMod(toLong(a), toLong(b)))), false
 }
 
+// SafeAdd / SafeMul are the binary arithmetic the update modifiers $inc/$mul use — mongod's SafeNum
+// (safe_num.cpp), NOT the aggregation AddState/MultiplyState. The promotion lattice is the same
+// (int32-op-int32 → int32-if-fits-else-int64; any double → double; any decimal → decimal) with one
+// crucial difference: once a NumberLong is involved the result is int64, and an int64 overflow yields
+// an INVALID result (ok=false) — which the caller raises as "Failed to apply" (BadValue) — rather than
+// promoting to double the way the aggregation operators do.
+
+func SafeAdd(a, b Value) (Value, bool) {
+	ra, rb := numRank(a), numRank(b)
+	switch {
+	case ra == 4 || rb == 4:
+		return decBinAdd(a, b), true
+	case ra == 3 || rb == 3:
+		return Double(toDouble(a) + toDouble(b)), true
+	case ra == 1 && rb == 1: // int32 + int32: int32 if it fits, else int64 (two int32s cannot overflow int64)
+		return createIntOrLong(toLong(a) + toLong(b)), true
+	default: // at least one int64 → int64 arithmetic; overflow is invalid (not a double)
+		s, of := addOverflow(toLong(a), toLong(b))
+		if of {
+			return nil, false
+		}
+		return Int64(s), true
+	}
+}
+
+func SafeMul(a, b Value) (Value, bool) {
+	ra, rb := numRank(a), numRank(b)
+	switch {
+	case ra == 4 || rb == 4:
+		return decBinMul(a, b), true
+	case ra == 3 || rb == 3:
+		return Double(toDouble(a) * toDouble(b)), true
+	case ra == 1 && rb == 1: // int32 * int32: product fits int64, then int32-if-fits-else-int64
+		return createIntOrLong(toLong(a) * toLong(b)), true
+	default:
+		p, of := mulOverflow(toLong(a), toLong(b))
+		if of {
+			return nil, false
+		}
+		return Int64(p), true
+	}
+}
+
 // safeMod is a % b guarding the MinInt % -1 overflow (overflow::safeMod): a % -1 is always 0.
 func safeMod(a, b int64) int64 {
 	if b == -1 {

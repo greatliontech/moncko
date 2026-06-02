@@ -6,6 +6,7 @@
 package update
 
 import (
+	"bytes"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
@@ -120,8 +121,11 @@ func (*replacement) IsReplacement() bool { return true }
 
 // Apply replaces every field except _id with the replacement document's fields (mongod preserves the
 // existing _id; the replacement may not specify a different _id, but moncko's command layer guards
-// that). It always reports a change.
+// that). It reports whether the whole document actually changed (the empty-replacement path uses this;
+// a non-empty replacement's nModified follows mongod's binaryEqual(original, replacement) rule applied
+// in the store).
 func (r *replacement) Apply(doc *value.Document, _ bool) (bool, error) {
+	before, _ := doc.ToRaw()
 	id, hasID := doc.Get("_id")
 	*doc = *value.NewDocument()
 	if hasID {
@@ -133,5 +137,9 @@ func (r *replacement) Apply(doc *value.Document, _ bool) (bool, error) {
 		}
 		doc.Set(k, v)
 	}
-	return true, nil
+	after, err := doc.ToRaw()
+	if err != nil {
+		return false, err
+	}
+	return !bytes.Equal(before, after), nil
 }

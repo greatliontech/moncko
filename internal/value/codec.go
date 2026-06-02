@@ -1,12 +1,41 @@
 package value
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
+
+// SameStored reports whether two values encode to byte-identical BSON (mongod's binaryEqual) — used to
+// decide whether $set/replacement actually modified a field. NaN equals NaN here (same bits) and +0.0
+// differs from -0.0 (different bits), matching binaryEqual.
+func SameStored(a, b Value) bool {
+	ab, e1 := appendValue(nil, "x", a)
+	bb, e2 := appendValue(nil, "x", b)
+	return e1 == nil && e2 == nil && bytes.Equal(ab, bb)
+}
+
+// Identical reports mongod's SafeNum::isIdentical for the numeric types $inc/$mul produce: same dynamic
+// type AND IEEE value-equality — under which NaN is NOT identical to NaN and +0.0 IS identical to -0.0.
+// This is the rule mongod's update arithmetic uses to decide whether $inc/$mul modified a document
+// (so $inc-by-0 on a NaN field counts as a modification, while it leaves a +0.0/-0.0 result a no-op).
+func Identical(a, b Value) bool {
+	switch x := a.(type) {
+	case Int32:
+		y, ok := b.(Int32)
+		return ok && x == y
+	case Int64:
+		y, ok := b.(Int64)
+		return ok && x == y
+	case Double:
+		y, ok := b.(Double)
+		return ok && float64(x) == float64(y) // Go ==: NaN != NaN, +0.0 == -0.0
+	}
+	return SameStored(a, b) // decimal/other are not produced by $inc/$mul; binary equality is a safe fallback
+}
 
 // FromRaw decodes a BSON document into a *Document (architecture §2.1: decode-on-demand at the engine
 // boundary; stored documents otherwise stay raw bytes and round-trip byte-for-byte without re-encode).

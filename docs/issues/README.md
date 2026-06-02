@@ -9,3 +9,4 @@ cite an issue doc — only kept-current artifacts.
 | Issue | Lands | Summary |
 |---|---|---|
 | [store-lock-granularity](store-lock-granularity.md) | when profiling shows store-lock contention | Revisit per-collection locking; today one global RWMutex (correctness-first — lock granularity is perf, not parity) |
+| [decimal-update-bytes](decimal-update-bytes.md) | when a decimal128 result is stored/output ($inc/$mul/$project over decimal) | Byte-exact decimal128 (IEEE cohort/exponent) for stored results; today decimal arithmetic is value-exact (correct for comparison-observable $expr), so decimal $inc/$mul is excluded from the generator |

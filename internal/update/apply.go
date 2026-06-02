@@ -18,6 +18,8 @@ const (
 	modMin
 	modMax
 	modRename
+	modInc
+	modMul
 )
 
 // modifier is one field modification: an operator, the dotted path it targets, and its argument
@@ -99,7 +101,18 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 				"The source and target field for $rename must differ: "+path)
 		}
 		return modifier{kind: modRename, path: p, destPath: dp}, nil
-	case "$inc", "$mul", "$currentDate", "$push", "$pull", "$pullAll", "$pop", "$addToSet", "$bit":
+	case "$inc", "$mul":
+		v := decode(arg)
+		if !value.IsNumeric(v) { // arithmetic_node.cpp init: a non-numeric argument is rejected at parse
+			return modifier{}, mongoerr.Newf(mongoerr.CodeTypeMismatch,
+				"Cannot %s with non-numeric argument: {%s: %s}", op[1:], path, arg.String())
+		}
+		kind := modInc
+		if op == "$mul" {
+			kind = modMul
+		}
+		return modifier{kind: kind, path: p, arg: v}, nil
+	case "$currentDate", "$push", "$pull", "$pullAll", "$pop", "$addToSet", "$bit":
 		return modifier{}, mongoerr.Unimplemented("update operator " + op)
 	default:
 		return modifier{}, mongoerr.Newf(mongoerr.CodeFailedToParse,
@@ -118,7 +131,11 @@ func decode(rv bson.RawValue) value.Value {
 func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 	switch m.kind {
 	case modSet:
-		return setPath(doc, m.path, m.arg)
+		old, existed := getPath(doc, m.path)
+		if _, err := setPath(doc, m.path, m.arg); err != nil {
+			return false, err
+		}
+		return !existed || !value.SameStored(old, m.arg), nil // modified iff the stored value actually changes
 	case modSetOnInsert:
 		if !isInsert {
 			return false, nil
@@ -146,6 +163,44 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 			return false, err
 		}
 		return true, nil
+	case modInc:
+		// arithmetic_node.cpp: $inc on a missing field sets it to the increment; on an existing numeric
+		// field it adds (commutatively); a non-numeric field is a TypeMismatch. nModified follows the
+		// store's byte comparison (a $inc by 0 that preserves the type is a no-op).
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return setPath(doc, m.path, m.arg)
+		}
+		if !value.IsNumeric(cur) {
+			return false, mongoerr.New(mongoerr.CodeTypeMismatch, "Cannot apply $inc to a value of non-numeric type")
+		}
+		res, ok := value.SafeAdd(cur, m.arg)
+		if !ok { // SafeNum int64 overflow → invalid → "Failed to apply" (the doc is left unchanged)
+			return false, mongoerr.New(mongoerr.CodeBadValue, "Failed to apply $inc operations to current value")
+		}
+		if _, err := setPath(doc, m.path, res); err != nil {
+			return false, err
+		}
+		return !value.Identical(res, cur), nil // SafeNum::isIdentical: NaN-over-NaN is a modification
+	case modMul:
+		// $mul on a missing field sets it to (factor × 0), typed by the multiplication (arithmetic_node.cpp
+		// setValueForNewElement); on an existing numeric field it multiplies; a non-numeric field errors.
+		cur, found := getPath(doc, m.path)
+		if !found {
+			created, _ := value.SafeMul(m.arg, value.Int32(0)) // factor × 0, typed by the multiplication
+			return setPath(doc, m.path, created)
+		}
+		if !value.IsNumeric(cur) {
+			return false, mongoerr.New(mongoerr.CodeTypeMismatch, "Cannot apply $mul to a value of non-numeric type")
+		}
+		res, ok := value.SafeMul(cur, m.arg)
+		if !ok {
+			return false, mongoerr.New(mongoerr.CodeBadValue, "Failed to apply $mul operations to current value")
+		}
+		if _, err := setPath(doc, m.path, res); err != nil {
+			return false, err
+		}
+		return !value.Identical(res, cur), nil
 	}
 	return false, nil
 }

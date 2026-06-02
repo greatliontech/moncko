@@ -121,9 +121,8 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 		}
 		return m.Matches(doc)
 	}
-	apply := func(doc *value.Document) error {
-		_, e := upd.Apply(doc, false)
-		return e
+	apply := func(doc *value.Document) (bool, error) {
+		return upd.Apply(doc, false) // returns the authoritative "modified" flag (per-operator semantics)
 	}
 	mkInsert := func() (bson.Raw, error) {
 		seed := equalitySeed(st.q)
