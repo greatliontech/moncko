@@ -242,6 +242,26 @@ const (
 	CodeFilterLimitNotInt   Code = 327391 // $filter limit must be a 32-bit integral value
 	CodeFilterLimitNotPos   Code = 327392 // $filter limit must be greater than 0
 
+	// math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig — expression.cpp,
+	// expression_trigonometric.h). Classic codes, verified identical on the SBE aggregate path (probe).
+	// Decimal arguments are loud-unimplemented (docs/issues/decimal-math-ops.md): the decimal128
+	// transcendental/quantize functions mongod uses have no Go/driver equivalent.
+	CodeMathNonNumeric  Code = 28765 // a single-numeric-arg op given a non-numeric type
+	CodeAbsLongMin      Code = 28680 // can't take $abs of long long min
+	CodeSqrtNegative    Code = 28714 // $sqrt's argument must be >= 0
+	CodeLnNonPositive   Code = 28766 // $ln's argument must be a positive number
+	CodeLog10NonPos     Code = 28761 // $log10's argument must be a positive number
+	CodeLogArgNonNum    Code = 28756 // $log's argument must be numeric
+	CodeLogBaseNonNum   Code = 28757 // $log's base must be numeric
+	CodeLogArgNonPos    Code = 28758 // $log's argument must be a positive number
+	CodeLogBaseInvalid  Code = 28759 // $log's base must be a positive number not equal to 1
+	CodePowBaseNonNum   Code = 28762 // $pow's base must be numeric
+	CodePowExpNonNum    Code = 28763 // $pow's exponent must be numeric
+	CodePowZeroNegExp   Code = 28764 // $pow cannot take a base of 0 and a negative exponent
+	CodeTrigOutOfBounds Code = 50989 // a bounded trig op's argument is out of its domain
+	CodeTwoNumericArg1  Code = 51044 // a two-numeric-arg op's first argument is non-numeric
+	CodeTwoNumericArg2  Code = 51045 // a two-numeric-arg op's second argument is non-numeric
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

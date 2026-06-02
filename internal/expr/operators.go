@@ -81,6 +81,24 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseArrayToObject(rv, pc)
 	case "$regexMatch":
 		return parseRegexMatch(rv, pc)
+	case "$abs":
+		return parseSingleNumeric("$abs", absNumeric)(rv, pc)
+	case "$ceil":
+		return parseSingleNumeric("$ceil", ceilNumeric)(rv, pc)
+	case "$floor":
+		return parseSingleNumeric("$floor", floorNumeric)(rv, pc)
+	case "$sqrt":
+		return parseSingleNumeric("$sqrt", sqrtNumeric)(rv, pc)
+	case "$exp":
+		return parseSingleNumeric("$exp", expNumeric)(rv, pc)
+	case "$ln":
+		return parseSingleNumeric("$ln", lnNumeric)(rv, pc)
+	case "$log10":
+		return parseSingleNumeric("$log10", log10Numeric)(rv, pc)
+	case "$log":
+		return parseLog(rv, pc)
+	case "$pow":
+		return parsePow(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -760,22 +778,22 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"abs": true, "acos": true, "acosh": true,
+	"acos": true, "acosh": true,
 	"asin": true, "asinh": true, "atan": true, "atan2": true,
 	"atanh": true, "binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
-	"bsonSize": true, "ceil": true, "concat": true, "convert": true, "cos": true,
+	"bsonSize": true, "concat": true, "convert": true, "cos": true,
 	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
-	"degreesToRadians": true, "exp": true, "expr": true,
-	"floor": true, "function": true, "getField": true, "hour": true, "indexOfArray": true,
+	"degreesToRadians": true, "expr": true,
+	"function": true, "getField": true, "hour": true, "indexOfArray": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
-	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
+	"isoWeekYear": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
-	"pow": true, "radiansToDegrees": true, "rand": true, "range": true,
+	"radiansToDegrees": true, "rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
 	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true, "sin": true, "sinh": true,
-	"slice": true, "sortArray": true, "split": true, "sqrt": true, "strcasecmp": true,
+	"slice": true, "sortArray": true, "split": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
 	"tan": true, "tanh": true, "toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,

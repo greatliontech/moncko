@@ -77,7 +77,8 @@ func createIntOrLong(n int64) Value {
 	return Int64(n)
 }
 
-// addOverflow / subOverflow / mulOverflow report signed int64 overflow (mongod's overflow:: helpers).
+// addOverflow / subOverflow / MulOverflow report signed int64 overflow (mongod's overflow:: helpers).
+// MulOverflow is exported for the $pow expression's integer exponentiation-by-squaring.
 func addOverflow(a, b int64) (int64, bool) {
 	s := a + b
 	if (a^s) < 0 && (b^s) < 0 {
@@ -94,7 +95,7 @@ func subOverflow(a, b int64) (int64, bool) {
 	return d, false
 }
 
-func mulOverflow(a, b int64) (int64, bool) {
+func MulOverflow(a, b int64) (int64, bool) {
 	if a == 0 || b == 0 {
 		return 0, false
 	}
@@ -171,7 +172,7 @@ func MultiplyNumeric(vals []Value) Value {
 		d := toDouble(v)
 		doubleProd *= d
 		if widest != 3 {
-			p, of := mulOverflow(longProd, toLong(v))
+			p, of := MulOverflow(longProd, toLong(v))
 			if math.IsInf(d, 0) || math.IsNaN(d) || of {
 				widest = 3 // abandon the integer product
 			} else {
@@ -278,7 +279,7 @@ func SafeMul(a, b Value) (Value, bool) {
 	case ra == 1 && rb == 1: // int32 * int32: product fits int64, then int32-if-fits-else-int64
 		return createIntOrLong(toLong(a) * toLong(b)), true
 	default:
-		p, of := mulOverflow(toLong(a), toLong(b))
+		p, of := MulOverflow(toLong(a), toLong(b))
 		if of {
 			return nil, false
 		}

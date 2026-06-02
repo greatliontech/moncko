@@ -243,8 +243,14 @@ func valLogicalEqual(a, b bson.RawValue) bool {
 func valApproxEqual(a, b bson.RawValue) bool {
 	if a.Type == bson.TypeDouble && b.Type == bson.TypeDouble {
 		x, y := a.Double(), b.Double()
+		if x == y { // exact, including matching ±Inf and +0/-0 (where the tolerance below would be NaN/Inf)
+			return true
+		}
 		if math.IsNaN(x) && math.IsNaN(y) {
 			return true
+		}
+		if math.IsInf(x, 0) || math.IsInf(y, 0) {
+			return false // a non-matching infinity (incl. +Inf vs -Inf, or Inf vs finite) is a real difference
 		}
 		return math.Abs(x-y) <= 1e-9*(1+math.Max(math.Abs(x), math.Abs(y)))
 	}
@@ -2136,6 +2142,114 @@ func TestDiffArithmeticRapid(t *testing.T) {
 		cmp := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte"}).Draw(t, "cmp")
 		filter := exprD(bD(bE(cmp, bson.A{genArith(t, 3), genArith(t, 3)})))
 		seedAndCompareIn(t, b, coll, docs, filter, byID)
+	})
+}
+
+// --- math operators ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow) differential ---
+
+// genMathNum draws an int32/int64/double for a math operand (NO decimal — decimal math is loud-
+// unimplemented, docs/issues/decimal-math-ops.md). It spans the edges: int32/int64 min/max (int64 min
+// trips $abs's 28680), NaN/±Inf/-0/fractional doubles, and small positive values (a clean $ln/$log
+// domain) plus negatives (which trip $sqrt 28714 / the log positivity codes).
+func genMathNum(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "mk") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-100, 100).Draw(t, "mi")))
+	case 1:
+		return value.Int32(math.MinInt32)
+	case 2:
+		return value.Int64(int64(rapid.IntRange(-100, 100).Draw(t, "ml")))
+	case 3:
+		return value.Int64(math.MinInt64) // $abs → 28680
+	case 4:
+		return value.Int64(math.MaxInt64)
+	case 5:
+		return value.Double(genFloat(t)) // incl NaN/±Inf/-0
+	case 6:
+		return value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "mf")) + 0.5)
+	case 7:
+		return value.Double(float64(rapid.IntRange(1, 20).Draw(t, "mp"))) // positive
+	default:
+		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "ms")))
+	}
+}
+
+// genMathField draws a math-corpus field: numeric, null, missing, or a non-numeric string (→ 28765).
+func genMathField(t *rapid.T, label string) (value.Value, bool) {
+	switch rapid.IntRange(0, 7).Draw(t, label) {
+	case 0:
+		return nil, false // missing
+	case 1:
+		return value.Null{}, true
+	case 2:
+		return value.Str(rapid.SampledFrom([]string{"x", "5"}).Draw(t, label+"s")), true // non-numeric
+	default:
+		return genMathNum(t), true
+	}
+}
+
+func genMathDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	if v, ok := genMathField(t, "n"); ok {
+		d.Set("n", v)
+	}
+	if v, ok := genMathField(t, "m"); ok {
+		d.Set("m", v)
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genMathSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 8).Draw(t, "mop") {
+	case 0:
+		return bD(bE("r", bD(bE("$abs", "$n"))))
+	case 1:
+		return bD(bE("r", bD(bE("$ceil", "$n"))))
+	case 2:
+		return bD(bE("r", bD(bE("$floor", "$n"))))
+	case 3:
+		return bD(bE("r", bD(bE("$sqrt", "$n"))))
+	case 4:
+		return bD(bE("r", bD(bE("$exp", "$n"))))
+	case 5:
+		return bD(bE("r", bD(bE("$ln", "$n"))))
+	case 6:
+		return bD(bE("r", bD(bE("$log10", "$n"))))
+	case 7:
+		return bD(bE("r", bD(bE("$log", bson.A{"$n", "$m"}))))
+	default:
+		return bD(bE("r", bD(bE("$pow", bson.A{"$n", "$m"}))))
+	}
+}
+
+// TestDiffMathRapid: a random math expression over int/long/double operands must agree with the oracle
+// on the result (type-preservation for $abs/$ceil/$floor, double results for the transcendentals, the
+// $pow integer-result rule) within a double tolerance (libm vs Go math), or on the argument/domain
+// error code (28765/28680/28714/28766/28761/28756-28759/28762-28764). A leading $sort fixes the stream
+// so a content-dependent error code is deterministic. Decimal is excluded (decimal-math-ops.md).
+func TestDiffMathRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genMathDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genMathSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
