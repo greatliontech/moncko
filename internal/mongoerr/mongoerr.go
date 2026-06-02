@@ -56,6 +56,14 @@ const (
 	CodeCountFieldNul    Code = 40159 // $count field cannot contain a NUL
 	CodeCountFieldDot    Code = 40160 // $count field cannot contain '.'
 
+	// $addFields/$set (+ the shared projection-spec validator — add_fields_projection_executor.cpp,
+	// document_source_add_fields.cpp).
+	CodeProjectSpecNotObject Code = 40272 // a $addFields/$set/$project spec must be an object
+	CodeProjectPathConflict  Code = 40176 // specification contains two conflicting paths (e.g. 'a' and 'a.b')
+	CodeProjectExprOneField  Code = 40181 // an expression specification must contain exactly one field
+	CodeProjectDottedSubObj  Code = 40183 // cannot use a dotted field name in a sub-object
+	CodeFieldPathEmpty       Code = 15998 // FieldPath field names may not be empty strings
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'

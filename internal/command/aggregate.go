@@ -94,7 +94,10 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 
 // implementedStages are the pipeline stages moncko executes (the rest of the real stages loud-fail via
 // knownStages, and an unregistered name is 40324).
-var implementedStages = map[string]bool{"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true}
+var implementedStages = map[string]bool{
+	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
+	"$addFields": true, "$set": true,
+}
 
 func parseStage(stageObj bson.Raw) (stageFn, error) {
 	fields, err := stageObj.Elements()
@@ -159,6 +162,15 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			dst, _ = bsoncore.AppendDocumentEnd(dst, idx)
 			return []bson.Raw{bson.Raw(dst)}, nil
 		}, nil
+	case "$addFields", "$set":
+		if spec.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.Newf(mongoerr.CodeProjectSpecNotObject, "%s specification stage must be an object", name)
+		}
+		exec, err := parseAddFields(subDocOf(spec))
+		if err != nil {
+			return nil, err
+		}
+		return exec.stage, nil
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -233,7 +245,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$project": true, "$addFields": true, "$set": true, "$unset": true, "$replaceRoot": true,
+	"$project": true, "$unset": true, "$replaceRoot": true,
 	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true, "$group": true,
 	"$bucket": true, "$bucketAuto": true, "$unwind": true, "$lookup": true, "$graphLookup": true,
 	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,

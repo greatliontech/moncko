@@ -2178,3 +2178,124 @@ func TestDiffAggregateRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $addFields / $set differential ---
+
+// genReshapeValue mirrors genInsertableValue but builds sub-documents with DISTINCT field names
+// (d.Set collapses a repeated key instead of d.Append keeping both). Reshaping ($addFields) over a
+// document with duplicate field names exercises mongod's setField-over-duplicates behaviour, which
+// MongoDB documents as undefined (duplicate field names are unsupported) — so the reshape corpus
+// stays clear of that corner while the contractual reshape semantics (sub-document merge, implicit
+// array traversal, scalar→document replacement) are fully covered.
+func genReshapeValue(t *rapid.T, depth int) value.Value {
+	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "rleaf") != 0 {
+		return genInsertableScalar(t)
+	}
+	if rapid.Bool().Draw(t, "rarr") {
+		n := rapid.IntRange(0, 4).Draw(t, "rn")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genReshapeValue(t, depth-1)
+		}
+		return a
+	}
+	d := value.NewDocument()
+	for range rapid.IntRange(0, 4).Draw(t, "rnf") {
+		d.Set(genNestedKey(t), genReshapeValue(t, depth-1)) // Set → distinct keys
+	}
+	return d
+}
+
+// genReshapeDoc builds a distinct-key corpus document {_id, a?, b?, c?} for the reshape tests.
+func genReshapeDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range exprFields {
+		if rapid.IntRange(0, 9).Draw(t, "rpresent_"+f) != 0 {
+			d.Set(f, genReshapeValue(t, 2))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genAddFieldsValue draws a computed value for an added field: $$REMOVE (tombstone — the field is
+// removed), a non-$ sub-object {x:…,y:…} (recurses into a nested sub-specification, building a nested
+// document), or a general well-typed expression (genExpr — never errors at eval, spans the implemented
+// operator surface). genExpr produces no arithmetic, so no new decimal bytes are constructed (a copied
+// decimal field stays byte-identical) — keeping clear of docs/issues/decimal-update-bytes.md.
+func genAddFieldsValue(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "valkind") {
+	case 0:
+		return "$$REMOVE"
+	case 1:
+		return bD(bE("x", genExpr(t, 1, nil)), bE("y", genExpr(t, 1, nil)))
+	default:
+		return genExpr(t, 2, nil)
+	}
+}
+
+// genAddFieldsSpec builds a $addFields/$set specification. Each of the corpus fields a–e independently
+// gets one of: skip, set-whole (key "f"), set-nested-via-dotted-key (key "f.x" — exercises nested
+// build, implicit array traversal, and scalar→document replacement), or set-nested-via-subobject
+// ({f:{x:…}}). The per-field single choice guarantees no two paths prefix-conflict, so a valid spec
+// stays valid. Occasionally it returns a deliberately invalid spec (a non-object stage value → 40272,
+// a path conflict → 40176, a dotted sub-field → 40183, a multi-field expression → 40181) to pin the
+// parse-error codes; those are data-independent (parse IS validation).
+func genAddFieldsSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 6).Draw(t, "invalid") == 0 {
+		return rapid.SampledFrom([]any{
+			any(int32(5)), // non-object spec → 40272
+			bD(bE("a", int32(1)), bE("a.b", int32(2))),                                     // path conflict → 40176
+			bD(bE("a.b", int32(1)), bE("a", int32(2))),                                     // path conflict (reversed) → 40176
+			bD(bE("a", bD(bE("b.c", int32(1))))),                                           // dotted sub-field → 40183
+			bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("$ceil", int32(3))))), // multi-field expr → 40181
+		}).Draw(t, "badspec")
+	}
+	spec := bson.D{}
+	for _, f := range []string{"a", "b", "c", "d", "e"} {
+		switch rapid.IntRange(0, 3).Draw(t, "mode_"+f) {
+		case 1:
+			spec = append(spec, bE(f, genAddFieldsValue(t)))
+		case 2:
+			spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "sub_"+f), genAddFieldsValue(t)))
+		case 3:
+			spec = append(spec, bE(f, bD(bE("x", genExpr(t, 1, nil)))))
+			// case 0: skip this field
+		}
+	}
+	if len(spec) == 0 {
+		spec = append(spec, bE("a", genAddFieldsValue(t)))
+	}
+	return spec
+}
+
+// TestDiffAddFieldsRapid: a random $addFields/$set stage over a random corpus must produce the same
+// documents on moncko and the oracle (value-exact, field-order-insensitive — server-constructed field
+// order is a documented non-contract, testing.md §5), and an invalid spec must fail with the same
+// parse-error code. $addFields and $set are exact aliases; both are exercised. The dotted-path forms
+// drive the nested-build / array-traversal / scalar→document branches over the corpus's nested values.
+func TestDiffAddFieldsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		stage := rapid.SampledFrom([]string{"$addFields", "$set"}).Draw(t, "alias")
+		pipeline := bson.A{
+			bD(bE(stage, genAddFieldsSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic order for a clean length/zip compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

@@ -64,6 +64,16 @@ func (d *Document) Append(key string, val Value) {
 	d.fields = append(d.fields, field{key, val})
 }
 
+// Clone returns a shallow copy: a new Document with its own field slice, sharing the field VALUES.
+// Pipeline reshape stages ($addFields/$set) overlay computed fields onto a clone — they replace a
+// field's value rather than mutate it in place, so sharing the values with the input is safe and the
+// input document is left untouched (it is also the $$ROOT against which expressions evaluate).
+func (d *Document) Clone() *Document {
+	fs := make([]field, len(d.fields))
+	copy(fs, d.fields)
+	return &Document{fields: fs}
+}
+
 // All iterates the fields in order, INCLUDING tombstones (range-over-func).
 func (d *Document) All() iter.Seq2[string, Value] {
 	return func(yield func(string, Value) bool) {
