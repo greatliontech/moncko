@@ -748,6 +748,117 @@ func TestDiffEmptyTimestamp(t *testing.T) {
 	}
 }
 
+// insertOutcome is the contract-relevant projection of an insert reply: a command-level failure (ok:0)
+// with its code, or success (ok:1) with the inserted count and the per-statement write-error codes —
+// paralleling deleteOutcome/updateOutcome.
+type insertOutcome struct {
+	failed   bool
+	cmdErr   int32
+	n        int32
+	errCodes []int32
+}
+
+// runInsert sends a raw insert command (so ordered batches and explicit-_id documents the driver
+// helpers won't emit can be exercised) and projects the reply, distinguishing a command-level error
+// (ok:0), per-statement write errors (ok:1 + writeErrors, e.g. duplicate-_id 11000), and success.
+func runInsert(t failer, c *mongo.Client, coll string, docs []bson.Raw, ordered bool) insertOutcome {
+	t.Helper()
+	guardOracle(t)
+	payload := make(bson.A, len(docs))
+	for i, d := range docs {
+		payload[i] = d
+	}
+	cmd := bD(bE("insert", coll), bE("documents", payload), bE("ordered", ordered))
+	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
+	if err != nil {
+		var we mongo.WriteException
+		if errors.As(err, &we) {
+			out := insertOutcome{}
+			for _, w := range we.WriteErrors {
+				out.errCodes = append(out.errCodes, int32(w.Code))
+			}
+			return out
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return insertOutcome{failed: true, cmdErr: ce.Code}
+		}
+		fatalOp(t, "insert", err)
+		return insertOutcome{}
+	}
+	out := insertOutcome{}
+	out.n, _ = res.Lookup("n").Int32OK()
+	if arr, ok := res.Lookup("writeErrors").ArrayOK(); ok {
+		elems, _ := bson.Raw(arr).Elements()
+		for _, e := range elems {
+			doc, _ := e.Value().DocumentOK()
+			if code, ok := bson.Raw(doc).Lookup("code").Int32OK(); ok {
+				out.errCodes = append(out.errCodes, code)
+			}
+		}
+	}
+	return out
+}
+
+func compareInsertOutcome(t failer, oracle, moncko insertOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("insert command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
+		return
+	}
+	if oracle.failed {
+		if oracle.cmdErr != moncko.cmdErr {
+			t.Errorf("insert command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
+		}
+		return
+	}
+	if oracle.n != moncko.n {
+		t.Errorf("nInserted differs: oracle=%d moncko=%d", oracle.n, moncko.n)
+	}
+	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
+		t.Errorf("insert writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
+	}
+}
+
+// TestDiffInsertRapid: a random batch of insertable documents (explicit Int32 _id drawn from a small
+// range so intra-batch and cross-batch duplicate-_id collisions occur, plus random insertable-value
+// fields) must agree on moncko and the oracle on the insert outcome (inserted count + the per-statement
+// 11000 duplicate-key write errors, for both ordered and unordered batches) AND on the resulting stored
+// documents byte-exact. This drives the whole value-kind space through the insert→find round-trip
+// (byte-fidelity through the server, §5 byteExact) far past the single-field ordering corpus, and pins
+// the ordered/unordered duplicate-key semantics. rapid shrinks any divergence to a minimal batch.
+func TestDiffInsertRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(rapid.IntRange(0, 4).Draw(t, "id"))))
+			for _, f := range []string{"a", "b"} {
+				if rapid.Bool().Draw(t, "has_"+f) {
+					d.Set(f, genInsertableValue(t, 2))
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		ordered := rapid.Bool().Draw(t, "ordered")
+		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
+		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
+		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	})
+}
+
 // deleteOutcome is the contract-relevant projection of a delete reply: a command-level failure (ok:0)
 // with its code, or success (ok:1) with the deleted count and the per-statement write-error codes.
 type deleteOutcome struct {
