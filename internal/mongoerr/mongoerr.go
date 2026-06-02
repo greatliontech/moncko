@@ -370,6 +370,11 @@ const (
 	CodeSubstrCPStartNeg      Code = 34455 // starting index is negative
 	CodeSubstrCPBadUTF8       Code = 34456 // malformed UTF-8 met while walking code points (34456-34459)
 
+	// $split (ExpressionSplit). Byte-wise split on a non-empty separator; nullish args → null.
+	CodeSplitInputType Code = 40085 // $split first argument is not a string
+	CodeSplitSepType   Code = 40086 // $split separator is not a string
+	CodeSplitEmptySep  Code = 40087 // $split separator is empty
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

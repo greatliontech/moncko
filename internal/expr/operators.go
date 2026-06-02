@@ -125,6 +125,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSubstrBytes("$substrBytes")(rv, pc)
 	case "$substrCP":
 		return parseSubstrCP(rv, pc)
+	case "$split":
+		return parseSplit(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -880,7 +882,6 @@ var unimplementedExprOps = map[string]bool{
 	"regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"rtrim": true, "second": true,
 	"setField": true,
-	"split":    true,
 	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,

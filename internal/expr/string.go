@@ -488,3 +488,58 @@ func parseSubstrCP(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	}
 	return &substrCPExpr{args: args}, nil
 }
+
+// splitExpr is $split (ExpressionSplit): splits the input string on every occurrence of a non-empty
+// separator and returns the array of pieces. Either argument being nullish yields null (checked before
+// the type checks); a non-string input/separator errors (40085/40086); an empty separator errors
+// (40087). The split is byte-wise (std::search), matching strings.Split — a trailing separator yields a
+// trailing "", and no match yields a one-element array of the whole string.
+type splitExpr struct {
+	args []Expr
+}
+
+func (*splitExpr) isExpr() {}
+
+func (e *splitExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	in, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sep, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(in) || isNullish(sep) {
+		return value.Null{}, nil
+	}
+	is, ok := in.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSplitInputType, "$split requires an expression that evaluates to a string as a first argument, found: %s", typeName(in))
+	}
+	ss, ok := sep.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSplitSepType, "$split requires an expression that evaluates to a string as a second argument, found: %s", typeName(sep))
+	}
+	if ss == "" {
+		return nil, mongoerr.New(mongoerr.CodeSplitEmptySep, "$split requires a non-empty separator")
+	}
+	parts := strings.Split(string(is), string(ss))
+	out := make(value.Array, len(parts))
+	for i, p := range parts {
+		out[i] = value.Str(p)
+	}
+	return out, nil
+}
+
+func (e *splitExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func parseSplit(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 2 {
+		return nil, arityErr("$split", 2, len(args))
+	}
+	return &splitExpr{args: args}, nil
+}

@@ -2907,6 +2907,44 @@ func TestDiffSubstrRapid(t *testing.T) {
 	})
 }
 
+// TestDiffSplitRapid: $split (byte-wise split on a non-empty separator → array of pieces; either nullish
+// arg → null; non-string input/separator → 40085/40086; empty separator → 40087) must agree with the
+// oracle byte-for-byte (array value + error code). The corpus mixes strings with/without the separator,
+// multibyte strings (byte-wise split), trailing/leading/empty pieces, numbers (→ 40085/40086), and null.
+func TestDiffSplitRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genStrFieldV(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		input := rapid.SampledFrom([]any{"$a", "a,b,c", "a,,b", ",x,", "héllo", "noSep", ""}).Draw(t, "spin")
+		sep := rapid.SampledFrom([]any{",", "l", "x", "", "$a", int32(3), nil}).Draw(t, "spsep")
+		expr := bD(bE("$split", bson.A{input, sep}))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to
