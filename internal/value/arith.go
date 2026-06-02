@@ -40,9 +40,9 @@ func numRank(v Value) int {
 // AddState/MultiplyState decimal conversion (Decimal128(longTotal) / Decimal128(doubleTotal)).
 func runningDecimal(widest int, longTotal int64, doubleTotal float64) Value {
 	if widest == 3 {
-		return decValue(toDecNum(Double(doubleTotal)))
+		return fromEric(numToEric(Double(doubleTotal)))
 	}
-	return decValue(toDecNum(Int64(longTotal)))
+	return fromEric(numToEric(Int64(longTotal)))
 }
 
 func toLong(v Value) int64 {

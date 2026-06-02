@@ -5,22 +5,160 @@ import (
 	"math/big"
 	"strconv"
 
+	eric "github.com/ericlagergren/decimal"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Decimal128 arithmetic over math/big, reproducing mongod's results on the contract-relevant projection
-// (the value, compared via big.Rat — not the exact cohort/exponent of the encoding). mongod's Decimal128
-// wraps Intel's BID library (src/mongo/platform/decimal128.cpp); each rule here is grounded in that
-// source, not inferred:
-//   - finite +,-,*,/ round to 34 significant digits round-ties-to-even (the Decimal128 default
-//     RoundingMode kRoundTiesToEven) — computed here as an exact rational then rounded once (decFromRat);
-//   - a double operand is coerced at 15 significant digits ties-to-even (coerceToDecimal →
-//     Decimal128(double, kRoundTo15Digits, kRoundTiesToEven)) — strconv FormatFloat 'g' 15;
-//   - modulo is bid128_fmod (quotient truncated toward zero, exact remainder with the dividend's sign);
-//   - NaN/Infinity propagate per IEEE; divide/modulo by a finite zero is the caller's command error.
-// The variadic accumulators (AddNumeric/MultiplyNumeric) round per step, as AddState/MultiplyState do.
+// Decimal128 arithmetic via github.com/ericlagergren/decimal under Context128 (34 significant digits,
+// round-ties-to-even — mongod's decimal128 default). moncko stores decimals as raw BID bits
+// (Decimal{H,L}); arithmetic converts to a *eric.Big at the boundary through the canonical decimal
+// STRING (the bson driver is the BID codec — {H,L} <-> string is byte-faithful and cohort-preserving),
+// operates, and converts back. ericlagergren preserves the IEEE result cohort (coefficient AND
+// exponent) for +,-,*,/, so the re-encoded bytes match mongod's Intel-BID result byte-for-byte. A
+// double operand is coerced at 15 significant digits (mongod's coerceToDecimal, Decimal128(double,
+// kRoundTo15Digits)); int/long convert exactly. The variadic accumulators round per step, as
+// AddState/MultiplyState do.
+//
+// Not all decimal ops live here: the transcendental MATH ops are in decimal_math.go, and decimal
+// trigonometric functions stay loud-unimplemented (ericlagergren's trig is 1 ULP off mongod —
+// docs/issues/decimal-math-ops.md).
 
-// decClass is the IEEE class of a numeric operand viewed as a decimal.
+// ericCtx is the decimal128 arithmetic context (eric.Context128: 34 digits, ties-to-even, GDA).
+var ericCtx = eric.Context128
+
+// decToEric converts raw BID bits to a *eric.Big via the canonical decimal string.
+func decToEric(d Decimal) *eric.Big {
+	z, _ := new(eric.Big).SetString(d.d128().String())
+	return z
+}
+
+// fromEric converts a *eric.Big back to raw BID bits, preserving the value's coefficient/exponent
+// cohort. NaN/±Inf are encoded directly (a finite value's String() is a plain numeral the bson BID
+// codec re-parses faithfully).
+func fromEric(z *eric.Big) Decimal {
+	switch {
+	case z.IsNaN(0):
+		return decConst("NaN")
+	case z.IsInf(1):
+		return decConst("Infinity")
+	case z.IsInf(-1):
+		return decConst("-Infinity")
+	}
+	d, err := bson.ParseDecimal128(z.String())
+	if err != nil {
+		return decConst("NaN")
+	}
+	h, l := d.GetBytes()
+	return Decimal{H: h, L: l}
+}
+
+func decConst(s string) Decimal {
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		panic("value: bad decimal constant " + s)
+	}
+	h, l := d.GetBytes()
+	return Decimal{H: h, L: l}
+}
+
+// numToEric coerces a numeric value to a *eric.Big, matching mongod's coerceToDecimal: int/long exact,
+// a double at 15 significant digits, a decimal unchanged. NaN/±Inf map to their decimal forms.
+func numToEric(v Value) *eric.Big {
+	switch x := v.(type) {
+	case Int32:
+		return new(eric.Big).SetMantScale(int64(x), 0)
+	case Int64:
+		return new(eric.Big).SetMantScale(int64(x), 0)
+	case Double:
+		f := float64(x)
+		switch {
+		case math.IsNaN(f):
+			return new(eric.Big).SetNaN(false)
+		case math.IsInf(f, 1):
+			return new(eric.Big).SetInf(false)
+		case math.IsInf(f, -1):
+			return new(eric.Big).SetInf(true)
+		}
+		z, _ := new(eric.Big).SetString(strconv.FormatFloat(f, 'g', 15, 64)) // 15 sig digits
+		return z
+	case Decimal:
+		return decToEric(x)
+	}
+	return new(eric.Big).SetNaN(false) // unreachable for numeric callers
+}
+
+// ericFiniteZero reports a finite ±0 (the divide/mod-by-zero command-error condition; NaN/±Inf are not
+// zero and divide per IEEE).
+func ericFiniteZero(z *eric.Big) bool {
+	return z.Sign() == 0 && !z.IsNaN(0) && !z.IsInf(0)
+}
+
+// decBinAdd/Sub/Mul/Div/Mod compute decimal128 binary operations; the bool on Div/Mod reports a finite
+// zero divisor, which the caller raises as the appropriate command error.
+
+func decBinAdd(a, b Value) Value {
+	z := new(eric.Big)
+	ericCtx.Add(z, numToEric(a), numToEric(b))
+	return fromEric(z)
+}
+
+func decBinSub(a, b Value) Value {
+	z := new(eric.Big)
+	ericCtx.Sub(z, numToEric(a), numToEric(b))
+	return fromEric(z)
+}
+
+func decBinMul(a, b Value) Value {
+	z := new(eric.Big)
+	ericCtx.Mul(z, numToEric(a), numToEric(b))
+	return fromEric(z)
+}
+
+func decBinDiv(a, b Value) (Value, bool) {
+	bb := numToEric(b)
+	if ericFiniteZero(bb) {
+		return nil, true
+	}
+	aa := numToEric(a)
+	z := new(eric.Big)
+	ericCtx.Quo(z, aa, bb)
+	// IEEE preferred exponent for an EXACT quotient is exp(a)-exp(b); the selected cohort member is the
+	// one whose exponent is closest to it. ericlagergren reduces to the shortest form (smallest scale),
+	// so when the quotient is exact we pad up to the preferred scale if it is larger (e.g. 1.50/1 → the
+	// reduced "1.5" is re-quantized to "1.50"). An inexact quotient keeps ericlagergren's 34-digit form.
+	if z.Context.Conditions&eric.Inexact == 0 && !z.IsInf(0) && !z.IsNaN(0) && z.Sign() != 0 {
+		if preferredScale := aa.Scale() - bb.Scale(); preferredScale > z.Scale() {
+			ericCtx.Quantize(z, preferredScale)
+		}
+	}
+	return fromEric(z), false
+}
+
+// decBinMod stays on math/big: ericlagergren's Context.Rem is the GDA "remainder", which signals
+// DivisionImpossible (→ NaN) when the integer quotient exceeds the 34-digit precision (e.g. 1e34 mod 1),
+// whereas mongod's bid128_fmod returns the true remainder at any magnitude. An exact rational quotient
+// truncated toward zero matches fmod at any magnitude. (The remainder is value-exact; its byte cohort
+// is the existing decimal-update-bytes deferral — unlike +,-,*,/ which are byte-exact via ericlagergren.)
+func decBinMod(a, b Value) (Value, bool) {
+	na, nb := toDecNum(a), toDecNum(b)
+	if nb.cls == decFinite && nb.r.Sign() == 0 {
+		return nil, true // modulo by a finite zero is a command error
+	}
+	if na.cls == decNaN || nb.cls == decNaN || na.cls != decFinite {
+		return decValue(decNum{cls: decNaN}), false // NaN propagates; fmod(±Inf, y) = NaN
+	}
+	if nb.cls != decFinite { // fmod(x, ±Inf) = x
+		return decValue(na), false
+	}
+	// trunc(a/b) toward zero, remainder = a - b·q (carries the dividend's sign), like fmod.
+	q := new(big.Int).Quo(new(big.Int).Mul(na.r.Num(), nb.r.Denom()),
+		new(big.Int).Mul(na.r.Denom(), nb.r.Num()))
+	rem := new(big.Rat).Sub(na.r, new(big.Rat).Mul(nb.r, new(big.Rat).SetInt(q)))
+	return decValue(decNum{cls: decFinite, r: rem}), false
+}
+
+// --- math/big decimal machinery (retained for $mod's exact-at-any-magnitude remainder) ---
+
 type decClass int
 
 const (
@@ -71,25 +209,16 @@ func toDecNum(v Value) decNum {
 	return decNum{cls: decNaN} // unreachable for numeric callers
 }
 
-func decFromString(s string) Value {
-	d, err := bson.ParseDecimal128(s)
-	if err != nil {
-		panic("value: decimal encode " + s + ": " + err.Error())
-	}
-	h, l := d.GetBytes()
-	return Decimal{H: h, L: l}
-}
-
-// decValue renders a decNum as a Decimal value: NaN/Infinity as themselves, a finite rational rounded to
-// 34 significant digits round-half-even.
+// decValue renders a decNum as a Decimal value: NaN/Infinity as themselves, a finite rational rounded
+// to 34 significant digits round-half-even.
 func decValue(n decNum) Value {
 	switch n.cls {
 	case decNaN:
-		return decFromString("NaN")
+		return decConst("NaN")
 	case decPosInf:
-		return decFromString("Infinity")
+		return decConst("Infinity")
 	case decNegInf:
-		return decFromString("-Infinity")
+		return decConst("-Infinity")
 	default:
 		return decFromRat(n.r)
 	}
@@ -106,9 +235,7 @@ func numDigits(x *big.Int) int {
 	return len(new(big.Int).Abs(x).String())
 }
 
-// floorLog10 returns floor(log10(n/d)) for positive n, d, using only non-negative powers of ten (so it
-// never trips big.Int.Exp's "negative exponent, nil modulus → 1" semantics). The digit-count estimate
-// is within one of the answer, resolved by a single comparison: n/d ≥ 10^k iff n ≥ d·10^k.
+// floorLog10 returns floor(log10(n/d)) for positive n, d, using only non-negative powers of ten.
 func floorLog10(n, d *big.Int) int {
 	k := numDigits(n) - numDigits(d)
 	var lhs, rhs *big.Int
@@ -123,17 +250,16 @@ func floorLog10(n, d *big.Int) int {
 	return k
 }
 
-// decFromRat rounds an exact rational to a 34-significant-digit decimal128 (round-half-even) and encodes
-// it — the single rounding IEEE decimal128 arithmetic applies to an exact result.
+// decFromRat rounds an exact rational to a 34-significant-digit decimal128 (round-half-even) and
+// encodes it — the single rounding IEEE decimal128 arithmetic applies to an exact result.
 func decFromRat(r *big.Rat) Value {
 	if r.Sign() == 0 {
-		return decFromString("0")
+		return decConst("0")
 	}
 	neg := r.Sign() < 0
 	n := new(big.Int).Abs(r.Num())
 	d := new(big.Int).Set(r.Denom())
-	k := floorLog10(n, d) // position of the most significant digit
-	// Scale so the 34 significant digits land as an integer coefficient: C ≈ (n/d)·10^(33-k).
+	k := floorLog10(n, d)
 	shift := 33 - k
 	numS, denS := n, d
 	if shift >= 0 {
@@ -144,13 +270,12 @@ func decFromRat(r *big.Rat) Value {
 	q := new(big.Int)
 	rem := new(big.Int)
 	q.QuoRem(numS, denS, rem)
-	// round-half-even on rem/denS
 	twoRem := new(big.Int).Lsh(rem, 1)
 	if c := twoRem.Cmp(denS); c > 0 || (c == 0 && q.Bit(0) == 1) {
 		q.Add(q, big.NewInt(1))
 	}
 	exp := k - 33
-	if numDigits(q) == 35 { // a round-up carried into a 35th digit (…9999 → 10000…)
+	if numDigits(q) == 35 {
 		q.Quo(q, bigTen)
 		exp++
 	}
@@ -158,7 +283,12 @@ func decFromRat(r *big.Rat) Value {
 	if neg {
 		s = "-" + s
 	}
-	return decFromString(s + "E" + strconv.Itoa(exp))
+	out, err := bson.ParseDecimal128(s + "E" + strconv.Itoa(exp))
+	if err != nil {
+		panic("value: decFromRat encode: " + err.Error())
+	}
+	h, l := out.GetBytes()
+	return Decimal{H: h, L: l}
 }
 
 // NumberToMs converts a numeric value to integer milliseconds for date arithmetic (mongod's
@@ -185,7 +315,8 @@ func NumberToMs(v Value) (ms int64, ok bool) {
 }
 
 // decToLongHalfEven rounds a finite decimal to the nearest int64, ties to even (Decimal128::toLong's
-// default rounding); ok=false on NaN/Inf or an out-of-int64-range magnitude.
+// default rounding); ok=false on NaN/Inf or an out-of-int64-range magnitude. (Kept on math/big — it is
+// a value→int conversion, not byte-producing arithmetic.)
 func decToLongHalfEven(d Decimal) (int64, bool) {
 	if d.IsNaN() || d.infSign() != 0 {
 		return 0, false
@@ -208,118 +339,4 @@ func decToLongHalfEven(d Decimal) (int64, bool) {
 		return 0, false
 	}
 	return q.Int64(), true
-}
-
-func (n decNum) neg() decNum {
-	switch n.cls {
-	case decPosInf:
-		return decNum{cls: decNegInf}
-	case decNegInf:
-		return decNum{cls: decPosInf}
-	case decFinite:
-		return decNum{cls: decFinite, r: new(big.Rat).Neg(n.r)}
-	default:
-		return n // NaN
-	}
-}
-
-// decBinAdd/Sub/Mul/Div/Mod compute decimal128 binary operations (mongod's Decimal128 add/subtract/
-// multiply/divide/modulo) with IEEE NaN/Inf handling; the bool on Div/Mod reports division by zero,
-// which the caller raises as the appropriate error rather than producing a value.
-
-func decAddNums(a, b decNum) decNum {
-	if a.cls == decNaN || b.cls == decNaN {
-		return decNum{cls: decNaN}
-	}
-	if a.cls != decFinite || b.cls != decFinite {
-		switch {
-		case a.cls == decFinite:
-			return b
-		case b.cls == decFinite:
-			return a
-		case a.cls == b.cls: // same infinity
-			return a
-		default: // +Inf + -Inf
-			return decNum{cls: decNaN}
-		}
-	}
-	return decNum{cls: decFinite, r: new(big.Rat).Add(a.r, b.r)}
-}
-
-func decBinAdd(a, b Value) Value { return decValue(decAddNums(toDecNum(a), toDecNum(b))) }
-func decBinSub(a, b Value) Value { return decValue(decAddNums(toDecNum(a), toDecNum(b).neg())) }
-
-func decBinMul(a, b Value) Value {
-	na, nb := toDecNum(a), toDecNum(b)
-	if na.cls == decNaN || nb.cls == decNaN {
-		return decValue(decNum{cls: decNaN})
-	}
-	aInf, bInf := na.cls != decFinite, nb.cls != decFinite
-	if aInf || bInf {
-		// 0 × Inf is NaN; otherwise Inf with the sign of the product.
-		if (aInf && nb.cls == decFinite && nb.r.Sign() == 0) || (bInf && na.cls == decFinite && na.r.Sign() == 0) {
-			return decValue(decNum{cls: decNaN})
-		}
-		if decSign(na)*decSign(nb) < 0 {
-			return decValue(decNum{cls: decNegInf})
-		}
-		return decValue(decNum{cls: decPosInf})
-	}
-	return decValue(decNum{cls: decFinite, r: new(big.Rat).Mul(na.r, nb.r)})
-}
-
-// decSign returns the sign of a decNum (+1/-1; 0 only for a finite zero) for infinity-product signing.
-func decSign(n decNum) int {
-	switch n.cls {
-	case decPosInf:
-		return 1
-	case decNegInf:
-		return -1
-	case decFinite:
-		return n.r.Sign()
-	default:
-		return 0
-	}
-}
-
-func decBinDiv(a, b Value) (Value, bool) {
-	na, nb := toDecNum(a), toDecNum(b)
-	if nb.cls == decFinite && nb.r.Sign() == 0 {
-		return nil, true // division by zero is a command error, not a value
-	}
-	if na.cls == decNaN || nb.cls == decNaN {
-		return decValue(decNum{cls: decNaN}), false
-	}
-	aInf, bInf := na.cls != decFinite, nb.cls != decFinite
-	switch {
-	case aInf && bInf:
-		return decValue(decNum{cls: decNaN}), false
-	case aInf:
-		if decSign(na)*decSign(nb) < 0 {
-			return decValue(decNum{cls: decNegInf}), false
-		}
-		return decValue(decNum{cls: decPosInf}), false
-	case bInf:
-		return decValue(decNum{cls: decFinite, r: new(big.Rat)}), false // finite / Inf = 0
-	}
-	return decValue(decNum{cls: decFinite, r: new(big.Rat).Quo(na.r, nb.r)}), false
-}
-
-func decBinMod(a, b Value) (Value, bool) {
-	na, nb := toDecNum(a), toDecNum(b)
-	if nb.cls == decFinite && nb.r.Sign() == 0 {
-		return nil, true // modulo by zero is a command error
-	}
-	if na.cls == decNaN || nb.cls == decNaN || na.cls != decFinite {
-		// NaN propagates; fmod(±Inf, y) is NaN.
-		return decValue(decNum{cls: decNaN}), false
-	}
-	if nb.cls != decFinite { // fmod(x, ±Inf) = x
-		return decValue(na), false
-	}
-	// trunc(a/b) toward zero, remainder = a - b·q (sign of the dividend), like fmod.
-	q := new(big.Int).Quo(new(big.Int).Mul(na.r.Num(), nb.r.Denom()),
-		new(big.Int).Mul(na.r.Denom(), nb.r.Num()))
-	rem := new(big.Rat).Sub(na.r, new(big.Rat).Mul(nb.r, new(big.Rat).SetInt(q)))
-	return decValue(decNum{cls: decFinite, r: rem}), false
 }
