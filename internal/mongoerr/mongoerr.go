@@ -248,6 +248,8 @@ const (
 	CodeDateUnknownOption Code = 40535 // unrecognized option in the {date, timezone} object form
 	CodeDateArrayArity    Code = 40536 // array form was given more than one element
 	CodeDateMissingDate   Code = 40539 // {date, timezone} object form omitted 'date'
+	CodeTimeZoneType      Code = 40533 // the timezone argument did not evaluate to a string
+	CodeBadTimeZone       Code = 40485 // unrecognized time zone identifier (TimeZoneDatabase::getTimeZone)
 
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField

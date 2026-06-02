@@ -3,6 +3,7 @@ package expr
 import (
 	"strings"
 	"time"
+	_ "time/tzdata" // embed the IANA tz database so zone resolution is host-independent
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
@@ -13,11 +14,14 @@ import (
 // $year $month $dayOfMonth $hour $minute $second $millisecond $dayOfWeek $dayOfYear $week
 // $isoDayOfWeek $isoWeek $isoWeekYear. Each takes a date argument (optionally inside a
 // {date, timezone} object) and reports one calendar component. mongod evaluates these through
-// timelib's UTC/local broken-down time; moncko computes the same with Go's time package. For the UTC
-// zone the two are byte-identical across the entire int64-millis range — including year 0, year
-// 10000, and the int64 extremes — so the differential needs no date-range curation (verified directly
-// against the mongo:8.0 oracle). This chunk implements the UTC zone only — a specified timezone
-// loud-fails Unimplemented until the fixed-offset / IANA resolver lands (the next chunk).
+// timelib's UTC/local broken-down time; moncko computes the same with Go's time package.
+//
+// For the UTC zone the two are byte-identical across the entire int64-millis range — including year
+// 0, year 10000, and the int64 extremes — so UTC needs no date-range curation. For a named/offset
+// zone, the offset arithmetic is byte-exact and modern-range IANA offsets match the oracle; the
+// residual gaps (pre-~1990 historical DST edges where Go's bundled tz snapshot differs from mongod's
+// timelib bundle, and identifier-set membership at IANA-version boundaries) are tracked in
+// docs/issues/date-tz-snapshot.md and bounded by the differential's curated zone/date envelope.
 //
 // Result types match mongod exactly: every component is a 32-bit int (Value(int) → NumberInt)
 // EXCEPT $isoWeekYear, whose TimeZone::isoYear returns long long → NumberLong.
@@ -100,13 +104,71 @@ func coerceToDateMillis(v value.Value) (int64, error) {
 	}
 }
 
-// dateExtractExpr is one date component operator: a date argument, an optional timezone argument,
-// and the component function. With no timezone the zone is UTC.
+// parseUtcOffset is TimeZoneDatabase::parseUtcOffset verbatim: a UTC offset spelled ±HH, ±HHMM, or
+// ±HH:MM (digits only, exact lengths), returned as a signed second count. Minutes/hours are NOT
+// range-checked (matching mongod): "+0560" is 5h60m and "+99:99" is 99h99m. Any other shape is not an
+// offset.
+func parseUtcOffset(spec string) (int, bool) {
+	if spec == "" || (spec[0] != '+' && spec[0] != '-') {
+		return 0, false
+	}
+	bias := 1
+	if spec[0] == '-' {
+		bias = -1
+	}
+	allDigits := func(s string) bool {
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return len(s) > 0
+	}
+	switch {
+	case len(spec) == 3 && allDigits(spec[1:3]): // ±HH
+		h := int(spec[1]-'0')*10 + int(spec[2]-'0')
+		return bias * h * 3600, true
+	case len(spec) == 5 && allDigits(spec[1:5]): // ±HHMM
+		v := int(spec[1]-'0')*1000 + int(spec[2]-'0')*100 + int(spec[3]-'0')*10 + int(spec[4]-'0')
+		return bias*(v/100)*3600 + bias*(v%100)*60, true
+	case len(spec) == 6 && allDigits(spec[1:3]) && spec[3] == ':' && allDigits(spec[4:6]): // ±HH:MM
+		h := int(spec[1]-'0')*10 + int(spec[2]-'0')
+		m := int(spec[4]-'0')*10 + int(spec[5]-'0')
+		return bias*h*3600 + bias*m*60, true
+	}
+	return 0, false
+}
+
+// resolveTimeZone is TimeZoneDatabase::getTimeZone: a UTC-offset spec or a named IANA zone, else the
+// 40485 error. Go's time.LoadLocation has non-timelib special cases — "" → UTC and "Local" → the host
+// zone — which mongod rejects, so they are guarded to 40485 to keep resolution host-independent.
+func resolveTimeZone(id string) (*time.Location, error) {
+	if off, ok := parseUtcOffset(id); ok {
+		return time.FixedZone(id, off), nil
+	}
+	if id == "" || id == "Local" {
+		return nil, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
+	}
+	loc, err := time.LoadLocation(id)
+	if err != nil {
+		return nil, mongoerr.Newf(mongoerr.CodeBadTimeZone, "unrecognized time zone identifier: \"%s\"", id)
+	}
+	return loc, nil
+}
+
+// dateExtractExpr is one date component operator: a date argument, an optional timezone argument, and
+// the component function. With no timezone argument the zone is UTC. A constant timezone is resolved
+// once at Optimize (so a bad constant zone errors at parse, like mongod's optimize-time resolution),
+// captured in the tzConst* fields; a dynamic timezone is resolved per Eval.
 type dateExtractExpr struct {
 	op   string
 	fn   dateComponent
 	date Expr
 	tz   Expr // nil if no timezone argument was given
+
+	tzConstResolved bool           // tz was a constant and has been resolved at Optimize
+	tzConstLoc      *time.Location // the resolved constant zone (nil when tzConstNullish)
+	tzConstNullish  bool           // the constant timezone evaluated to nullish → result is null
 }
 
 func (*dateExtractExpr) isExpr() {}
@@ -123,12 +185,50 @@ func (e *dateExtractExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.tz != nil {
-		// Fixed-offset and IANA timezones land in the next chunk; loud-fail until then rather than
-		// silently treating a specified zone as UTC (which would be a wrong result).
-		return nil, mongoerr.Unimplemented(e.op + " with a timezone argument")
+	loc, null, err := e.resolveZone(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return e.fn(time.UnixMilli(millis).UTC(), millis), nil
+	if null {
+		return value.Null{}, nil // a nullish timezone yields null (mongod's makeTimeZone → none)
+	}
+	return e.fn(time.UnixMilli(millis).In(loc), millis), nil
+}
+
+// resolveZone returns the target zone for this evaluation. (UTC if no timezone; the pre-resolved
+// constant zone; else the per-eval dynamic resolution.) The bool reports a nullish timezone (→ null).
+func (e *dateExtractExpr) resolveZone(ctx *EvalCtx) (*time.Location, bool, error) {
+	switch {
+	case e.tz == nil:
+		return time.UTC, false, nil
+	case e.tzConstResolved:
+		return e.tzConstLoc, e.tzConstNullish, nil
+	default:
+		tv, err := e.tz.Eval(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		return resolveZoneValue(e.op, tv)
+	}
+}
+
+// resolveZoneValue maps an evaluated timezone value to a zone: nullish → null result; a non-string is
+// the 40533 error; a string resolves via resolveTimeZone (40485 if unrecognized). This is mongod's
+// makeTimeZone body.
+func resolveZoneValue(op string, tv value.Value) (*time.Location, bool, error) {
+	if isNullish(tv) {
+		return nil, true, nil
+	}
+	s, ok := tv.(value.Str)
+	if !ok {
+		return nil, false, mongoerr.Newf(mongoerr.CodeTimeZoneType,
+			"%s requires a string for the timezone argument, but was given a %s", op, typeName(tv))
+	}
+	loc, err := resolveTimeZone(string(s))
+	if err != nil {
+		return nil, false, err
+	}
+	return loc, false, nil
 }
 
 func (e *dateExtractExpr) Optimize() (Expr, error) {
@@ -143,10 +243,20 @@ func (e *dateExtractExpr) Optimize() (Expr, error) {
 			return nil, err
 		}
 		e.tz = tze
+		// A constant timezone is resolved once, here, so a bad constant zone (40485) or a non-string
+		// constant (40533) surfaces at parse — matching mongod resolving _parsedTimeZone in optimize
+		// (and so erroring even over an empty collection).
+		if c, ok := e.tz.(*constant); ok {
+			loc, null, err := resolveZoneValue(e.op, c.v)
+			if err != nil {
+				return nil, err
+			}
+			e.tzConstResolved, e.tzConstLoc, e.tzConstNullish = true, loc, null
+		}
 	}
-	// Fold to a constant when every argument is constant (DateExpressionAcceptingTimeZone::optimize's
-	// all-null-or-constant case); surfaces a constant date's type error — or the timezone loud-fail —
-	// at parse time.
+	// Fold to a constant when the date is constant and the timezone is absent or constant
+	// (DateExpressionAcceptingTimeZone::optimize's all-null-or-constant case); surfaces a constant
+	// date's type error at parse.
 	if isConst(e.date) && (e.tz == nil || isConst(e.tz)) {
 		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
 		if err != nil {

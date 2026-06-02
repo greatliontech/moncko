@@ -7584,3 +7584,112 @@ func TestDiffDateExtractorsRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// dateTZGood is the curated, oracle-verified set of timezone identifiers (UTC/GMT aliases, the legacy
+// abbreviation zones, IANA region zones across all continents incl. half-/45-min and 30-min-DST zones,
+// Etc/GMT±N with POSIX sign, and UTC-offset specs incl. the unusual ±HHMM minute-overflow and a huge
+// offset) that Go's time package and mongod's timelib resolve identically over dates ≥ 1990
+// (docs/issues/date-tz-snapshot.md). dateTZBad is identifiers both reject with 40485.
+var dateTZGood = []string{
+	"UTC", "GMT", "Etc/UTC", "Zulu", "Universal", "Etc/GMT+5", "Etc/GMT-5", "Etc/GMT+12",
+	"US/Eastern", "US/Pacific", "GB", "EST", "CET", "MET", "WET", "PRC", "Japan",
+	"America/New_York", "America/Los_Angeles", "America/Sao_Paulo", "America/Argentina/Buenos_Aires",
+	"America/St_Johns", "America/Ciudad_Juarez", "America/Nuuk",
+	"Europe/London", "Europe/Paris", "Europe/Moscow", "Europe/Kyiv", "Europe/Lisbon",
+	"Asia/Kolkata", "Asia/Kathmandu", "Asia/Tokyo", "Asia/Shanghai", "Asia/Tehran",
+	"Australia/Sydney", "Australia/Lord_Howe", "Pacific/Chatham", "Pacific/Kiritimati", "Antarctica/Troll",
+	"+05", "+0530", "+05:30", "-08", "-0800", "-08:00", "+14", "-12", "+0560", "+99:99", "+00",
+}
+var dateTZBad = []string{"America/Bogus", "Foo/Bar", "+5", "+5:30", "05:30", "GMT+5", "Z", "", "Local", "utc"}
+
+// dateTZ1990 / dateTZ2200 bound the curated date window for named-zone tz tests (millis).
+const (
+	dateTZ1990 = int64(631152000000)
+	dateTZ2200 = int64(7258118400000)
+)
+
+// genDateTZFieldV draws the doc 'tz' field for the dynamic ($tz) timezone path: a good id, a bad id
+// (40485 at eval), a non-string (40533 at eval), null (→ null), or missing (→ null).
+func genDateTZFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "tzfv") {
+	case 0, 1, 2, 3:
+		return value.Str(rapid.SampledFrom(dateTZGood).Draw(t, "tzfg"))
+	case 4:
+		return value.Str(rapid.SampledFrom(dateTZBad).Draw(t, "tzfb"))
+	case 5:
+		return value.Int32(42)
+	case 6:
+		return value.Null{}
+	default:
+		return value.Missing{}
+	}
+}
+
+// genDateTZArg draws the timezone operand for the {date, timezone} form: an inline constant (a good
+// or bad id — resolved at parse, so a bad constant errors 40485/40533 at optimize like mongod — a
+// non-string 40533, or null → null), or the dynamic field path "$tz".
+func genDateTZArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 9).Draw(t, "tzarg") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom(dateTZGood).Draw(t, "tzag")
+	case 4, 5:
+		return "$tz"
+	case 6:
+		return rapid.SampledFrom(dateTZBad).Draw(t, "tzab")
+	case 7:
+		return int32(42)
+	case 8:
+		return nil
+	default:
+		return "$tz"
+	}
+}
+
+// TestDiffDateTZRapid: the date component extractors with a {date, timezone} argument over fixed-offset
+// and IANA-named zones must agree with the oracle byte-for-byte — the component value, a nullish
+// timezone → null, the 40533 non-string-timezone error, and the 40485 unrecognized-zone error (at
+// parse for a constant zone, per-document for a dynamic $tz). Dates are curated to [1990, 2200] and
+// zones to the oracle-verified common set, the agreed-faithful envelope (docs/issues/date-tz-snapshot.md);
+// UTC and the full int64 date range are covered by TestDiffDateExtractorsRapid.
+func TestDiffDateTZRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	ops := []string{"$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
+		"$dayOfWeek", "$dayOfYear", "$week", "$isoDayOfWeek", "$isoWeek", "$isoWeekYear"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			switch rapid.IntRange(0, 9).Draw(t, "dkind") {
+			case 0:
+				d.Set("d", value.Null{}) // nullish date → null regardless of tz (exercises the short-circuit)
+			case 1:
+				// missing date → null (leave 'd' unset)
+			default:
+				d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "dt")))
+			}
+			if v := genDateTZFieldV(t); !value.IsMissing(v) {
+				d.Set("tz", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom(ops).Draw(t, "dop")
+		expr := bD(bE(op, bD(bE("date", "$d"), bE("timezone", genDateTZArg(t)))))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
