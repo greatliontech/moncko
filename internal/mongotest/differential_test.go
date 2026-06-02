@@ -6238,8 +6238,10 @@ func compareInsertBoth(t failer, b *backends, coll string, docs []bson.Raw) {
 // TestDiffUniqueIndexes: unique-index enforcement parity (ENUMERATED, bounded DDL — index builds churn
 // the oracle's WiredTiger). A unique index rejects duplicate keys on insert / update / build (code
 // 11000), treats a missing field as a null key (two missing → dup) and collides values across numeric
-// types (1 == 1.0). The indexed fields hold scalars; a multikey (array) unique index is deferred
-// (docs/issues/unique-index-multikey.md). listIndexes echoes unique:true.
+// types (1 == 1.0). A multikey (array) field generates a key per element: documents collide when their
+// element sets intersect, a within-document repeat is deduped, an empty array is undefined (distinct
+// from a missing field's null), and a compound index with two array fields in one document is
+// CannotIndexParallelArrays (171). listIndexes echoes unique:true.
 func TestDiffUniqueIndexes(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6292,6 +6294,61 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	upd := bson.A{bD(bE("q", bD(bE("_id", int32(1)))), bE("u", bD(bE("$set", bD(bE("u", int32(1)))))), bE("multi", false), bE("upsert", false))}
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
 	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+
+	abArr := func(id int, a, bv any) bson.Raw {
+		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a), bE("bv", bv)))
+		if merr != nil {
+			panic(merr)
+		}
+		return raw
+	}
+
+	// 7. multikey (array) unique index: two documents collide when their element SETS intersect, but a
+	// within-document repeated element does not self-conflict (its key set is deduped).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	compareInsertBoth(t, b, coll, []bson.Raw{
+		uDoc(0, bson.A{1, 2}), // {1,2}
+		uDoc(1, bson.A{2, 3}), // shares 2 → 11000
+		uDoc(2, bson.A{4, 5}), // disjoint → ok
+		uDoc(3, bson.A{6, 6}), // within-doc repeat → key {6}, ok
+		uDoc(4, int32(6)),     // scalar 6 collides with doc3's element 6 → 11000
+		uDoc(5, float64(4.0)), // 4.0 collides with doc2's element 4 (cross-type) → 11000
+	})
+
+	// 8. empty array → undefined (two collide), distinct from a missing field → null.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	compareInsertBoth(t, b, coll, []bson.Raw{
+		uDoc(0, bson.A{}),    // undefined
+		noUDoc(1),            // null — distinct from undefined → ok
+		uDoc(2, bson.A{}),    // undefined again → collides with doc0 → 11000
+		uDoc(3, bson.A{nil}), // [null] → key null → collides with doc1's missing→null → 11000
+	})
+
+	// 9. compound multikey with ONE array field keys on the (element, scalar) tuples.
+	reset()
+	compoundAB := uniqueSpec("a_1_bv_1", bD(bE("a", int32(1)), bE("bv", int32(1))))
+	runCreateIndexes(t, b.oracle, coll, compoundAB)
+	runCreateIndexes(t, b.moncko, coll, compoundAB)
+	compareInsertBoth(t, b, coll, []bson.Raw{
+		abArr(0, bson.A{1, 2}, 9), // {(1,9),(2,9)}
+		abArr(1, 2, 9),            // (2,9) → collides → 11000
+		abArr(2, 2, 8),            // (2,8) → disjoint → ok
+	})
+
+	// 10. compound index with TWO array fields in one document → CannotIndexParallelArrays (171).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, compoundAB)
+	runCreateIndexes(t, b.moncko, coll, compoundAB)
+	compareInsertBoth(t, b, coll, []bson.Raw{abArr(0, bson.A{1, 2}, bson.A{3, 4})})
+
+	// 11. building a unique index over a collection whose array values share an element fails (11000).
+	reset()
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, bson.A{1, 2}), uDoc(1, bson.A{2, 3})})
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
 }
 
 // --- find projection differential ---

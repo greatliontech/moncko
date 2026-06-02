@@ -728,28 +728,122 @@ func (c *collection) indexByKey(key bson.Raw) int {
 	return -1
 }
 
-// indexKeyTuple extracts a document's key values for an index's key pattern: one value.Value per key
-// field (by dotted path), with a missing field indexed as Null — the non-sparse unique-index rule
-// (two documents both missing the field share the {field: null} key and collide). An array value is
-// taken as a single key here; a true multikey (array) unique index is deferred
-// (docs/issues/unique-index-multikey.md).
-func indexKeyTuple(raw bson.Raw, keyPattern bson.Raw) []value.Value {
+// indexKeyTuples generates a document's SET of key tuples for an index's key pattern (mongod's index
+// key generation). A scalar field contributes one value; an array-valued field is MULTIKEY, contributing
+// one key per element (a missing field → null; an empty array → undefined, which is distinct from null;
+// a dotted path descends documents and expands arrays). The tuples are the cartesian product across key
+// fields, deduplicated (so a within-document repeated element does not self-conflict). Two documents
+// collide on a unique index when their tuple sets intersect (share any tuple). A document with two or
+// more array-valued key fields is "parallel arrays", which mongod cannot index (CannotIndexParallelArrays,
+// 171) — the key set cannot be a single cartesian product.
+func indexKeyTuples(raw bson.Raw, keyPattern bson.Raw) ([][]value.Value, *mongoerr.CommandError) {
 	fields, _ := keyPattern.Elements()
-	tuple := make([]value.Value, len(fields))
+	cols := make([][]value.Value, len(fields))
+	arrayCols := 0
 	for i, f := range fields {
-		rv, err := raw.LookupErr(strings.Split(f.Key(), ".")...)
-		if err != nil {
-			tuple[i] = value.Null{}
-			continue
-		}
-		v, derr := value.Decode(rv)
-		if derr != nil {
-			tuple[i] = value.Null{}
-		} else {
-			tuple[i] = v
+		vals, multikey := indexFieldKeys(raw, strings.Split(f.Key(), "."))
+		cols[i] = vals
+		if multikey {
+			arrayCols++
 		}
 	}
-	return tuple
+	if arrayCols >= 2 {
+		return nil, mongoerr.New(mongoerr.CodeCannotIndexParallelArrays,
+			"cannot index parallel arrays")
+	}
+	tuples := [][]value.Value{{}}
+	for _, col := range cols {
+		next := make([][]value.Value, 0, len(tuples)*len(col))
+		for _, tup := range tuples {
+			for _, v := range col {
+				nt := make([]value.Value, len(tup)+1)
+				copy(nt, tup)
+				nt[len(tup)] = v
+				next = append(next, nt)
+			}
+		}
+		tuples = next
+	}
+	return dedupeTuples(tuples), nil
+}
+
+// indexFieldKeys returns one index field's key value set (multikey-expanded) and whether an array was
+// traversed (for the parallel-array check). A missing field is null; an empty array is undefined
+// (value.Missing — canonical rank 0, distinct from null); a non-empty array yields a key per element.
+func indexFieldKeys(raw bson.Raw, path []string) ([]value.Value, bool) {
+	rv, err := raw.LookupErr(path[0])
+	if err != nil {
+		return []value.Value{value.Null{}}, false
+	}
+	v, derr := value.Decode(rv)
+	if derr != nil {
+		return []value.Value{value.Null{}}, false
+	}
+	return indexKeyCandidates(v, path[1:])
+}
+
+func indexKeyCandidates(v value.Value, path []string) ([]value.Value, bool) {
+	if len(path) == 0 {
+		if arr, ok := v.(value.Array); ok {
+			if len(arr) == 0 {
+				return []value.Value{value.Missing{}}, true // empty array → undefined
+			}
+			out := make([]value.Value, len(arr))
+			copy(out, arr)
+			return out, true
+		}
+		return []value.Value{v}, false
+	}
+	switch x := v.(type) {
+	case *value.Document:
+		fv, found := x.Get(path[0])
+		if !found {
+			return []value.Value{value.Null{}}, false
+		}
+		return indexKeyCandidates(fv, path[1:])
+	case value.Array:
+		if len(x) == 0 {
+			return []value.Value{value.Null{}}, true
+		}
+		var out []value.Value
+		for _, e := range x {
+			sub, _ := indexKeyCandidates(e, path)
+			out = append(out, sub...)
+		}
+		return out, true
+	default:
+		return []value.Value{value.Null{}}, false
+	}
+}
+
+// dedupeTuples removes value-equal duplicate key tuples (within-document multikey dedup).
+func dedupeTuples(tuples [][]value.Value) [][]value.Value {
+	var out [][]value.Value
+	for _, t := range tuples {
+		dup := false
+		for _, o := range out {
+			if equalKeyTuple(o, t) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// tuplesIntersect reports whether two key-tuple sets share any tuple (a unique-index collision).
+func tuplesIntersect(a, b [][]value.Value) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if equalKeyTuple(x, y) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // equalKeyTuple reports whether two index key tuples are equal by the canonical value order (so 1, 1L
@@ -774,12 +868,19 @@ func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandErr
 		if !ix.unique {
 			continue
 		}
-		key := indexKeyTuple(doc, ix.key)
+		keys, perr := indexKeyTuples(doc, ix.key)
+		if perr != nil {
+			return perr // parallel arrays in the inserted/updated document → 171
+		}
 		for i := range c.docs {
 			if i == exclude {
 				continue
 			}
-			if equalKeyTuple(indexKeyTuple(c.docs[i].raw, ix.key), key) {
+			other, oerr := indexKeyTuples(c.docs[i].raw, ix.key)
+			if oerr != nil {
+				continue // a stored doc could not have parallel arrays under this index; skip defensively
+			}
+			if tuplesIntersect(keys, other) {
 				return dupKeyErr(ix.name)
 			}
 		}
@@ -790,10 +891,17 @@ func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandErr
 // hasDupForKey reports a DuplicateKey error if any two stored documents share a key tuple for the given
 // key pattern — used to reject building a unique index over a collection that already holds duplicates.
 func (c *collection) hasDupForKey(keyPattern bson.Raw, name string) *mongoerr.CommandError {
+	tuples := make([][][]value.Value, len(c.docs))
 	for i := range c.docs {
-		ki := indexKeyTuple(c.docs[i].raw, keyPattern)
-		for j := i + 1; j < len(c.docs); j++ {
-			if equalKeyTuple(ki, indexKeyTuple(c.docs[j].raw, keyPattern)) {
+		kt, perr := indexKeyTuples(c.docs[i].raw, keyPattern)
+		if perr != nil {
+			return perr // cannot build a (unique) index over a document with parallel arrays → 171
+		}
+		tuples[i] = kt
+	}
+	for i := range tuples {
+		for j := i + 1; j < len(tuples); j++ {
+			if tuplesIntersect(tuples[i], tuples[j]) {
 				return dupKeyErr(name)
 			}
 		}
