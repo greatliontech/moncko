@@ -64,11 +64,14 @@ var accKinds = map[string]accumKind{
 	"$minN": accMinN, "$maxN": accMaxN, "$firstN": accFirstN, "$lastN": accLastN,
 }
 
+// knownAccs names the real v8.0 accumulators moncko recognises but has not implemented (loud-failed as
+// CommandNotSupported, distinct from 15952 for a genuinely unknown operator). $concatArrays/$setUnion
+// are deliberately absent: they are array EXPRESSIONS in v8.0, not accumulators (added as accumulators
+// only in a later release), so as group operators they are unknown (15952), like any other non-operator.
 var knownAccs = map[string]bool{
 	"$stdDevPop": true, "$stdDevSamp": true,
 	"$top": true, "$topN": true, "$bottom": true, "$bottomN": true,
-	"$median": true, "$percentile": true,
-	"$accumulator": true, "$concatArrays": true, "$setUnion": true,
+	"$median": true, "$percentile": true, "$accumulator": true,
 }
 
 // parseGroup compiles a $group spec: a required _id group-key expression plus zero or more

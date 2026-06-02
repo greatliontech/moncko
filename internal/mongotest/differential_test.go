@@ -2487,6 +2487,8 @@ func genGroupSpec(t *rapid.T) any {
 			bD(bE("_id", "$g"), bE("c", int32(5))),                                   // 40234 accumulator not object
 			bD(bE("_id", "$g"), bE("c", bD(bE("$sum", int32(1)), bE("$min", "$v")))), // 40238 two accumulators
 			bD(bE("_id", "$g"), bE("c", bD(bE("$nope", int32(1))))),                  // 15952 unknown accumulator
+			bD(bE("_id", "$g"), bE("c", bD(bE("$concatArrays", "$v")))),              // 15952 (array expression, not an accumulator in v8.0)
+			bD(bE("_id", "$g"), bE("c", bD(bE("$setUnion", "$v")))),                  // 15952 (likewise)
 			bD(bE("_id", "$g"), bE("c", bD(bE("$count", int32(1))))),                 // 14 $count takes no args
 		}).Draw(t, "gbad")
 	}
