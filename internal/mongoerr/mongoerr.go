@@ -79,16 +79,17 @@ const (
 	CodeUnsetNonString       Code = 31120 // $unset array must contain only string values
 
 	// $group + accumulators (document_source_group_base.cpp, accumulation_statement.cpp).
-	CodeGroupNotObject   Code = 15947 // a group's fields must be specified in an object
-	CodeGroupIdOnce      Code = 15948 // a group's _id may only be specified once
-	CodeGroupUnknownAcc  Code = 15952 // unknown group operator
-	CodeGroupNoId        Code = 15955 // a group specification must include an _id
-	CodeGroupIdInclusion Code = 17390 // $group does not support inclusion-style expressions
-	CodeAccNotObject     Code = 40234 // the field must be an accumulator object
-	CodeAccFieldDot      Code = 40235 // the field name cannot contain '.'
-	CodeAccFieldOperator Code = 40236 // the field name cannot be an operator name
-	CodeAccUnary         Code = 40237 // the accumulator is a unary operator (argument cannot be an array)
-	CodeAccOneField      Code = 40238 // the field must specify exactly one accumulator
+	CodeGroupNotObject        Code = 15947   // a group's fields must be specified in an object
+	CodeGroupIdOnce           Code = 15948   // a group's _id may only be specified once
+	CodeGroupUnknownAcc       Code = 15952   // unknown group operator
+	CodeGroupNoId             Code = 15955   // a group specification must include an _id
+	CodeGroupIdInclusion      Code = 17390   // $group does not support inclusion-style expressions
+	CodeAccNotObject          Code = 40234   // the field must be an accumulator object
+	CodeAccFieldDot           Code = 40235   // the field name cannot contain '.'
+	CodeAccFieldOperator      Code = 40236   // the field name cannot be an operator name
+	CodeAccUnary              Code = 40237   // the accumulator is a unary operator (argument cannot be an array)
+	CodeAccOneField           Code = 40238   // the field must specify exactly one accumulator
+	CodeMergeObjectsNonObject Code = 5911200 // $mergeObjects requires object inputs (the SBE $group path mongo 8.0 takes; the classic path is 40400)
 
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object

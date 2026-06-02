@@ -39,6 +39,8 @@ const (
 	accLast
 	accPush
 	accCount
+	accAddToSet
+	accMergeObjects
 )
 
 // accKinds maps an implemented accumulator name to its kind. knownAccs additionally names the real
@@ -47,10 +49,11 @@ const (
 var accKinds = map[string]accumKind{
 	"$sum": accSum, "$avg": accAvg, "$min": accMin, "$max": accMax,
 	"$first": accFirst, "$last": accLast, "$push": accPush, "$count": accCount,
+	"$addToSet": accAddToSet, "$mergeObjects": accMergeObjects,
 }
 
 var knownAccs = map[string]bool{
-	"$addToSet": true, "$mergeObjects": true, "$stdDevPop": true, "$stdDevSamp": true,
+	"$stdDevPop": true, "$stdDevSamp": true,
 	"$top": true, "$topN": true, "$bottom": true, "$bottomN": true, "$firstN": true,
 	"$lastN": true, "$minN": true, "$maxN": true, "$median": true, "$percentile": true,
 	"$accumulator": true, "$concatArrays": true, "$setUnion": true,
@@ -195,14 +198,16 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		}
 		for i, a := range g.accs {
 			if a.kind == accCount {
-				gr.accs[i].add(value.Missing{}) // count ignores its argument
+				_ = gr.accs[i].add(value.Missing{}) // count ignores its argument
 				continue
 			}
 			av, err := a.arg.Eval(ctx)
 			if err != nil {
 				return nil, err
 			}
-			gr.accs[i].add(av)
+			if err := gr.accs[i].add(av); err != nil {
+				return nil, err
+			}
 		}
 	}
 	out := make([]bson.Raw, 0, len(groups))
@@ -227,9 +232,10 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 
 // --- accumulators ---
 
-// accumulator is a per-group accumulation state.
+// accumulator is a per-group accumulation state. add returns an error only for accumulators that
+// validate their input ($mergeObjects rejects a non-object, 40400).
 type accumulator interface {
-	add(v value.Value)
+	add(v value.Value) error
 	result() value.Value
 }
 
@@ -249,6 +255,10 @@ func newAccumulator(k accumKind) accumulator {
 		return &pushAcc{}
 	case accCount:
 		return &countAcc{}
+	case accAddToSet:
+		return &addToSetAcc{}
+	case accMergeObjects:
+		return &mergeObjectsAcc{out: value.NewDocument()}
 	default:
 		return &sumAcc{}
 	}
@@ -260,10 +270,11 @@ func newAccumulator(k accumKind) accumulator {
 // decimal accumulation (docs/issues/group-sum-double-summation.md).
 type sumAcc struct{ nums []value.Value }
 
-func (a *sumAcc) add(v value.Value) {
+func (a *sumAcc) add(v value.Value) error {
 	if value.IsNumeric(v) {
 		a.nums = append(a.nums, v)
 	}
+	return nil
 }
 func (a *sumAcc) result() value.Value { return value.AddNumeric(a.nums) }
 
@@ -274,11 +285,12 @@ type avgAcc struct {
 	count int64
 }
 
-func (a *avgAcc) add(v value.Value) {
+func (a *avgAcc) add(v value.Value) error {
 	if value.IsNumeric(v) {
 		a.nums = append(a.nums, v)
 		a.count++
 	}
+	return nil
 }
 func (a *avgAcc) result() value.Value {
 	if a.count == 0 {
@@ -313,14 +325,15 @@ type minMaxAcc struct {
 	have  bool
 }
 
-func (a *minMaxAcc) add(v value.Value) {
+func (a *minMaxAcc) add(v value.Value) error {
 	if nullish(v) {
-		return
+		return nil
 	}
 	if !a.have || value.Compare(a.best, v)*a.sense >= 0 {
 		a.best = v
 		a.have = true
 	}
+	return nil
 }
 func (a *minMaxAcc) result() value.Value {
 	if !a.have {
@@ -344,11 +357,12 @@ type firstAcc struct {
 	have bool
 }
 
-func (a *firstAcc) add(v value.Value) {
+func (a *firstAcc) add(v value.Value) error {
 	if !a.have {
 		a.val = v
 		a.have = true
 	}
+	return nil
 }
 func (a *firstAcc) result() value.Value {
 	if !a.have {
@@ -359,7 +373,7 @@ func (a *firstAcc) result() value.Value {
 
 type lastAcc struct{ val value.Value }
 
-func (a *lastAcc) add(v value.Value) { a.val = v }
+func (a *lastAcc) add(v value.Value) error { a.val = v; return nil }
 func (a *lastAcc) result() value.Value {
 	if a.val == nil {
 		return value.Missing{}
@@ -371,10 +385,11 @@ func (a *lastAcc) result() value.Value {
 // dropped, per accumulator_push.cpp).
 type pushAcc struct{ arr value.Array }
 
-func (a *pushAcc) add(v value.Value) {
+func (a *pushAcc) add(v value.Value) error {
 	if !value.IsMissing(v) {
 		a.arr = append(a.arr, v)
 	}
+	return nil
 }
 func (a *pushAcc) result() value.Value {
 	if a.arr == nil {
@@ -387,10 +402,57 @@ func (a *pushAcc) result() value.Value {
 // into Int64.
 type countAcc struct{ n int64 }
 
-func (a *countAcc) add(value.Value) { a.n++ }
+func (a *countAcc) add(value.Value) error { a.n++; return nil }
 func (a *countAcc) result() value.Value {
 	if a.n <= math.MaxInt32 {
 		return value.Int32(int32(a.n))
 	}
 	return value.Int64(a.n)
 }
+
+// addToSetAcc collects the distinct non-missing inputs (dedup by the canonical value order, so 1 and
+// 1.0 are the same element; null/undefined are kept). mongod returns the set in an unspecified (hash)
+// order, so the differential must compare it order-insensitively. moncko collects first-seen order.
+type addToSetAcc struct{ arr value.Array }
+
+func (a *addToSetAcc) add(v value.Value) error {
+	if value.IsMissing(v) {
+		return nil
+	}
+	for _, e := range a.arr {
+		if value.Equal(e, v) {
+			return nil
+		}
+	}
+	a.arr = append(a.arr, v)
+	return nil
+}
+func (a *addToSetAcc) result() value.Value {
+	if a.arr == nil {
+		return value.Array{}
+	}
+	return a.arr
+}
+
+// mergeObjectsAcc merges the input documents into one (later fields override earlier; a missing field
+// is skipped, null/undefined kept). A nullish input is skipped; any other non-document input is 40400
+// (accumulator_merge_objects.cpp).
+type mergeObjectsAcc struct{ out *value.Document }
+
+func (a *mergeObjectsAcc) add(v value.Value) error {
+	if nullish(v) {
+		return nil
+	}
+	doc, ok := v.(*value.Document)
+	if !ok {
+		return mongoerr.Newf(mongoerr.CodeMergeObjectsNonObject, "$mergeObjects requires object inputs, but input is of type %T", v)
+	}
+	for k, fv := range doc.All() {
+		if value.IsMissing(fv) {
+			continue
+		}
+		a.out.Set(k, fv)
+	}
+	return nil
+}
+func (a *mergeObjectsAcc) result() value.Value { return a.out }

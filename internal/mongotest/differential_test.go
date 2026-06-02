@@ -3220,3 +3220,110 @@ func TestDiffFindProjectionRapid(t *testing.T) {
 		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts))
 	})
 }
+
+// --- $group $addToSet / $mergeObjects differential ---
+
+// genGSMDoc builds {_id, g, v, d}: g is the group key, v a scalar for $addToSet, and d a document
+// (for $mergeObjects), null/missing (skipped), or — rarely — a scalar (a 40400 error).
+func genGSMDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "gsmg"))))
+	d.Set("v", genGroupScalar(t))
+	switch rapid.IntRange(0, 5).Draw(t, "dkind") {
+	case 0:
+		// d missing
+	case 1:
+		d.Set("d", value.Null{})
+	case 2, 3, 4:
+		sub := value.NewDocument()
+		sub.Set(rapid.SampledFrom([]string{"p", "q"}).Draw(t, "dk1"), genGroupScalar(t))
+		sub.Set(rapid.SampledFrom([]string{"r", "s"}).Draw(t, "dk2"), genGroupScalar(t))
+		d.Set("d", sub)
+	default:
+		d.Set("d", genGroupScalar(t)) // a non-object → $mergeObjects 40400
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// compareGroupSet runs an aggregate on both backends and compares one accumulator field as a SET per
+// group (keyed by _id): the array is sorted by the canonical value order and compared value-wise, so
+// mongod's unspecified $addToSet order does not manufacture a divergence.
+func compareGroupSet(t *rapid.T, b *backends, cmd bson.D, field string) {
+	t.Helper()
+	run := func(c *mongo.Client) (bool, int32, map[string][]value.Value) {
+		res := runAggregate(t, c, cmd)
+		if res.failed {
+			return true, res.code, nil
+		}
+		m := make(map[string][]value.Value, len(res.docs))
+		for _, doc := range res.docs {
+			arr, _ := doc.Lookup(field).ArrayOK()
+			elems, _ := bson.Raw(arr).Elements()
+			vals := make([]value.Value, 0, len(elems))
+			for _, e := range elems {
+				v, _ := value.Decode(e.Value())
+				vals = append(vals, v)
+			}
+			slices.SortFunc(vals, func(x, y value.Value) int { return value.Compare(x, y) })
+			m[doc.Lookup("_id").String()] = vals
+		}
+		return false, 0, m
+	}
+	of, oc, om := run(b.oracle)
+	mf, mc, mm := run(b.moncko)
+	if of != mf {
+		t.Errorf("$addToSet success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
+		return
+	}
+	if of {
+		if oc != mc {
+			t.Errorf("$addToSet error code differs: oracle=%d moncko=%d", oc, mc)
+		}
+		return
+	}
+	if len(om) != len(mm) {
+		t.Errorf("$addToSet group count differs: oracle=%d moncko=%d", len(om), len(mm))
+		return
+	}
+	for id, ov := range om {
+		mv := mm[id]
+		if len(ov) != len(mv) {
+			t.Errorf("$addToSet set size for _id=%s differs: oracle=%d moncko=%d", id, len(ov), len(mv))
+			continue
+		}
+		for i := range ov {
+			if value.Compare(ov[i], mv[i]) != 0 {
+				t.Errorf("$addToSet element %d for _id=%s differs", i, id)
+				break
+			}
+		}
+	}
+}
+
+// TestDiffGroupSetMergeRapid: $addToSet (set-valued, compared order-insensitively by value) and
+// $mergeObjects (a merged document; later fields win, a missing field is skipped, a non-object input
+// is 40400) must agree with the oracle. A leading $sort by _id fixes the merge order.
+func TestDiffGroupSetMergeRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := bD(bE("$sort", bD(bE("_id", 1))))
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genGSMDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		setCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("st", bD(bE("$addToSet", "$v"))))))}), bE("cursor", bD()))
+		compareGroupSet(t, b, setCmd, "st")
+		mergeCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("mo", bD(bE("$mergeObjects", "$d")))))), byID}), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd))
+	})
+}
