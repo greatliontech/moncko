@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -887,6 +888,42 @@ func runCmd(t failer, c *mongo.Client, cmd bson.D) (bson.Raw, int32, bool) {
 // TestDiffCreateDrop: create and drop must agree on moncko and the oracle — the drop reply for an
 // existing collection ({nIndexesWas, ns, ok}), the no-op success for a nonexistent one ({ok}),
 // idempotent create, and that drop empties the collection.
+// collState is one value of the target-state dimension a create/drop case is enumerated over: the
+// collection is absent, exists-but-empty, or exists-with-documents. Crossing this dimension (rather than
+// hand-picking representative cases) is what keeps the enumeration complete over the modeled state.
+type collState int
+
+const (
+	collAbsent collState = iota
+	collEmpty
+	collWithDocs
+)
+
+func (s collState) String() string {
+	return [...]string{"absent", "empty", "withDocs"}[s]
+}
+
+// setupCollState brings coll on BOTH backends into the given state via the wire (create / create+insert),
+// so the create/drop case under test runs against an identical starting point on each.
+func setupCollState(t *testing.T, b *backends, coll string, s collState) {
+	switch s {
+	case collEmpty:
+		if _, _, ook := runCmd(t, b.oracle, bD(bE("create", coll))); !ook {
+			t.Fatalf("setup: oracle create %q failed", coll)
+		}
+		if _, _, mok := runCmd(t, b.moncko, bD(bE("create", coll))); !mok {
+			t.Fatalf("setup: moncko create %q failed", coll)
+		}
+	case collWithDocs:
+		insertBoth(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
+	}
+}
+
+// TestDiffCreateDrop enumerates create and drop over the full target-state dimension {absent, empty,
+// withDocs} rather than hand-picked examples, so the discrete create/drop semantics are covered
+// completely without a churning state machine: create is idempotent on an existing collection and drop
+// distinguishes existing (reply {nIndexesWas, ns, ok}) from absent ({ok}). Both backends must agree on
+// the reply and on the resulting (always-empty) collection.
 func TestDiffCreateDrop(t *testing.T) {
 	b := dialBackends(t)
 
@@ -918,26 +955,21 @@ func TestDiffCreateDrop(t *testing.T) {
 		}
 	}
 
-	t.Run("createThenDrop", func(t *testing.T) {
-		c := freshColl()
-		createBoth(c)
-		dropBoth(c) // existed → {nIndexesWas:1, ns, ok}
-	})
-	t.Run("dropNonexistent", func(t *testing.T) {
-		dropBoth(freshColl()) // never created → {ok}
-	})
-	t.Run("createIdempotent", func(t *testing.T) {
-		c := freshColl()
-		createBoth(c)
-		createBoth(c) // second create is a no-op success
-		dropBoth(c)
-	})
-	t.Run("dropEmptiesCollection", func(t *testing.T) {
-		c := freshColl()
-		insertBoth(t, b, c, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
-		dropBoth(c)
-		compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}))
-	})
+	for _, s := range []collState{collAbsent, collEmpty, collWithDocs} {
+		t.Run("create/"+s.String(), func(t *testing.T) {
+			c := freshColl()
+			defer dropColl(b, c)
+			setupCollState(t, b, c, s)
+			createBoth(c) // absent → creates; existing → idempotent ok:1 (mongod makes create on an existing collection a no-op success)
+		})
+		t.Run("drop/"+s.String(), func(t *testing.T) {
+			c := freshColl()
+			defer dropColl(b, c)
+			setupCollState(t, b, c, s)
+			dropBoth(c) // existing → {nIndexesWas, ns, ok}; absent → {ok}
+			compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}))
+		})
+	}
 }
 
 func mustStr(rv bson.RawValue) string { s, _ := rv.StringValueOK(); return s }
@@ -971,11 +1003,14 @@ func TestDiffUnknownField(t *testing.T) {
 	}
 }
 
-// TestDiffRename: renameCollection must move the documents and agree on the error paths (rename-to-self
-// → IllegalOperation 26→20, source missing → 26, target exists without dropTarget → 48, dropTarget
-// replaces) between moncko and the oracle. It is an admin command whose arguments are full namespaces.
-// The enumerated cases cover the discrete rename semantics precisely without the storage-engine churn a
-// high-volume rapid state machine would impose on a small, finite DDL space.
+// TestDiffRename enumerates renameCollection over the FULL cross-product of the state dimensions
+// mongod's command branches on — srcExists × dstExists × sameNs × dropTarget — rather than hand-picked
+// examples. The dimensions are grounded in rename_collection{_cmd}.cpp's validation order: the command
+// handler rejects sameNs (rename-to-self) with IllegalOperation 20 BEFORE the catalog source-existence
+// check (26), then target-exists-without-dropTarget is NamespaceExists 48, and dropTarget replaces.
+// Crossing sameNs as a dimension is exactly what makes the rename-to-self case impossible to forget. For
+// each combination both backends must agree on the reply (ok/code) and on the resulting documents in
+// both namespaces. It is an admin command whose arguments are full namespaces.
 func TestDiffRename(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
@@ -992,54 +1027,48 @@ func TestDiffRename(t *testing.T) {
 		t.Fatalf("rename: %v", err)
 		return 0, false
 	}
-	rename := func(name string, cmd bson.D) {
-		oc, ook := admin(b.oracle, cmd)
-		mc, mok := admin(b.moncko, cmd)
-		if ook != mok || oc != mc {
-			t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+
+	for _, srcExists := range []bool{false, true} {
+		for _, dstExists := range []bool{false, true} {
+			for _, sameNs := range []bool{false, true} {
+				for _, dropTarget := range []bool{false, true} {
+					// sameNs collapses dst into src (one collection), so dstExists must equal srcExists;
+					// skip the contradictory setups rather than build an impossible state.
+					if sameNs && dstExists != srcExists {
+						continue
+					}
+					name := fmt.Sprintf("src=%v/dst=%v/same=%v/drop=%v", srcExists, dstExists, sameNs, dropTarget)
+					t.Run(name, func(t *testing.T) {
+						src := freshColl()
+						dst := src
+						if !sameNs {
+							dst = freshColl()
+						}
+						defer dropColl(b, src)
+						defer dropColl(b, dst)
+						if srcExists {
+							insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
+						}
+						if dstExists && !sameNs {
+							insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
+						}
+						cmd := bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", dropTarget))
+						oc, ook := admin(b.oracle, cmd)
+						mc, mok := admin(b.moncko, cmd)
+						if ook != mok || oc != mc {
+							t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+						}
+						// The resulting documents in both namespaces must match regardless of outcome (a moved/
+						// replaced target, or both namespaces untouched after a rejected rename).
+						compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID))
+						if !sameNs {
+							compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID))
+						}
+					})
+				}
+			}
 		}
 	}
-
-	t.Run("move", func(t *testing.T) {
-		src, dst := freshColl(), freshColl()
-		defer dropColl(b, src)
-		defer dropColl(b, dst)
-		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
-		rename("move", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst)))
-		compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID)) // moved
-		compareResults(t, runFind(t, b.oracle, src, bD()), runFind(t, b.moncko, src, bD()))             // gone
-	})
-	t.Run("sourceMissing", func(t *testing.T) {
-		rename("sourceMissing", bD(bE("renameCollection", "d."+freshColl()), bE("to", "d."+freshColl())))
-	})
-	t.Run("self", func(t *testing.T) {
-		// A rename to the same namespace is IllegalOperation (20), and mongod checks it BEFORE the source
-		// existence check (rename_collection_cmd.cpp typedRun) — so it fails 20 whether or not the source
-		// exists. Both cases must agree with the oracle, which pins the command-layer ordering.
-		existing := freshColl()
-		defer dropColl(b, existing)
-		insertBoth(t, b, existing, []bson.Raw{vdoc(1, value.Int32(1))})
-		rename("selfExisting", bD(bE("renameCollection", "d."+existing), bE("to", "d."+existing)))
-		missing := freshColl()
-		rename("selfMissing", bD(bE("renameCollection", "d."+missing), bE("to", "d."+missing)))
-	})
-	t.Run("targetExists", func(t *testing.T) {
-		src, dst := freshColl(), freshColl()
-		defer dropColl(b, src)
-		defer dropColl(b, dst)
-		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
-		insertBoth(t, b, dst, []bson.Raw{vdoc(2, value.Int32(2))})
-		rename("targetExists", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst))) // no dropTarget → 48
-	})
-	t.Run("dropTarget", func(t *testing.T) {
-		src, dst := freshColl(), freshColl()
-		defer dropColl(b, src)
-		defer dropColl(b, dst)
-		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
-		insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
-		rename("dropTarget", bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", true)))
-		compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID)) // replaced with src
-	})
 }
 
 // TestDiffDropDatabase: dropDatabase removes a database (idempotent {ok}) on both backends, and the
@@ -1117,9 +1146,10 @@ func TestDiffListCollections(t *testing.T) {
 		return out
 	}
 	cases := map[string]bson.D{
-		"full":       bD(bE("listCollections", 1)),
-		"nameOnly":   bD(bE("listCollections", 1), bE("nameOnly", true)),
-		"nameFilter": bD(bE("listCollections", 1), bE("filter", bD(bE("name", "beta"))), bE("nameOnly", true)),
+		"full":              bD(bE("listCollections", 1)),
+		"nameOnly":          bD(bE("listCollections", 1), bE("nameOnly", true)),
+		"nameFilter":        bD(bE("listCollections", 1), bE("filter", bD(bE("name", "beta"))), bE("nameOnly", true)),
+		"nameFilterNoMatch": bD(bE("listCollections", 1), bE("filter", bD(bE("name", "nonesuch"))), bE("nameOnly", true)),
 	}
 	for name, cmd := range cases {
 		t.Run(name, func(t *testing.T) {
