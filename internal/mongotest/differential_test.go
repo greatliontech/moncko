@@ -2867,6 +2867,114 @@ func TestDiffRangeRapid(t *testing.T) {
 	})
 }
 
+// --- $reduce differential ---
+
+// genReduceElem draws a small $reduce input element (int/double/string/null) — a tight domain so $add /
+// $cond folds stay in range and cross-type-number behaviour is exercised.
+func genReduceElem(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "re") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "rei")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, "rel")))
+	case 2:
+		return value.Double(float64(rapid.IntRange(-3, 3).Draw(t, "red")))
+	case 3:
+		return value.Str(rapid.SampledFrom([]string{"a", "b"}).Draw(t, "res"))
+	default:
+		return value.Null{}
+	}
+}
+
+// genReduceField draws a $reduce corpus field: usually an array of small elements, sometimes a
+// non-array / null / absent value (the 40080 and null paths).
+func genReduceField(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "rfld") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return genReduceElem(t)
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "rfn")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genReduceElem(t)
+		}
+		return a
+	}
+}
+
+// genReduceIn draws the 'in' expression, combining $$value (accumulator) and $$this (element): identity,
+// last element, sum, collect-into-array, or running max — covering total folds and ones that error on a
+// type clash (both engines error identically).
+func genReduceIn(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "rin") {
+	case 0:
+		return "$$value"
+	case 1:
+		return "$$this"
+	case 2:
+		return bD(bE("$add", bson.A{"$$value", "$$this"}))
+	case 3:
+		return bD(bE("$concatArrays", bson.A{"$$value", bson.A{"$$this"}}))
+	default:
+		return bD(bE("$cond", bson.A{bD(bE("$gt", bson.A{"$$this", "$$value"})), "$$this", "$$value"}))
+	}
+}
+
+// TestDiffReduceRapid: $reduce must agree with the oracle byte-for-byte on the fold result, or on the
+// same error/null — exercising $$this/$$value binding, the empty-input (returns initialValue) and
+// nullish-input (null) / non-array (40080) paths.
+func TestDiffReduceRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genReduceField(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			d.Set("b", genReduceElem(t))
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		// input operand: usually the array field, sometimes an inline constant array / non-array.
+		var input any = "$a"
+		switch rapid.IntRange(0, 4).Draw(t, "rinput") {
+		case 0:
+			input = genSetScalarB(t) // constant non-array / null
+		case 1:
+			n := rapid.IntRange(0, 4).Draw(t, "ricn")
+			a := make(bson.A, n)
+			for i := range a {
+				a[i] = genSetScalarB(t)
+			}
+			input = a
+		}
+		// initialValue: 0, 1, [], a small scalar, or the $b field.
+		initial := rapid.SampledFrom([]any{int32(0), int32(1), bson.A{}, "$b"}).Draw(t, "rinit")
+		expr := bD(bE("$reduce", bD(bE("input", input), bE("initialValue", initial), bE("in", genReduceIn(t)))))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored

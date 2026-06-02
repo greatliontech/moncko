@@ -6,10 +6,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// $map and $filter (expression.cpp v8.0). Both introduce a loop variable ($$<as>, default $$this),
-// extending the parse-time variable scope and eval-time EvalCtx binding that $let established. Both
-// force the classic engine (sbeCompatibility=notCompatible in mongod), so their classic argument-error
-// codes hold on the aggregate path too; the differential pins them either way.
+// $map, $filter, and $reduce (expression.cpp v8.0). Each introduces loop variable(s): $map/$filter a
+// single $$<as> (default $$this), $reduce the pair $$this (element) and $$value (accumulator). They
+// extend the parse-time variable scope and eval-time EvalCtx binding that $let established. All force the
+// classic engine (sbeCompatibility=notCompatible in mongod), so their classic argument-error codes hold
+// on the aggregate path too; the differential pins them either way.
 
 // loopVarName resolves the 'as' loop-variable name: absent → "this"; a non-string 'as' is mongod's
 // BSONElement::str() empty string (which then fails validation). The name is validated for user write
@@ -264,4 +265,108 @@ func parseFilter(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		}
 	}
 	return &filterExpr{input: input, varName: varName, cond: cond, limit: limit}, nil
+}
+
+// --- $reduce ({input, initialValue, in}) ---
+
+type reduceExpr struct {
+	input   Expr
+	initial Expr
+	in      Expr // sees $$this (the current element) and $$value (the accumulator)
+}
+
+func (*reduceExpr) isExpr() {}
+
+func (e *reduceExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	inputVal, err := e.input.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(inputVal) {
+		return value.Null{}, nil
+	}
+	arr, ok := inputVal.(value.Array)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeReduceInputNotArray,
+			"$reduce requires that 'input' be an array, found: %s", typeName(inputVal))
+	}
+	acc, err := e.initial.Eval(ctx) // 'initialValue' sees only outer variables
+	if err != nil {
+		return nil, err
+	}
+	for _, elem := range arr {
+		acc, err = e.in.Eval(ctx.withVar("this", elem).withVar("value", acc))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return acc, nil // empty input → initialValue unchanged
+}
+
+// Optimize mirrors ExpressionReduce::optimize: optimize the children, never constant-fold the whole node
+// ('in' references $$this/$$value, so it is never constant anyway).
+func (e *reduceExpr) Optimize() (Expr, error) {
+	in, err := e.input.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.input = in
+	initial, err := e.initial.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.initial = initial
+	body, err := e.in.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.in = body
+	return e, nil
+}
+
+func parseReduce(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	if rv.Type != bson.TypeEmbeddedDocument {
+		return nil, mongoerr.New(mongoerr.CodeReduceNotObject, "$reduce requires an object as an argument")
+	}
+	doc, _ := rv.DocumentOK()
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $reduce object")
+	}
+	var inputRV, initRV, inRV bson.RawValue
+	var haveInput, haveInit, haveIn bool
+	for _, el := range elems {
+		switch el.Key() {
+		case "input":
+			inputRV, haveInput = el.Value(), true
+		case "initialValue":
+			initRV, haveInit = el.Value(), true
+		case "in":
+			inRV, haveIn = el.Value(), true
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeReduceUnknownArg, "$reduce found an unknown argument: %s", el.Key())
+		}
+	}
+	if !haveInput {
+		return nil, mongoerr.New(mongoerr.CodeReduceMissingInput, "$reduce requires 'input' to be specified")
+	}
+	if !haveInit {
+		return nil, mongoerr.New(mongoerr.CodeReduceMissingInit, "$reduce requires 'initialValue' to be specified")
+	}
+	if !haveIn {
+		return nil, mongoerr.New(mongoerr.CodeReduceMissingIn, "$reduce requires 'in' to be specified")
+	}
+	input, err := parseOperand(inputRV, pc) // 'input' sees only outer variables
+	if err != nil {
+		return nil, err
+	}
+	initial, err := parseOperand(initRV, pc) // 'initialValue' sees only outer variables
+	if err != nil {
+		return nil, err
+	}
+	body, err := parseOperand(inRV, pc.withVar("this").withVar("value")) // 'in' sees $$this and $$value
+	if err != nil {
+		return nil, err
+	}
+	return &reduceExpr{input: input, initial: initial, in: body}, nil
 }

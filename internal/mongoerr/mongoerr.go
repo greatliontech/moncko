@@ -283,6 +283,15 @@ const (
 	CodeFilterLimitNotInt   Code = 327391 // $filter limit must be a 32-bit integral value
 	CodeFilterLimitNotPos   Code = 327392 // $filter limit must be greater than 0
 
+	// $reduce ({input, initialValue, in} — expression.cpp). 'in' is parsed with $$this and $$value in
+	// scope. $reduce forces the classic engine (sbeCompatibility=notCompatible), so these codes hold.
+	CodeReduceNotObject     Code = 40075 // $reduce requires an object as an argument
+	CodeReduceUnknownArg    Code = 40076 // unrecognized parameter to $reduce
+	CodeReduceMissingInput  Code = 40077 // missing 'input' parameter to $reduce
+	CodeReduceMissingInit   Code = 40078 // missing 'initialValue' parameter to $reduce
+	CodeReduceMissingIn     Code = 40079 // missing 'in' parameter to $reduce
+	CodeReduceInputNotArray Code = 40080 // 'input' to $reduce must be an array
+
 	// math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig — expression.cpp,
 	// expression_trigonometric.h). Classic codes, verified identical on the SBE aggregate path (probe).
 	// Decimal arguments are loud-unimplemented (docs/issues/decimal-math-ops.md): the decimal128
