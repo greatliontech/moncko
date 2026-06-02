@@ -240,6 +240,15 @@ const (
 	CodeBinarySizeType Code = 51276 // $binarySize argument is not a string or BinData
 	CodeBsonSizeType   Code = 31393 // $bsonSize argument is not a document
 
+	// date component extractors (DateExpressionAcceptingTimeZone, expression.h). Shared across
+	// $year/$month/$dayOfMonth/$hour/$minute/$second/$millisecond/$dayOfWeek/$dayOfYear/$week/
+	// $isoDayOfWeek/$isoWeek/$isoWeekYear. The date arg coerces from Date/Timestamp/ObjectID
+	// (Value::coerceToDate); a nullish date short-circuits to null before the coercion check.
+	CodeConvertToDate     Code = 16006 // value cannot be coerced to a Date (non-date, non-nullish)
+	CodeDateUnknownOption Code = 40535 // unrecognized option in the {date, timezone} object form
+	CodeDateArrayArity    Code = 40536 // array form was given more than one element
+	CodeDateMissingDate   Code = 40539 // {date, timezone} object form omitted 'date'
+
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
 	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'

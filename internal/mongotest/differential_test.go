@@ -7494,3 +7494,93 @@ func TestDiffCurrentDate(t *testing.T) {
 		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
 	}
 }
+
+// genDateFieldV draws a corpus field for the date extractors: a Datetime spanning the FULL int64
+// millis range (the UTC calendar core is byte-faithful with timelib everywhere — probe-verified, no
+// curation needed), a Timestamp / ObjectID (both coerceToDate), a non-date scalar/array (→ 16006),
+// or null. Missing is modelled by the caller occasionally omitting the field.
+func genDateFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "dfv") {
+	case 0, 1, 2, 3:
+		return value.Datetime(rapid.Int64().Draw(t, "dtm"))
+	case 4:
+		return value.Timestamp{T: rapid.Uint32().Draw(t, "ts.t"), I: rapid.Uint32().Draw(t, "ts.i")}
+	case 5:
+		return genOID(t)
+	case 6:
+		return value.Int32(rapid.Int32().Draw(t, "dfi"))
+	case 7:
+		return value.Str(genStr(t, "dfs"))
+	case 8:
+		return value.Null{}
+	default:
+		return value.Double(genFloat(t))
+	}
+}
+
+// genDateArg wraps an operand path in one of the no-timezone argument shapes the extractors accept
+// (DateExpressionAcceptingTimeZone::parse): a bare expression, a single-element array, a {date}
+// object, or an embedded operator object ({$add: [<date>, 0]}) treated as the date — plus the three
+// parse-error shapes (unknown option 40535, missing date 40539, array arity 40536). A timezone is
+// never generated: this chunk is UTC-only and loud-fails a specified zone (the next chunk lifts it).
+func genDateArg(t *rapid.T, operand string) any {
+	switch rapid.IntRange(0, 7).Draw(t, "dshape") {
+	case 0, 1:
+		return operand
+	case 2:
+		return bson.A{operand}
+	case 3:
+		return bD(bE("date", operand))
+	case 4:
+		return bD(bE("$add", bson.A{operand, int32(0)}))
+	case 5:
+		return bD(bE("date", operand), bE("bogus", int32(1))) // 40535
+	case 6:
+		return bD(bE("timezone", "UTC")) // 40539 (no 'date'; a parse error before any tz resolution)
+	default:
+		return bson.A{operand, operand} // 40536
+	}
+}
+
+// TestDiffDateExtractorsRapid: the UTC date component extractors ($year/$month/$dayOfMonth/$hour/
+// $minute/$second/$millisecond/$dayOfWeek/$dayOfYear/$week/$isoDayOfWeek/$isoWeek/$isoWeekYear) over
+// a corpus of Date/Timestamp/ObjectID/non-date/null fields must agree with the oracle byte-for-byte —
+// the component value (NumberInt, except $isoWeekYear's NumberLong), nullish → null, the 16006
+// coercion error for a non-date, and the 40535/40539/40536 parse errors across all argument shapes.
+func TestDiffDateExtractorsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	ops := []string{"$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
+		"$dayOfWeek", "$dayOfYear", "$week", "$isoDayOfWeek", "$isoWeek", "$isoWeekYear"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if rapid.IntRange(0, 5).Draw(t, "p_"+f) != 0 { // ~83% present (so missing is exercised)
+					d.Set(f, genDateFieldV(t))
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom(ops).Draw(t, "dop")
+		operand := rapid.SampledFrom([]string{"$a", "$b", "$c", "$nope", "$$ROOT"}).Draw(t, "doperand")
+		expr := bD(bE(op, genDateArg(t, operand)))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
