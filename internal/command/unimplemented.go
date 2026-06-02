@@ -12,19 +12,7 @@ import (
 // with the real logic (and moving it to its own file, e.g. find.go, as it grows) — the dispatch
 // entry never changes.
 
-func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) createIndexes(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
-func (d *Dispatcher) dropIndexes(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 

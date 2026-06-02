@@ -34,14 +34,14 @@ func (d *Dispatcher) create(req *wire.Request) (bson.D, error) {
 	return bson.D{{Key: "ok", Value: float64(1)}}, nil
 }
 
-// drop removes a collection. An existing collection replies {nIndexesWas, ns, ok} (nIndexesWas is 1 —
-// the implicit _id index, the only index moncko has); dropping a nonexistent collection is a no-op
-// success {ok}, as mongod's drop is.
+// drop removes a collection. An existing collection replies {nIndexesWas, ns, ok} where nIndexesWas
+// counts the implicit _id index plus any secondary indexes; dropping a nonexistent collection is a
+// no-op success {ok}, as mongod's drop is.
 func (d *Dispatcher) drop(req *wire.Request) (bson.D, error) {
 	ns := nsOf(req.Body, "drop")
-	if d.store.DropCollection(ns) {
+	if nIndexesWas, existed := d.store.DropCollection(ns); existed {
 		return bson.D{
-			{Key: "nIndexesWas", Value: int32(1)},
+			{Key: "nIndexesWas", Value: int32(nIndexesWas)},
 			{Key: "ns", Value: ns},
 			{Key: "ok", Value: float64(1)},
 		}, nil

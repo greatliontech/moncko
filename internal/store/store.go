@@ -56,8 +56,20 @@ type storedDoc struct {
 }
 
 type collection struct {
-	docs []storedDoc // insertion order (natural order)
-	uuid value.Binary
+	docs    []storedDoc // insertion order (natural order)
+	uuid    value.Binary
+	indexes []storedIndex // secondary indexes (the implicit _id_ index is synthesized, not stored)
+}
+
+// storedIndex is one secondary index: its name, key pattern (for conflict/drop matching), and the full
+// normalized spec document echoed by listIndexes ({v, key, name, …}). Secondary indexes are metadata
+// only — moncko answers every query by scanning, so an index never changes results, only (notionally)
+// performance (wire-command-store.md §6). The parity surface is the index metadata and the
+// create/list/drop replies + errors, not query plans.
+type storedIndex struct {
+	name string
+	key  bson.Raw
+	spec bson.Raw
 }
 
 // hasID reports whether the collection already holds a document whose _id equals id, by value
@@ -247,21 +259,23 @@ func (s *Store) CreateCollection(ns string) {
 	s.collForWrite(ns) // materializes the db + (empty) collection
 }
 
-// DropCollection removes the collection at ns, reporting whether it existed. The (possibly now empty)
-// database is left in place — mongod keeps it until dropDatabase.
-func (s *Store) DropCollection(ns string) bool {
+// DropCollection removes the collection at ns, reporting whether it existed and how many indexes it
+// held (1 + secondary indexes, counting the implicit _id_), for the drop reply's nIndexesWas. The
+// (possibly now empty) database is left in place — mongod keeps it until dropDatabase.
+func (s *Store) DropCollection(ns string) (nIndexesWas int, existed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db, name := splitNS(ns)
 	colls := s.dbs[db]
 	if colls == nil {
-		return false
+		return 0, false
 	}
-	if _, ok := colls[name]; !ok {
-		return false
+	coll, ok := colls[name]
+	if !ok {
+		return 0, false
 	}
 	delete(colls, name)
-	return true
+	return 1 + len(coll.indexes), true
 }
 
 // DropDatabase removes the database db and all its collections, reporting whether it existed.
@@ -545,6 +559,160 @@ func (s *Store) collForRead(ns string) *collection {
 		return colls[name]
 	}
 	return nil
+}
+
+// --- indexes ---
+
+// IndexSpec is a validated, normalized index to create: its name, key pattern (for conflict/drop
+// matching), and the full spec document (with v) that listIndexes echoes.
+type IndexSpec struct {
+	Name string
+	Key  bson.Raw
+	Doc  bson.Raw
+}
+
+// idIndexDoc is the implicit default index every collection carries: {v:2, key:{_id:1}, name:"_id_"}.
+var idIndexDoc = func() bson.Raw {
+	raw, err := bson.Marshal(bson.D{
+		{Key: "v", Value: int32(2)},
+		{Key: "key", Value: bson.D{{Key: "_id", Value: int32(1)}}},
+		{Key: "name", Value: "_id_"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}()
+
+// CreateIndexes adds the given indexes to ns, materializing the collection if absent (reported as
+// createdCollectionAutomatically). It returns the index counts before/after (both counting the
+// implicit _id_ index). Creating _id_ or an already-present identical index is a no-op; an existing
+// index with the same name but a different key is an IndexKeySpecsConflict (86).
+func (s *Store) CreateIndexes(ns string, specs []IndexSpec) (before, after int, created bool, cerr *mongoerr.CommandError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db, name := splitNS(ns)
+	colls := s.dbs[db]
+	if colls == nil {
+		colls = map[string]*collection{}
+		s.dbs[db] = colls
+	}
+	coll := colls[name]
+	if coll == nil {
+		coll = &collection{uuid: s.newUUID()}
+		colls[name] = coll
+		created = true
+	}
+	before = 1 + len(coll.indexes)
+	for _, sp := range specs {
+		if sp.Name == "_id_" || isIDKey(sp.Key) {
+			continue // the _id_ index always exists; (re)creating it is a no-op
+		}
+		if ex := coll.findIndex(sp.Name); ex != nil {
+			if bytes.Equal(ex.key, sp.Key) {
+				continue // identical index already exists
+			}
+			cerr = mongoerr.Newf(mongoerr.CodeIndexKeySpecsConflict,
+				"An existing index has the same name as the requested index. Requested index: %s, existing index: %s",
+				sp.Doc.String(), ex.spec.String())
+			return
+		}
+		coll.indexes = append(coll.indexes, storedIndex{name: sp.Name, key: sp.Key, spec: sp.Doc})
+	}
+	after = 1 + len(coll.indexes)
+	return
+}
+
+// ListIndexes returns the spec documents for ns (the _id_ index first, then created indexes in
+// creation order) and whether the collection exists.
+func (s *Store) ListIndexes(ns string) ([]bson.Raw, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	coll := s.collForRead(ns)
+	if coll == nil {
+		return nil, false
+	}
+	out := make([]bson.Raw, 0, 1+len(coll.indexes))
+	out = append(out, idIndexDoc)
+	for _, ix := range coll.indexes {
+		out = append(out, ix.spec)
+	}
+	return out, true
+}
+
+// DropIndexes removes indexes from ns and returns the index count before the drop (nIndexesWas).
+// Exactly one selector applies: dropAll ("*") clears every secondary index; key (a key pattern)
+// drops the index with that key; otherwise names drops each named index. _id_ cannot be dropped
+// (InvalidOptions); an unknown name/key is IndexNotFound; a missing collection is NamespaceNotFound.
+func (s *Store) DropIndexes(ns string, names []string, key bson.Raw, dropAll bool) (nWas int, cerr *mongoerr.CommandError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	coll := s.collForRead(ns)
+	if coll == nil {
+		return 0, mongoerr.Newf(mongoerr.CodeNamespaceNotFound, "ns not found %s", ns)
+	}
+	nWas = 1 + len(coll.indexes)
+	if dropAll {
+		coll.indexes = nil
+		return nWas, nil
+	}
+	if key != nil {
+		if isIDKey(key) {
+			return nWas, mongoerr.New(mongoerr.CodeInvalidOptions, "cannot drop _id index")
+		}
+		i := coll.indexByKey(key)
+		if i < 0 {
+			return nWas, mongoerr.Newf(mongoerr.CodeIndexNotFound, "can't find index with key: %s", key.String())
+		}
+		coll.indexes = append(coll.indexes[:i], coll.indexes[i+1:]...)
+		return nWas, nil
+	}
+	for _, n := range names {
+		if n == "_id_" {
+			return nWas, mongoerr.New(mongoerr.CodeInvalidOptions, "cannot drop _id index")
+		}
+		i := coll.indexOf(n)
+		if i < 0 {
+			return nWas, mongoerr.Newf(mongoerr.CodeIndexNotFound, "index not found with name [%s]", n)
+		}
+		coll.indexes = append(coll.indexes[:i], coll.indexes[i+1:]...)
+	}
+	return nWas, nil
+}
+
+func (c *collection) findIndex(name string) *storedIndex {
+	if i := c.indexOf(name); i >= 0 {
+		return &c.indexes[i]
+	}
+	return nil
+}
+
+func (c *collection) indexOf(name string) int {
+	for i := range c.indexes {
+		if c.indexes[i].name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func (c *collection) indexByKey(key bson.Raw) int {
+	for i := range c.indexes {
+		if bytes.Equal(c.indexes[i].key, key) {
+			return i
+		}
+	}
+	return -1
+}
+
+// isIDKey reports whether a key pattern is exactly {_id: 1} (the default index's key).
+func isIDKey(key bson.Raw) bool {
+	elems, err := key.Elements()
+	if err != nil || len(elems) != 1 || elems[0].Key() != "_id" {
+		return false
+	}
+	n, ok := elems[0].Value().Int32OK()
+	return ok && n == 1
 }
 
 // splitNS splits "db.coll" at the first dot (database names contain no dots; collection names may).

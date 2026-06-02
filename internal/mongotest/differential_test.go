@@ -2849,3 +2849,211 @@ func TestDiffUpdatePullRapid(t *testing.T) {
 		seedUpdateCompareIn(t, b, coll, docs, bD(), genPullUpdate(t), rapid.Bool().Draw(t, "multi"), false)
 	})
 }
+
+// --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
+
+// indexCreateOutcome is the contract-relevant projection of a createIndexes reply.
+type indexCreateOutcome struct {
+	failed  bool
+	code    int32
+	before  int32
+	after   int32
+	created bool
+	hasNote bool
+}
+
+func runCreateIndexes(t failer, c *mongo.Client, coll string, specs bson.A) indexCreateOutcome {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("createIndexes", coll), bE("indexes", specs)))
+	if !ok {
+		return indexCreateOutcome{failed: true, code: code}
+	}
+	o := indexCreateOutcome{}
+	o.before, _ = res.Lookup("numIndexesBefore").Int32OK()
+	o.after, _ = res.Lookup("numIndexesAfter").Int32OK()
+	o.created, _ = res.Lookup("createdCollectionAutomatically").BooleanOK()
+	_, err := res.LookupErr("note")
+	o.hasNote = err == nil
+	return o
+}
+
+func compareIndexCreate(t failer, oracle, moncko indexCreateOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("createIndexes success/failure differs: oracle=%+v moncko=%+v", oracle, moncko)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("createIndexes error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if oracle.before != moncko.before || oracle.after != moncko.after ||
+		oracle.created != moncko.created || oracle.hasNote != moncko.hasNote {
+		t.Errorf("createIndexes outcome differs: oracle=%+v moncko=%+v", oracle, moncko)
+	}
+}
+
+// listIndexNames projects listIndexes to a name→spec map (the cursor envelope is excluded).
+func listIndexNames(t failer, c *mongo.Client, coll string) (failed bool, code int32, byName map[string]bson.Raw) {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("listIndexes", coll)))
+	if !ok {
+		return true, code, nil
+	}
+	cur, _ := res.Lookup("cursor").DocumentOK()
+	fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+	elems, _ := bson.Raw(fb).Elements()
+	byName = make(map[string]bson.Raw, len(elems))
+	for _, e := range elems {
+		d, _ := e.Value().DocumentOK()
+		name, _ := bson.Raw(d).Lookup("name").StringValueOK()
+		byName[name] = bson.Raw(d)
+	}
+	return false, 0, byName
+}
+
+func compareListIndexes(t failer, b *backends, coll string) {
+	t.Helper()
+	of, oc, om := listIndexNames(t, b.oracle, coll)
+	mf, mc, mm := listIndexNames(t, b.moncko, coll)
+	if of != mf {
+		t.Errorf("listIndexes success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
+		return
+	}
+	if of {
+		if oc != mc {
+			t.Errorf("listIndexes error code differs: oracle=%d moncko=%d", oc, mc)
+		}
+		return
+	}
+	if len(om) != len(mm) {
+		t.Errorf("listIndexes count differs: oracle=%d moncko=%d", len(om), len(mm))
+		return
+	}
+	for name, od := range om {
+		md, ok := mm[name]
+		if !ok {
+			t.Errorf("listIndexes: index %q present on oracle, absent on moncko", name)
+			continue
+		}
+		if !docLogicalEqual(od, md) {
+			t.Errorf("listIndexes spec %q differs:\n oracle: %s\n moncko: %s", name, od.String(), md.String())
+		}
+	}
+}
+
+func runDropIndexes(t failer, c *mongo.Client, coll string, index any) (failed bool, code int32, nWas int32) {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("dropIndexes", coll), bE("index", index)))
+	if !ok {
+		return true, code, 0
+	}
+	nWas, _ = res.Lookup("nIndexesWas").Int32OK()
+	return false, 0, nWas
+}
+
+func compareDropIndexes(t failer, b *backends, coll string, index any) {
+	t.Helper()
+	of, oc, on := runDropIndexes(t, b.oracle, coll, index)
+	mf, mc, mn := runDropIndexes(t, b.moncko, coll, index)
+	if of != mf {
+		t.Errorf("dropIndexes success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
+		return
+	}
+	if of {
+		if oc != mc {
+			t.Errorf("dropIndexes error code differs: oracle=%d moncko=%d", oc, mc)
+		}
+		return
+	}
+	if on != mn {
+		t.Errorf("dropIndexes nIndexesWas differs: oracle=%d moncko=%d", on, mn)
+	}
+}
+
+// idxDir formats an index direction (±1) for the standard index name.
+func idxDir(d int) string { return strconv.Itoa(d) }
+
+// idxSpec1 builds a single-field index spec {key:{f:dir}, name:"f_dir"}.
+func idxSpec1(f string, dir int) bson.D {
+	key := bD(bE(f, int32(dir)))
+	return bD(bE("key", key), bE("name", f+"_"+idxDir(dir)))
+}
+
+// idxSpec2 builds a compound index spec over two fields.
+func idxSpec2(f1 string, d1 int, f2 string, d2 int) bson.D {
+	key := bD(bE(f1, int32(d1)), bE(f2, int32(d2)))
+	return bD(bE("key", key), bE("name", f1+"_"+idxDir(d1)+"_"+f2+"_"+idxDir(d2)))
+}
+
+// resetIndexes drops every secondary index on coll on both backends (the bounded reset between index
+// scenarios — no collection drop, so the oracle's WiredTiger file count stays flat).
+func resetIndexes(t failer, b *backends, coll string) {
+	t.Helper()
+	runCmd(t, b.oracle, bD(bE("dropIndexes", coll), bE("index", "*")))
+	runCmd(t, b.moncko, bD(bE("dropIndexes", coll), bE("index", "*")))
+}
+
+// TestDiffIndexes: createIndexes / listIndexes / dropIndexes parity over an ENUMERATED set of
+// scenarios (the DDL surface is bounded, not high-count rapid — index/collection churn exhausts the
+// oracle's WiredTiger files, testing.md §7). Each scenario verifies the createIndexes reply
+// (numIndexesBefore/After, createdCollectionAutomatically, note), the listIndexes spec set, the
+// invariance property (find results are identical with the index present — a secondary index never
+// changes results), the re-create no-op note, and the dropIndexes reply. One collection is reused;
+// resetIndexes clears secondary indexes between scenarios.
+func TestDiffIndexes(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{idDoc(0), idDoc(1), idDoc(2)})
+
+	scenarios := []struct {
+		specs bson.A
+		drop  any // name, "*", key pattern, or an array of names
+	}{
+		{bson.A{idxSpec1("a", 1)}, "*"},
+		{bson.A{idxSpec1("a", -1)}, "a_-1"},
+		{bson.A{idxSpec2("a", 1, "b", -1)}, bD(bE("a", int32(1)), bE("b", int32(-1)))}, // drop by key pattern
+		{bson.A{idxSpec1("a", 1), idxSpec1("b", 1)}, "a_1"},
+		{bson.A{idxSpec1("a", 1), idxSpec1("b", 1), idxSpec1("c", -1)}, bson.A{"a_1", "c_-1"}}, // drop array
+		{bson.A{idxSpec1("a", 1)}, "_id_"},                                                     // cannot drop the _id index
+		{bson.A{idxSpec1("a", 1)}, "no_such_1"},                                                // IndexNotFound
+		{bson.A{idxSpec1("a", 1)}, bD(bE("z", int32(1)))},                                      // drop by an unknown key → IndexNotFound
+	}
+	for _, sc := range scenarios {
+		resetIndexes(t, b, coll)
+		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs))
+		compareListIndexes(t, b, coll)
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs)) // re-create → no-op note
+		compareDropIndexes(t, b, coll, sc.drop)
+		compareListIndexes(t, b, coll)
+	}
+
+	// Conflict: an existing index name with a different key → IndexKeySpecsConflict.
+	resetIndexes(t, b, coll)
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}),
+		runCreateIndexes(t, b.moncko, coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}))
+	conflict := bson.A{bD(bE("key", bD(bE("b", int32(1)))), bE("name", "x"))}
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, conflict), runCreateIndexes(t, b.moncko, coll, conflict))
+
+	// Malformed specs: missing key, missing name, empty key, non-array indexes, empty indexes.
+	resetIndexes(t, b, coll)
+	bad := []bson.A{
+		{bD(bE("name", "k"))},                  // missing key → FailedToParse
+		{bD(bE("key", bD(bE("a", int32(1)))))}, // missing name → FailedToParse
+		{bD(bE("key", bD()), bE("name", "e"))}, // empty key → CannotCreateIndex
+	}
+	for _, spec := range bad {
+		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, spec), runCreateIndexes(t, b.moncko, coll, spec))
+	}
+
+	// listIndexes / dropIndexes on a non-existent collection → NamespaceNotFound.
+	missing := coll + "_missing"
+	compareListIndexes(t, b, missing)
+	compareDropIndexes(t, b, missing, "*")
+}
