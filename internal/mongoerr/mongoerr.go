@@ -219,6 +219,11 @@ const (
 	CodeIndexOfArrayConstNonArr Code = 50809 // $indexOfArray constant first argument not an array (optimize)
 	CodeIndexOfNonIntegralIndex Code = 40096 // $indexOf* start/end index not integral
 	CodeIndexOfNegativeIndex    Code = 40097 // $indexOf* start/end index negative
+	CodeIndexOfBytesInputType   Code = 40091 // $indexOfBytes first argument is not a string
+	CodeIndexOfBytesTokenType   Code = 40092 // $indexOfBytes second argument is not a string
+	CodeIndexOfCPInputType      Code = 40093 // $indexOfCP first argument is not a string
+	CodeIndexOfCPTokenType      Code = 40094 // $indexOfCP second argument is not a string
+	CodeIndexOfCPBadUTF8        Code = 40095 // $indexOfCP found bad UTF-8 in the input
 
 	// $range (expression.cpp:ExpressionRange::evaluate). Classic codes; the over-large-result guard is
 	// ErrorCodes::ExceededMemoryLimit. Output elements are NumberInt (int32).

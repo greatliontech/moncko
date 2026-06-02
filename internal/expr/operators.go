@@ -133,6 +133,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseTrim("$ltrim", true, false)(rv, pc)
 	case "$rtrim":
 		return parseTrim("$rtrim", false, true)(rv, pc)
+	case "$indexOfBytes":
+		return parseIndexOfStr("$indexOfBytes", false)(rv, pc)
+	case "$indexOfCP":
+		return parseIndexOfStr("$indexOfCP", true)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -881,7 +885,7 @@ var unimplementedExprOps = map[string]bool{
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
 	"function": true, "getField": true, "hour": true,
-	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
+	"isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true,
 	"meta":        true, "millisecond": true, "minute": true, "month": true,
 	"rand":      true,

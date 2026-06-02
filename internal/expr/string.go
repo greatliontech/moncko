@@ -704,6 +704,177 @@ func (e *trimExpr) Optimize() (Expr, error) {
 	return e, nil
 }
 
+// stringHasTokenAt reports whether token's bytes occur in input starting at byte index idx — mongod's
+// stringHasTokenAtIndex.
+func stringHasTokenAt(idx int, input, token string) bool {
+	if idx+len(token) > len(input) {
+		return false
+	}
+	return input[idx:idx+len(token)] == token
+}
+
+// indexOfBytesExpr is $indexOfBytes (ExpressionIndexOfBytes, ranged arity 2-4): the BYTE index of the
+// first occurrence of the token within input[start:end), or -1. A nullish input → null; a non-string
+// input/token errors (40091/40092); the optional start/end indices must be integral & non-negative
+// (40096/40097, via indexArg), and end is clamped to len(input).
+type indexOfBytesExpr struct {
+	args []Expr
+}
+
+func (*indexOfBytesExpr) isExpr() {}
+
+func (e *indexOfBytesExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	sv, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(sv) {
+		return value.Null{}, nil
+	}
+	is, ok := sv.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeIndexOfBytesInputType, "$indexOfBytes requires a string as the first argument, found: %s", typeName(sv))
+	}
+	tv, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tok, ok := tv.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeIndexOfBytesTokenType, "$indexOfBytes requires a string as the second argument, found: %s", typeName(tv))
+	}
+	input, token := string(is), string(tok)
+	start := 0
+	if len(e.args) > 2 {
+		v, err := e.args[2].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if start, err = indexArg(v, "starting index"); err != nil {
+			return nil, err
+		}
+	}
+	end := len(input)
+	if len(e.args) > 3 {
+		v, err := e.args[3].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		e2, err := indexArg(v, "ending index")
+		if err != nil {
+			return nil, err
+		}
+		end = min(len(input), e2)
+	}
+	if start > len(input) || end < start {
+		return value.Int32(-1), nil
+	}
+	pos := strings.Index(input[start:end], token)
+	if pos < 0 {
+		return value.Int32(-1), nil
+	}
+	return value.Int32(int32(start + pos)), nil
+}
+
+func (e *indexOfBytesExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+// indexOfCPExpr is $indexOfCP (ExpressionIndexOfCP, ranged arity 2-4): like $indexOfBytes but the result
+// and the start/end bounds count UTF-8 CODE POINTS. Bad UTF-8 in the input errors 40095.
+type indexOfCPExpr struct {
+	args []Expr
+}
+
+func (*indexOfCPExpr) isExpr() {}
+
+func (e *indexOfCPExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	sv, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(sv) {
+		return value.Null{}, nil
+	}
+	is, ok := sv.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeIndexOfCPInputType, "$indexOfCP requires a string as the first argument, found: %s", typeName(sv))
+	}
+	tv, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tok, ok := tv.(value.Str)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeIndexOfCPTokenType, "$indexOfCP requires a string as the second argument, found: %s", typeName(tv))
+	}
+	input, token := string(is), string(tok)
+	startCP := 0
+	if len(e.args) > 2 {
+		v, err := e.args[2].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if startCP, err = indexArg(v, "starting index"); err != nil {
+			return nil, err
+		}
+	}
+	// Walk the input to count its code points and find the byte offset of the start-th code point.
+	cpLen, startByte := 0, 0
+	for byteIx := 0; byteIx < len(input); cpLen++ {
+		if cpLen == startCP {
+			startByte = byteIx
+		}
+		if isCont(input[byteIx]) {
+			return nil, mongoerr.New(mongoerr.CodeIndexOfCPBadUTF8, "$indexOfCP found bad UTF-8 in the input")
+		}
+		byteIx += codePointBytes(input[byteIx])
+	}
+	endCP := cpLen
+	if len(e.args) > 3 {
+		v, err := e.args[3].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		e2, err := indexArg(v, "ending index")
+		if err != nil {
+			return nil, err
+		}
+		endCP = min(cpLen, e2)
+	}
+	if endCP < startCP {
+		return value.Int32(-1), nil
+	}
+	if startByte == 0 && input == "" && token == "" {
+		return value.Int32(0), nil
+	}
+	curCP, byteIx := startCP, startByte
+	for curCP < endCP {
+		if stringHasTokenAt(byteIx, input, token) {
+			return value.Int32(int32(curCP)), nil
+		}
+		byteIx += codePointBytes(input[byteIx])
+		curCP++
+	}
+	return value.Int32(-1), nil
+}
+
+func (e *indexOfCPExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func parseIndexOfStr(op string, cp bool) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		args, err := parseArgs(rv, pc)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) < 2 || len(args) > 4 {
+			return nil, rangedArityErr(op, 2, 4, len(args))
+		}
+		if cp {
+			return &indexOfCPExpr{args: args}, nil
+		}
+		return &indexOfBytesExpr{args: args}, nil
+	}
+}
+
 func parseTrim(op string, left, right bool) func(bson.RawValue, *parseCtx) (Expr, error) {
 	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		if rv.Type != bson.TypeEmbeddedDocument {

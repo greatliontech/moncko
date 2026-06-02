@@ -2998,6 +2998,51 @@ func TestDiffTrimRapid(t *testing.T) {
 	})
 }
 
+// TestDiffIndexOfRapid: $indexOfBytes (byte index) and $indexOfCP (code-point index) of a token within
+// input[start:end), or -1 — over ASCII/multibyte strings with optional start/end bounds. Must agree with
+// the oracle byte-for-byte (int result or error code): nullish input → null; non-string input/token →
+// 40091/40092 (bytes) or 40093/40094 (CP); a non-integral/negative bound → 40096/40097.
+func TestDiffIndexOfRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genStrFieldV(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$indexOfBytes", "$indexOfCP"}).Draw(t, "ioop")
+		input := rapid.SampledFrom([]any{"$a", "héllo", "abcabc", "日本語ab", "", "naïve"}).Draw(t, "ioin")
+		token := rapid.SampledFrom([]any{"l", "b", "é", "ab", "", "x", "$a", int32(3)}).Draw(t, "iotok")
+		operands := bson.A{input, token}
+		// optionally append a start (and end) bound
+		nbounds := rapid.IntRange(0, 2).Draw(t, "ionb")
+		for k := 0; k < nbounds; k++ {
+			operands = append(operands, rapid.SampledFrom([]any{int32(0), int32(1), int32(3), int32(10), int32(-1), 2.5}).Draw(t, "iob"))
+		}
+		expr := bD(bE(op, operands))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to
