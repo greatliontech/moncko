@@ -96,7 +96,7 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 // knownStages, and an unregistered name is 40324).
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
-	"$addFields": true, "$set": true, "$project": true, "$unset": true,
+	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true,
 }
 
 func parseStage(stageObj bson.Raw) (stageFn, error) {
@@ -186,6 +186,15 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			return nil, err
 		}
 		return exec.stage, nil
+	case "$group":
+		if spec.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.New(mongoerr.CodeGroupNotObject, "a group's fields must be specified in an object")
+		}
+		g, err := parseGroup(subDocOf(spec))
+		if err != nil {
+			return nil, err
+		}
+		return g.stage, nil
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -261,7 +270,7 @@ func countField(rv bson.RawValue) (string, error) {
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
 	"$replaceRoot": true,
-	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true, "$group": true,
+	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true,
 	"$bucket": true, "$bucketAuto": true, "$unwind": true, "$lookup": true, "$graphLookup": true,
 	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,

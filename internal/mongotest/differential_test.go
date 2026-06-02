@@ -2414,3 +2414,129 @@ func TestDiffProjectRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $group differential ---
+
+// genGroupDoc builds a corpus document for $group: a unique _id, an always-present small-int group
+// key g (so the group key is a sortable scalar — off the multikey-sort gap), an integer accumulator
+// input n (int32/int64/missing — $sum/$avg are exact over integers; double/decimal summation is
+// deferred, docs/issues/group-sum-double-summation.md), and an arbitrary scalar v for the
+// comparison/collection accumulators ($min/$max/$first/$last/$push).
+func genGroupDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "g"))))
+	switch rapid.IntRange(0, 3).Draw(t, "nkind") {
+	case 1:
+		d.Set("n", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "n64"))))
+	case 2, 3:
+		d.Set("n", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "n32"))))
+		// case 0: n missing
+	}
+	if rapid.IntRange(0, 9).Draw(t, "vpresent") != 0 {
+		d.Set("v", genGroupScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genGroupScalar draws an accumulator-value scalar from the real BSON types. It omits only the
+// MinKey/MaxKey sentinels: mongod mangles them into an empty document {} when they pass through a
+// re-serializing stage inside a server-built array (e.g. {$push}→$sort), a non-contractual artifact of
+// those internal-use-only types (moncko preserves them). Decimal is included — a decimal that ties in
+// value with a double/int in $min/$max is handled by the keep-last accumulator rule. The types fully
+// exercise $min/$max/$first/$last/$push.
+func genGroupScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "gskind") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Bool(rapid.Bool().Draw(t, "gsbool"))
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "gsi32")))
+	case 3:
+		return value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "gsi64")))
+	case 4:
+		return value.Double(genFloat(t))
+	case 5:
+		return value.Str(genStr(t, "gsstr"))
+	case 6:
+		return genOID(t)
+	case 7:
+		return value.Datetime(int64(rapid.IntRange(-100000, 100000).Draw(t, "gsdt")))
+	default:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "gsdec")
+	}
+}
+
+// genGroupSpec builds a $group specification: an _id group key ("$g", null, or a constant) and a
+// random subset of the implemented accumulators ($sum/$avg over the integer field n, $min/$max/
+// $first/$last/$push over the scalar field v, $count, and a constant $sum). Occasionally it emits a
+// deliberately invalid spec to pin the parse-error codes (missing _id 15955, _id twice 15948,
+// accumulator-not-object 40234, two accumulators 40238, unknown accumulator 15952, $count-with-args
+// 14). Known-but-unimplemented accumulators are never generated — the oracle implements them, so they
+// are an implementation gap, not a parity case.
+func genGroupSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 7).Draw(t, "ginvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("c", bD(bE("$sum", int32(1))))),                                    // 15955 no _id
+			bD(bE("_id", "$g"), bE("_id", "$g")),                                     // 15948 _id twice
+			bD(bE("_id", "$g"), bE("c", int32(5))),                                   // 40234 accumulator not object
+			bD(bE("_id", "$g"), bE("c", bD(bE("$sum", int32(1)), bE("$min", "$v")))), // 40238 two accumulators
+			bD(bE("_id", "$g"), bE("c", bD(bE("$nope", int32(1))))),                  // 15952 unknown accumulator
+			bD(bE("_id", "$g"), bE("c", bD(bE("$count", int32(1))))),                 // 14 $count takes no args
+		}).Draw(t, "gbad")
+	}
+	spec := bson.D{}
+	switch rapid.IntRange(0, 2).Draw(t, "idkind") {
+	case 1:
+		spec = append(spec, bE("_id", nil)) // single group
+	default:
+		spec = append(spec, bE("_id", "$g"))
+	}
+	accs := []struct {
+		name, op string
+		arg      any
+	}{
+		{"s", "$sum", "$n"}, {"av", "$avg", "$n"}, {"mn", "$min", "$v"}, {"mx", "$max", "$v"},
+		{"f", "$first", "$v"}, {"l", "$last", "$v"}, {"ps", "$push", "$v"}, {"s1", "$sum", int32(1)},
+	}
+	for _, a := range accs {
+		if rapid.Bool().Draw(t, "use_"+a.name) {
+			spec = append(spec, bE(a.name, bD(bE(a.op, a.arg))))
+		}
+	}
+	if rapid.Bool().Draw(t, "use_cnt") || len(spec) == 1 {
+		spec = append(spec, bE("cnt", bD(bE("$count", bD()))))
+	}
+	return spec
+}
+
+// TestDiffGroupRapid: a random $group over a random corpus must produce the same groups on moncko and
+// the oracle (value-exact, field-order-insensitive — compareResultsLogical; $push order is fixed by a
+// leading $sort, and a trailing $sort orders the groups since mongod's group order is unspecified),
+// and an invalid spec must fail with the same parse-error code.
+func TestDiffGroupRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genGroupDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // fix the input order ($first/$last/$push determinism)
+			bD(bE("$group", genGroupSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic zip compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
