@@ -54,6 +54,58 @@ func containsValue(s value.Array, x value.Value) bool {
 //     single constant is appended as-is (its non-array error is deferred to runtime).
 //
 // makeNode builds a node of the same operator over a given operand list.
+//
+// optimizeNaryAssociative is the same fold for an associative but NON-commutative operator (e.g. $concat):
+// operand order cannot change, so only each run of ≥2 CONSECUTIVE constants is merged in place. This can
+// surface a constant-operand error at parse even when an earlier dynamic operand would short-circuit at
+// runtime, exactly as ExpressionNary::optimize does. An all-constant expression collapses to one constant.
+func optimizeNaryAssociative(args []Expr, makeNode func([]Expr) Expr) (Expr, error) {
+	allConst := true
+	for _, a := range args {
+		if !isConst(a) {
+			allConst = false
+			break
+		}
+	}
+	if allConst { // ExpressionNary::optimize folds when constOperandCount == size — even a single operand
+		v, err := makeNode(args).Eval(&EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		return &constant{v}, nil
+	}
+	var out, run []Expr
+	flush := func() error {
+		switch len(run) {
+		case 0:
+		case 1:
+			out = append(out, run[0]) // a lone constant is kept (its error, if any, defers to runtime)
+		default:
+			v, err := makeNode(run).Eval(&EvalCtx{Root: value.NewDocument()}) // merge the constant run now
+			if err != nil {
+				return err
+			}
+			out = append(out, &constant{v})
+		}
+		run = nil
+		return nil
+	}
+	for _, a := range args {
+		if isConst(a) {
+			run = append(run, a)
+			continue
+		}
+		if err := flush(); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return makeNode(out), nil
+}
+
 func optimizeNaryCommutative(args []Expr, makeNode func([]Expr) Expr) (Expr, error) {
 	var dyn, consts []Expr
 	for _, a := range args {

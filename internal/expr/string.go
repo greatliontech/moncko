@@ -45,7 +45,15 @@ func (e *concatExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return value.Str(sb.String()), nil
 }
 
-func (e *concatExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+// Optimize mirrors ExpressionNary::optimize for $concat (associative, not commutative): it merges each
+// run of consecutive constant operands, which surfaces a non-string-constant 16702 at parse even when an
+// earlier dynamic operand would be nullish at runtime.
+func (e *concatExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(e.args); err != nil {
+		return nil, err
+	}
+	return optimizeNaryAssociative(e.args, func(a []Expr) Expr { return &concatExpr{args: a} })
+}
 
 func parseConcat(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	args, err := parseArgs(rv, pc)

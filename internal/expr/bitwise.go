@@ -60,7 +60,18 @@ func (e *bitwiseExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return value.Int32(int32(acc)), nil
 }
 
-func (e *bitwiseExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+// Optimize mirrors ExpressionNary::optimize for the bitwise ops (associative AND commutative): constant
+// operands are gathered and merged, surfacing a non-int/long-constant TypeMismatch at parse even when an
+// earlier dynamic operand would be nullish at runtime. Reordering is safe — the result type (long iff any
+// operand is long) and value are order-independent.
+func (e *bitwiseExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(e.args); err != nil {
+		return nil, err
+	}
+	return optimizeNaryCommutative(e.args, func(a []Expr) Expr {
+		return &bitwiseExpr{op: e.op, identity: e.identity, combine: e.combine, args: a}
+	})
+}
 
 func parseBitwise(op string, identity int64, combine func(a, b int64) int64) func(bson.RawValue, *parseCtx) (Expr, error) {
 	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
