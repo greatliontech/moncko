@@ -91,6 +91,18 @@ const (
 	CodeAccOneField           Code = 40238   // the field must specify exactly one accumulator
 	CodeMergeObjectsNonObject Code = 5911200 // $mergeObjects requires object inputs (the SBE $group path mongo 8.0 takes; the classic path is 40400)
 
+	// N-accumulators $minN/$maxN/$firstN/$lastN. The parse-time codes are the classic ones
+	// (accumulator_multi.cpp parseArgs/parse*N); the 'n' VALUE check is deferred to the SBE $group path
+	// mongo 8.0 uses (sbe_stage_builder_accumulator.cpp), which collapses non-numeric/fractional/
+	// non-positive n to a single 7548606 for a constant n (the classic 5787902/5787903/5787908 are the
+	// non-SBE path, which 8.0 does not take for these accumulators).
+	CodeNAccMinMaxSpec    Code = 5787900 // $minN/$maxN specification must be an object
+	CodeNAccUnknownArg    Code = 5787901 // unknown argument for an 'n' operator (only input/n allowed)
+	CodeNAccMissingN      Code = 5787906 // missing value for 'n'
+	CodeNAccMissingInput  Code = 5787907 // missing value for 'input'
+	CodeNAccFirstLastSpec Code = 5787801 // $firstN/$lastN specification must be an object
+	CodeNAccBadN          Code = 7548606 // 'n' must be coercible to a positive 64-bit integer (SBE, constant n)
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

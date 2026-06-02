@@ -2,6 +2,7 @@ package command
 
 import (
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/expr"
@@ -23,9 +24,10 @@ type groupExec struct {
 }
 
 type groupAcc struct {
-	name string
-	kind accumKind
-	arg  expr.Expr // the accumulator argument expression; nil for $count
+	name  string
+	kind  accumKind
+	arg   expr.Expr // the accumulator argument (the per-document expression); nil for $count
+	nExpr expr.Expr // the per-group 'n' expression for the N-accumulators; nil otherwise
 }
 
 type accumKind int
@@ -41,7 +43,16 @@ const (
 	accCount
 	accAddToSet
 	accMergeObjects
+	accMinN
+	accMaxN
+	accFirstN
+	accLastN
 )
+
+// isNAcc reports whether a kind is an N-accumulator (an {input, n} object spec).
+func isNAcc(k accumKind) bool {
+	return k == accMinN || k == accMaxN || k == accFirstN || k == accLastN
+}
 
 // accKinds maps an implemented accumulator name to its kind. knownAccs additionally names the real
 // v8.0 accumulators moncko recognises but has not implemented (loud-failed as CommandNotSupported,
@@ -50,12 +61,13 @@ var accKinds = map[string]accumKind{
 	"$sum": accSum, "$avg": accAvg, "$min": accMin, "$max": accMax,
 	"$first": accFirst, "$last": accLast, "$push": accPush, "$count": accCount,
 	"$addToSet": accAddToSet, "$mergeObjects": accMergeObjects,
+	"$minN": accMinN, "$maxN": accMaxN, "$firstN": accFirstN, "$lastN": accLastN,
 }
 
 var knownAccs = map[string]bool{
 	"$stdDevPop": true, "$stdDevSamp": true,
-	"$top": true, "$topN": true, "$bottom": true, "$bottomN": true, "$firstN": true,
-	"$lastN": true, "$minN": true, "$maxN": true, "$median": true, "$percentile": true,
+	"$top": true, "$topN": true, "$bottom": true, "$bottomN": true,
+	"$median": true, "$percentile": true,
 	"$accumulator": true, "$concatArrays": true, "$setUnion": true,
 }
 
@@ -138,6 +150,9 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 	}
 	accName := sel[0].Key()
 	argRV := sel[0].Value()
+	if k, ok := accKinds[accName]; ok && isNAcc(k) {
+		return parseNAcc(field, k, accName, argRV) // {input, n} object form, parsed before the array-unary check
+	}
 	if argRV.Type == bson.TypeArray {
 		return groupAcc{}, mongoerr.Newf(mongoerr.CodeAccUnary, "The %s accumulator is a unary operator", accName)
 	}
@@ -162,6 +177,88 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 		return groupAcc{}, err
 	}
 	return groupAcc{name: field, kind: kind, arg: arg}, nil
+}
+
+// parseNAcc parses an N-accumulator statement {<field>: {$minN|$maxN|$firstN|$lastN: {input, n}}}
+// (accumulator_multi.cpp parseArgs): the spec must be an object with exactly the 'input' and 'n'
+// fields. 'input' is the per-document argument and 'n' is the per-group count expression.
+func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+	specCode := mongoerr.CodeNAccMinMaxSpec
+	if kind == accFirstN || kind == accLastN {
+		specCode = mongoerr.CodeNAccFirstLastSpec
+	}
+	obj, ok := argRV.DocumentOK()
+	if !ok {
+		return groupAcc{}, mongoerr.Newf(specCode, "specification must be an object; found %s: %s", accName, argRV.String())
+	}
+	elems, _ := bson.Raw(obj).Elements()
+	var inputRV, nRV bson.RawValue
+	var haveInput, haveN bool
+	for _, e := range elems {
+		switch e.Key() {
+		case "input":
+			inputRV, haveInput = e.Value(), true
+		case "n":
+			nRV, haveN = e.Value(), true
+		default:
+			return groupAcc{}, mongoerr.Newf(mongoerr.CodeNAccUnknownArg, "Unknown argument for 'n' operator: %s", e.Key())
+		}
+	}
+	if !haveN {
+		return groupAcc{}, mongoerr.New(mongoerr.CodeNAccMissingN, "Missing value for 'n'")
+	}
+	if !haveInput {
+		return groupAcc{}, mongoerr.New(mongoerr.CodeNAccMissingInput, "Missing value for 'input'")
+	}
+	arg, err := expr.Parse(inputRV)
+	if err != nil {
+		return groupAcc{}, err
+	}
+	nExpr, err := expr.Parse(nRV)
+	if err != nil {
+		return groupAcc{}, err
+	}
+	return groupAcc{name: field, kind: kind, arg: arg, nExpr: nExpr}, nil
+}
+
+// makeAcc builds a fresh accumulator for a new group. For the N-accumulators the per-group 'n' is
+// evaluated against the group key and validated (numeric, integral, > 0) before constructing.
+func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
+	if !isNAcc(a.kind) {
+		return newAccumulator(a.kind), nil
+	}
+	nv, err := a.nExpr.Eval(keyCtx)
+	if err != nil {
+		return nil, err
+	}
+	n, err := validateAccN(nv)
+	if err != nil {
+		return nil, err
+	}
+	switch a.kind {
+	case accMinN:
+		return &minMaxNAcc{n: n, sense: 1}, nil
+	case accMaxN:
+		return &minMaxNAcc{n: n, sense: -1}, nil
+	case accFirstN:
+		return &firstLastNAcc{n: n}, nil
+	default: // accLastN
+		return &firstLastNAcc{n: n, last: true}, nil
+	}
+}
+
+// validateAccN coerces and validates an N-accumulator's 'n'. mongo 8.0 runs these accumulators through
+// the SBE $group path, which requires 'n' to be losslessly coercible to a positive 64-bit integer and
+// reports a single 7548606 for a constant 'n' that is non-numeric, fractional, or non-positive
+// (sbe_stage_builder_accumulator.cpp) — not the classic interpreter's distinct codes.
+func validateAccN(v value.Value) (int, error) {
+	if value.IsNumeric(v) {
+		f := numToFloat(v)
+		if n := int64(f); float64(n) == f && n > 0 {
+			return int(n), nil
+		}
+	}
+	return 0, mongoerr.New(mongoerr.CodeNAccBadN, "parameter 'n' must be coercible to a positive 64-bit integer")
 }
 
 // stage executes the $group over the input stream and emits one document per group in first-seen
@@ -190,10 +287,18 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 			}
 		}
 		if gr == nil {
-			gr = &group{key: key, accs: make([]accumulator, len(g.accs))}
+			keyDoc := value.NewDocument()
+			keyDoc.Set("_id", key)
+			keyCtx := &expr.EvalCtx{Root: keyDoc} // the N-accumulators' 'n' is evaluated against the group _id
+			accs := make([]accumulator, len(g.accs))
 			for i, a := range g.accs {
-				gr.accs[i] = newAccumulator(a.kind)
+				ac, err := a.makeAcc(keyCtx)
+				if err != nil {
+					return nil, err
+				}
+				accs[i] = ac
 			}
+			gr = &group{key: key, accs: accs}
 			groups = append(groups, gr)
 		}
 		for i, a := range g.accs {
@@ -456,3 +561,64 @@ func (a *mergeObjectsAcc) add(v value.Value) error {
 	return nil
 }
 func (a *mergeObjectsAcc) result() value.Value { return a.out }
+
+// minMaxNAcc collects the n smallest ($minN, sense=+1) or n largest ($maxN, sense=-1) non-nullish
+// inputs (accumulator_multi.cpp AccumulatorMinMaxN). $minN outputs them ascending, $maxN descending.
+// Inputs are gathered and selected at result time; since the differential corpus uses values whose
+// canonical equality implies byte equality, which tied instance is kept does not matter.
+type minMaxNAcc struct {
+	n     int
+	sense int // +1 = min, -1 = max
+	vals  []value.Value
+}
+
+func (a *minMaxNAcc) add(v value.Value) error {
+	if !nullish(v) { // $minN/$maxN ignore nullish values
+		a.vals = append(a.vals, v)
+	}
+	return nil
+}
+
+func (a *minMaxNAcc) result() value.Value {
+	sorted := append(value.Array{}, a.vals...)
+	sort.SliceStable(sorted, func(i, j int) bool { return value.Compare(sorted[i], sorted[j]) < 0 })
+	out := value.Array{}
+	if a.sense > 0 { // $minN: the first n, ascending
+		for i := 0; i < a.n && i < len(sorted); i++ {
+			out = append(out, sorted[i])
+		}
+	} else { // $maxN: the last n, descending
+		for i := 0; i < a.n && i < len(sorted); i++ {
+			out = append(out, sorted[len(sorted)-1-i])
+		}
+	}
+	return out
+}
+
+// firstLastNAcc collects the first ($firstN) or last ($lastN) n inputs in group order
+// (accumulator_multi.cpp AccumulatorFirstLastN); a missing input is stored as null. Output is in
+// insertion order.
+type firstLastNAcc struct {
+	n    int
+	last bool
+	vals value.Array
+}
+
+func (a *firstLastNAcc) add(v value.Value) error {
+	if value.IsMissing(v) {
+		v = value.Null{} // $firstN/$lastN convert missing to null (and keep an explicit null)
+	}
+	if a.last {
+		a.vals = append(a.vals, v)
+		if len(a.vals) > a.n {
+			a.vals = a.vals[len(a.vals)-a.n:]
+		}
+		return nil
+	}
+	if len(a.vals) < a.n { // $firstN stops once it has n
+		a.vals = append(a.vals, v)
+	}
+	return nil
+}
+
+func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.vals...) }

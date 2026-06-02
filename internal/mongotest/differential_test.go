@@ -2541,6 +2541,81 @@ func TestDiffGroupRapid(t *testing.T) {
 	})
 }
 
+// --- N-accumulators ($minN/$maxN/$firstN/$lastN) differential. The input field x is a single numeric
+// type (int32) plus null/missing, so $minN/$maxN ordering ties are byte-identical (which equal
+// instance is kept is then immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep order and map
+// missing→null. The leading $sort fixes the input order for $firstN/$lastN. ---
+
+func genNAccDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "nag"))))
+	switch rapid.IntRange(0, 4).Draw(t, "naxk") {
+	case 0:
+		// x missing
+	case 1:
+		d.Set("x", value.Null{})
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(0, 9).Draw(t, "nax"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genNAccSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 6).Draw(t, "nainvalid") == 0 {
+		op := rapid.SampledFrom([]string{"$minN", "$maxN", "$firstN", "$lastN"}).Draw(t, "nabadop")
+		return rapid.SampledFrom([]any{
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(0))))))),                      // n=0 → 5787908
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(-2))))))),                     // n<0 → 5787908
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", 2.5)))))),                           // fractional → 5787903
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", "x")))))),                           // non-numeric → 5787902
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x")))))),                                         // missing n → 5787906
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("n", int32(2))))))),                                         // missing input → 5787907
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(2)), bE("bad", int32(1))))))), // unknown arg → 5787901
+			bD(bE("_id", "$g"), bE("r", bD(bE(op, int32(5))))),                                                      // spec not object → 5787900/5787801
+		}).Draw(t, "nabad")
+	}
+	spec := bson.D{bE("_id", "$g")}
+	for _, oc := range []struct{ field, op string }{{"rmn", "$minN"}, {"rmx", "$maxN"}, {"rfn", "$firstN"}, {"rln", "$lastN"}} {
+		if rapid.Bool().Draw(t, "nause_"+oc.field) {
+			k := int32(rapid.IntRange(1, 5).Draw(t, "nak_"+oc.field))
+			spec = append(spec, bE(oc.field, bD(bE(oc.op, bD(bE("input", "$x"), bE("n", k))))))
+		}
+	}
+	if len(spec) == 1 {
+		spec = append(spec, bE("rmn", bD(bE("$minN", bD(bE("input", "$x"), bE("n", int32(2)))))))
+	}
+	return spec
+}
+
+// TestDiffGroupNRapid: random $minN/$maxN/$firstN/$lastN over a curated corpus must agree with the
+// oracle on the grouped arrays (value-exact, order-sensitive) and on the parse/validation error codes.
+func TestDiffGroupNRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genNAccDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // fix input order ($firstN/$lastN determinism)
+			bD(bE("$group", genNAccSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).
