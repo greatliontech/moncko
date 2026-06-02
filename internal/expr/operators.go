@@ -176,6 +176,14 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseDateToParts(rv, pc)
 	case "$dateFromParts":
 		return parseDateFromParts(rv, pc)
+	case "$dateAdd":
+		return parseDateArith("$dateAdd", false)(rv, pc)
+	case "$dateSubtract":
+		return parseDateArith("$dateSubtract", true)(rv, pc)
+	case "$dateDiff":
+		return parseDateDiff(rv, pc)
+	case "$dateTrunc":
+		return parseDateTrunc(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -918,14 +926,14 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"convert": true,
-	"dateAdd": true, "dateDiff": true, "dateFromString": true, "dateSubtract": true,
-	"dateToString": true, "dateTrunc": true,
-	"expr":     true,
-	"function": true,
-	"meta":     true,
-	"rand":     true,
-	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
+	"convert":        true,
+	"dateFromString": true,
+	"dateToString":   true,
+	"expr":           true,
+	"function":       true,
+	"meta":           true,
+	"rand":           true,
+	"toBool":         true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,
 	"toUUID":   true, "tsIncrement": true, "tsSecond": true,

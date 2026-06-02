@@ -193,18 +193,21 @@ func (z *tzArg) optimizeExpr() error {
 }
 
 // resolveConst pre-resolves a constant timezone (surfacing 40533/40517 or 40485 at parse), so a dynamic
-// date with a constant zone resolves once. Called only when the node did not fold to a constant.
-func (z *tzArg) resolveConst() error {
+// date with a constant zone resolves once. Called only when the node did not fold to a constant. It
+// reports whether the constant timezone is nullish: mongod's optimize folds the WHOLE expression to
+// null in that case (the isNullOrConstant(timezone) → const-null branch), pre-empting later eval-time
+// validations — so the caller must return a constant null.
+func (z *tzArg) resolveConst() (constNull bool, err error) {
 	c, ok := z.expr.(*constant)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	loc, null, err := z.resolveValue(c.v)
 	if err != nil {
-		return err
+		return false, err
 	}
 	z.constResolved, z.constLoc, z.constNullish = true, loc, null
-	return nil
+	return null, nil
 }
 
 // resolve returns the target zone for an evaluation (UTC if no timezone; the pre-resolved constant
@@ -296,7 +299,10 @@ func (e *dateExtractExpr) Optimize() (Expr, error) {
 		}
 		return &constant{v}, nil
 	}
-	if err := e.tz.resolveConst(); err != nil {
+	// Unlike the other date operators, DateExpressionAcceptingTimeZone::optimize does NOT fold a
+	// constant-nullish timezone to null — it only caches it; at eval the date is coerced (16006) before
+	// the nullish-timezone check. So resolveConst's const-null signal is intentionally ignored here.
+	if _, err := e.tz.resolveConst(); err != nil {
 		return nil, err
 	}
 	return e, nil
@@ -615,8 +621,10 @@ func (e *dateFromPartsExpr) Optimize() (Expr, error) {
 		}
 		return &constant{v}, nil
 	}
-	if err := e.tz.resolveConst(); err != nil {
+	if cn, err := e.tz.resolveConst(); err != nil {
 		return nil, err
+	} else if cn {
+		return &constant{value.Null{}}, nil
 	}
 	return e, nil
 }
@@ -789,8 +797,10 @@ func (e *dateToPartsExpr) Optimize() (Expr, error) {
 		}
 		return &constant{v}, nil
 	}
-	if err := e.tz.resolveConst(); err != nil {
+	if cn, err := e.tz.resolveConst(); err != nil {
 		return nil, err
+	} else if cn {
+		return &constant{value.Null{}}, nil
 	}
 	return e, nil
 }

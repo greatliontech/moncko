@@ -269,6 +269,39 @@ const (
 	CodeDateFromPartsYear    Code = 40523 // 'year' is outside [1, 9999]
 	CodeDateFromPartsIsoYear Code = 31095 // 'isoWeekYear' is outside [1, 9999]
 
+	// date arithmetic — shared unit / startOfWeek parsing (expression.cpp parseTimeUnit/parseDayOfWeek).
+	CodeTimeUnitType    Code = 5439013 // 'unit' did not evaluate to a string
+	CodeStartOfWeekType Code = 5439015 // 'startOfWeek' did not evaluate to a string
+	CodeStartOfWeekVal  Code = 5439016 // 'startOfWeek' is not a recognized day of the week
+	// (an unrecognized 'unit' string is CodeFailedToParse, "unknown time unit value")
+
+	// $dateAdd / $dateSubtract (ExpressionDateArithmetics).
+	CodeDateArithNotObj    Code = 5166400 // argument is not an object
+	CodeDateArithUnknown   Code = 5166401 // unrecognized argument
+	CodeDateArithMissing   Code = 5166402 // requires startDate, unit, and amount
+	CodeDateArithStartType Code = 5166403 // startDate not coercible to a date
+	CodeDateArithAmount    Code = 5166405 // 'amount' is not an integer
+	CodeDateAddAmountRange Code = 5976500 // 'amount' is outside the acceptable range for the unit
+	CodeDateSubtractMin    Code = 6045000 // $dateSubtract 'amount' is LLONG_MIN (cannot be negated)
+
+	// $dateDiff (ExpressionDateDiff).
+	CodeDateDiffNotObj   Code = 5166301 // argument is not an object
+	CodeDateDiffUnknown  Code = 5166302 // unrecognized argument
+	CodeDateDiffNoStart  Code = 5166303 // missing 'startDate'
+	CodeDateDiffNoEnd    Code = 5166304 // missing 'endDate'
+	CodeDateDiffNoUnit   Code = 5166305 // missing 'unit'
+	CodeDateDiffDateType Code = 5166307 // startDate/endDate not coercible to a date
+
+	// $dateTrunc (ExpressionDateTrunc).
+	CodeDateTruncNotObj   Code = 5439007 // argument is not an object
+	CodeDateTruncUnknown  Code = 5439008 // unrecognized argument
+	CodeDateTruncNoDate   Code = 5439009 // missing 'date'
+	CodeDateTruncNoUnit   Code = 5439010 // missing 'unit'
+	CodeDateTruncDateType Code = 5439012 // 'date' not coercible to a date
+	CodeDateTruncBinType  Code = 5439017 // 'binSize' is not a 64-bit integer
+	CodeDateTruncBinPos   Code = 5439018 // 'binSize' is not greater than 0
+	CodeDateTruncBinRange Code = 5439006 // 'binSize' exceeds the supported maximum (day-or-larger units)
+
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
 	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'

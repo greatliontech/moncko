@@ -7953,3 +7953,155 @@ func TestDiffDateFromPartsTZRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// dateMathZones / dateMathUnits / dateMathSOW drive the date-arithmetic differential. Named zones are
+// paired only with modern dates (≥1990) so historical-snapshot divergence is out of scope
+// (docs/issues/date-tz-snapshot.md); wall→instant in DST gaps is handled by wallToInstant.
+var dateMathZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Sydney", "Australia/Lord_Howe",
+	"Asia/Kolkata", "+05:30", "-08:00", "+00", nil, int32(5), "Bogus/Z", "$tz"}
+var dateMathUnits = []any{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond",
+	"fortnight", nil, int32(7)}
+var dateMathSOW = []any{"monday", "sunday", "wednesday", "sat", "funday", nil}
+
+// genDateMathDate draws a date operand: a modern Date, a Timestamp/ObjectID (coercible), a non-date
+// (→ type error), null, or the dynamic field path "$d".
+func genDateMathDate(t *rapid.T, label string) any {
+	switch rapid.IntRange(0, 7).Draw(t, label) {
+	case 0, 1, 2, 3:
+		return bson.DateTime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, label+"dt"))
+	case 4:
+		return "$d"
+	case 5:
+		return nil
+	case 6:
+		return int32(5) // non-date → coercion error
+	default:
+		return bson.Timestamp{T: uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, label+"ts")), I: 1}
+	}
+}
+
+// genDateAmount draws an 'amount' for $dateAdd/$dateSubtract: a small int, a constant null, a
+// non-integral double, or a field path.
+func genDateAmount(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "amt") {
+	case 0, 1, 2, 3:
+		return rapid.IntRange(-4000, 4000).Draw(t, "amti")
+	case 4:
+		return nil
+	case 5:
+		return 1.5 // non-integral → 5166405
+	default:
+		return "$amt"
+	}
+}
+
+// TestDiffDateMathRapid: $dateAdd / $dateSubtract / $dateDiff / $dateTrunc over modern dates and the
+// curated zone set must agree with the oracle byte-for-byte — the computed date/diff (a NumberLong for
+// $dateDiff, a Date for the others), nullish propagation, and the parse/eval error codes (unknown unit
+// FailedToParse, non-string unit 5439013, bad startOfWeek 5439015/5439016, non-string/bad timezone
+// 40517/40485, non-date 5166403/5166307/5439012, non-integer amount 5166405, binSize 5439017/5439018,
+// and the per-operator parse errors). DST gaps/overlaps and last-day-of-month are exercised via the
+// modern-date range; offsets and UTC are exact at any date.
+func TestDiffDateMathRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "docd")))
+		d.Set("amt", value.Int64(rapid.Int64Range(-4000, 4000).Draw(t, "docamt")))
+		if v := genDateTZFieldV(t); !value.IsMissing(v) {
+			d.Set("tz", v)
+		}
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		insertBoth(t, b, coll, []bson.Raw{raw})
+
+		var expr bson.D
+		switch rapid.IntRange(0, 3).Draw(t, "op") {
+		case 0, 1:
+			op := "$dateAdd"
+			if rapid.Bool().Draw(t, "sub") {
+				op = "$dateSubtract"
+			}
+			args := bson.D{
+				bE("startDate", genDateMathDate(t, "sd")),
+				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
+				bE("amount", genDateAmount(t)),
+			}
+			if rapid.Bool().Draw(t, "htz") {
+				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
+			}
+			if rapid.IntRange(0, 9).Draw(t, "drop") == 0 { // occasionally drop a required arg / add unknown
+				args = args[:rapid.IntRange(0, len(args)).Draw(t, "n")]
+			}
+			expr = bD(bE(op, args))
+		case 2:
+			args := bson.D{
+				bE("startDate", genDateMathDate(t, "sd")),
+				bE("endDate", genDateMathDate(t, "ed")),
+				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
+			}
+			if rapid.Bool().Draw(t, "htz") {
+				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
+			}
+			if rapid.Bool().Draw(t, "hsow") {
+				args = append(args, bE("startOfWeek", rapid.SampledFrom(dateMathSOW).Draw(t, "sow")))
+			}
+			expr = bD(bE("$dateDiff", args))
+		default:
+			args := bson.D{
+				bE("date", genDateMathDate(t, "dd")),
+				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
+			}
+			if rapid.Bool().Draw(t, "hbin") {
+				args = append(args, bE("binSize", rapid.SampledFrom([]any{int32(1), int32(5), int32(0), int32(-3), int64(15), 2.5, nil, "$amt"}).Draw(t, "bin")))
+			}
+			if rapid.Bool().Draw(t, "htz") {
+				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
+			}
+			if rapid.Bool().Draw(t, "hsow") {
+				args = append(args, bE("startOfWeek", rapid.SampledFrom(dateMathSOW).Draw(t, "sow")))
+			}
+			expr = bD(bE("$dateTrunc", args))
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// TestDiffDateConstNullFold pins the date operators' optimize-time constant-nullish handling, which
+// differs by operator: a constant-null timezone folds $dateToParts/$dateFromParts/$dateAdd/$dateDiff/
+// $dateTrunc to null (the isNullOrConstant→const-null branch), pre-empting later validations and even a
+// non-coercible dynamic date — but the component extractors do NOT fold (they still coerce the date,
+// erroring 16006). A constant-null unit/startOfWeek likewise folds the arithmetic ops to null. These
+// combos (a constant-nullish arg with a dynamic/bad sibling) are not produced by the rapid generators.
+func TestDiffDateConstNullFold(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mk := func(d bson.D) bson.Raw { r, _ := bson.Marshal(d); return r }
+	insertBoth(t, b, coll, []bson.Raw{mk(bson.D{{"_id", 0}, {"d", bson.DateTime(1717000000000)}, {"bad", "x"}})})
+
+	cases := []any{
+		bD(bE("$hour", bD(bE("date", "$bad"), bE("timezone", nil)))),                                                      // extractor: 16006 (no fold)
+		bD(bE("$dateToParts", bD(bE("date", "$bad"), bE("timezone", nil)))),                                               // fold → null
+		bD(bE("$dateFromParts", bD(bE("year", "$bad"), bE("timezone", nil)))),                                             // fold → null
+		bD(bE("$dateDiff", bD(bE("startDate", "$d"), bE("endDate", "$d"), bE("unit", nil), bE("startOfWeek", "funday")))), // null unit pre-empts bad sow
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "year"), bE("startOfWeek", nil)))),                            // null sow folds even for non-week
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "year"), bE("timezone", nil), bE("binSize", "x")))),           // null tz pre-empts bad binSize
+		bD(bE("$dateAdd", bD(bE("startDate", "$d"), bE("unit", nil), bE("amount", 1), bE("timezone", "Bogus/Z")))),        // null unit pre-empts bad tz
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "hour")))),                                                    // sanity: real value
+	}
+	for i, expr := range cases {
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
+}
