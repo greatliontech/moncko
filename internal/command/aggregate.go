@@ -6,11 +6,20 @@ import (
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/query"
+	"github.com/greatliontech/moncko/internal/store"
 	"github.com/greatliontech/moncko/internal/value"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
+
+// pipeCtx carries what a stage needs beyond its own document stream: the store and database, so a
+// sub-pipeline stage ($unionWith, and later $lookup/$facet) can read another collection and run a
+// nested pipeline. It is threaded through parsePipeline/parseStage so nesting composes.
+type pipeCtx struct {
+	store *store.Store
+	db    string
+}
 
 // aggregate runs an aggregation pipeline over a collection and returns the first cursor batch. The
 // pipeline is an ordered list of stages, each transforming the document stream; moncko executes them
@@ -30,11 +39,12 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 			return nil, mongoerr.Unimplemented("aggregate option " + opt)
 		}
 	}
-	stages, err := parsePipeline(req.Body.Lookup("pipeline"))
+	db := strVal(req.Body, "$db")
+	stages, err := parsePipeline(&pipeCtx{store: d.store, db: db}, req.Body.Lookup("pipeline"))
 	if err != nil {
 		return nil, err
 	}
-	ns := strVal(req.Body, "$db") + "." + collName
+	ns := db + "." + collName
 	docs := d.store.Find(ns)
 	for _, st := range stages {
 		if docs, err = st(docs); err != nil {
@@ -55,7 +65,7 @@ type stageFn func([]bson.Raw) ([]bson.Raw, error)
 // parsePipeline compiles the pipeline array into ordered stage functions. Parse IS validation: a
 // malformed stage, a bad $limit/$skip/$count argument, or an unknown stage all error here, before any
 // document is examined.
-func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
+func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 	arr, ok := rv.ArrayOK()
 	if !ok {
 		return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "'pipeline' option must be specified as an array")
@@ -83,7 +93,7 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 	// Pass 2 (full parse): compile each stage's contents.
 	stages := make([]stageFn, 0, len(stageObjs))
 	for _, so := range stageObjs {
-		st, err := parseStage(so)
+		st, err := parseStage(pc, so)
 		if err != nil {
 			return nil, err
 		}
@@ -97,10 +107,10 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
-	"$replaceRoot": true, "$replaceWith": true,
+	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true,
 }
 
-func parseStage(stageObj bson.Raw) (stageFn, error) {
+func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 	fields, err := stageObj.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed pipeline stage")
@@ -208,11 +218,97 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			return nil, err
 		}
 		return r.stage, nil
+	case "$unionWith":
+		return parseUnionWith(pc, spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
 	}
 	return nil, mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
+}
+
+// parseUnionWith compiles a $unionWith stage (document_source_union_with.cpp). The spec is a foreign
+// collection name (string form) or an object {coll?, pipeline?} — a strict IDL, so an unknown field is
+// 40415. The stage emits its input stream unchanged, then the foreign collection run through the
+// optional sub-pipeline appended after it (a union-ALL: no dedup, input first). A non-object/non-string
+// spec is FailedToParse; a coll-less object must begin its pipeline with a collectionless source
+// ($documents) else FailedToParse — moncko does not implement $documents, so a valid coll-less
+// $unionWith reaches the loud-unimplemented path during sub-parse.
+func parseUnionWith(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	var collName string
+	var subRV bson.RawValue
+	var haveColl, havePipeline bool
+	switch spec.Type {
+	case bson.TypeString:
+		collName, haveColl = spec.StringValue(), true
+	case bson.TypeEmbeddedDocument:
+		elems, _ := bson.Raw(spec.Document()).Elements()
+		for _, e := range elems {
+			switch e.Key() {
+			case "coll":
+				s, ok := e.Value().StringValueOK()
+				if !ok {
+					return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field '$unionWith.coll' is the wrong type, expected string")
+				}
+				collName, haveColl = s, true
+			case "pipeline":
+				subRV, havePipeline = e.Value(), true
+			default:
+				return nil, mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field '$unionWith.%s' is an unknown field.", e.Key())
+			}
+		}
+	default:
+		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse,
+			"the $unionWith stage specification must be an object or string, but found %s", spec.Type.String())
+	}
+	if !haveColl && !collectionlessPipelineOK(havePipeline, subRV) {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse,
+			"$unionWith stage without explicit collection must have a pipeline with $documents as first stage.")
+	}
+	var subStages []stageFn
+	if havePipeline {
+		ss, err := parsePipeline(pc, subRV)
+		if err != nil {
+			return nil, err
+		}
+		subStages = ss
+	}
+	foreignNs := pc.db + "." + collName
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		foreign := pc.store.Find(foreignNs)
+		var err error
+		for _, st := range subStages {
+			if foreign, err = st(foreign); err != nil {
+				return nil, err
+			}
+		}
+		out := make([]bson.Raw, 0, len(docs)+len(foreign))
+		out = append(out, docs...)
+		out = append(out, foreign...)
+		return out, nil
+	}, nil
+}
+
+// collectionlessPipelineOK reports whether a coll-less $unionWith pipeline is valid: present, non-empty,
+// and beginning with a collectionless source ($documents / $queue) — validateUnionWithCollectionlessPipeline.
+func collectionlessPipelineOK(havePipeline bool, subRV bson.RawValue) bool {
+	if !havePipeline {
+		return false
+	}
+	arr, ok := subRV.ArrayOK()
+	if !ok {
+		return false
+	}
+	es, _ := bson.Raw(arr).Elements()
+	if len(es) == 0 {
+		return false
+	}
+	first, ok := es[0].Value().DocumentOK()
+	if !ok {
+		return false
+	}
+	fe, _ := bson.Raw(first).Elements()
+	return len(fe) > 0 && (fe[0].Key() == "$documents" || fe[0].Key() == "$queue")
 }
 
 // d2match filters docs by the matcher (decode-on-demand, returning the byte-faithful stored raw).
@@ -284,7 +380,7 @@ func countField(rv bson.RawValue) (string, error) {
 var knownStages = map[string]bool{
 	"$redact": true, "$sortByCount": true, "$sample": true,
 	"$bucket": true, "$bucketAuto": true, "$lookup": true, "$graphLookup": true,
-	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,
+	"$facet": true, "$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,

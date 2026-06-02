@@ -2938,6 +2938,102 @@ func TestDiffGroupPercentileRapid(t *testing.T) {
 	})
 }
 
+// --- $unionWith differential. $unionWith appends a foreign collection (optionally run through a
+// sub-pipeline) after the input stream — a union-ALL, no dedup. Two reused collections are seeded with
+// DISJOINT _id ranges (main 0.., foreign 1000..) so a trailing $sort {_id:1} gives a total order; the
+// sub-pipeline uses only non-modifying, _id-preserving stages so duplicates from a nested $unionWith
+// stay byte-identical (harmless sort ties). Covers the string form, the object form (with/without a
+// sub-pipeline), recursion, and the parse errors (non-object/string → FailedToParse, unknown field →
+// 40415, coll-less without $documents → FailedToParse). ---
+
+func genUnionDoc(t *rapid.T, id int, tag string) bson.Raw {
+	d := bD(bE("_id", int32(id)), bE("a", int32(rapid.IntRange(0, 5).Draw(t, "ua"))), bE("tag", tag))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genUnionSub draws a $unionWith sub-pipeline of non-modifying, _id-preserving stages (or none).
+func genUnionSub(t *rapid.T) bson.A {
+	switch rapid.IntRange(0, 5).Draw(t, "usub") {
+	case 0:
+		return nil
+	case 1:
+		return bson.A{bD(bE("$match", bD(bE("a", bD(bE("$gte", int32(rapid.IntRange(0, 5).Draw(t, "usm"))))))))}
+	case 2:
+		return bson.A{bD(bE("$limit", int32(rapid.IntRange(1, 4).Draw(t, "usl"))))}
+	case 3:
+		return bson.A{bD(bE("$skip", int32(rapid.IntRange(0, 3).Draw(t, "uss"))))}
+	case 4:
+		return bson.A{bD(bE("$match", bD(bE("tag", "f")))), bD(bE("$sort", bD(bE("_id", int32(-1)))))}
+	default:
+		return bson.A{bD(bE("$sort", bD(bE("a", int32(1)))))}
+	}
+}
+
+func genUnionPipeline(t *rapid.T, foreign string) bson.A {
+	p := bson.A{}
+	if rapid.Bool().Draw(t, "uleadmatch") {
+		p = append(p, bD(bE("$match", bD(bE("a", bD(bE("$lte", int32(rapid.IntRange(0, 5).Draw(t, "ulm")))))))))
+	}
+	if rapid.IntRange(0, 6).Draw(t, "uinvalid") == 0 {
+		p = append(p, rapid.SampledFrom([]any{
+			bD(bE("$unionWith", int32(123))),                                         // non-object/string → FailedToParse (9)
+			bD(bE("$unionWith", bD(bE("coll", foreign), bE("bad", int32(1))))),       // unknown field → 40415
+			bD(bE("$unionWith", bD(bE("pipeline", bson.A{bD(bE("$match", bD()))})))), // coll-less, no $documents → FailedToParse (9)
+		}).Draw(t, "ubad"))
+		return p // parse fails; no trailing sort needed
+	}
+	switch rapid.IntRange(0, 3).Draw(t, "uform") {
+	case 0:
+		p = append(p, bD(bE("$unionWith", foreign))) // string form
+	case 1:
+		p = append(p, bD(bE("$unionWith", bD(bE("coll", foreign))))) // object, no sub-pipeline
+	case 2:
+		inner := bD(bE("coll", foreign))
+		if sub := genUnionSub(t); sub != nil {
+			inner = append(inner, bE("pipeline", sub))
+		}
+		p = append(p, bD(bE("$unionWith", inner)))
+	default: // nested $unionWith (recursion) over the foreign collection
+		p = append(p, bD(bE("$unionWith", bD(bE("coll", foreign), bE("pipeline", bson.A{bD(bE("$unionWith", foreign))})))))
+	}
+	p = append(p, bD(bE("$sort", bD(bE("_id", int32(1)))))) // total order (disjoint _ids; identical dupes tie harmlessly)
+	return p
+}
+
+// TestDiffUnionWithRapid: a random $unionWith pipeline over two reused collections must agree with the
+// oracle on the unioned result (after a deterministic trailing sort) and on the parse-error codes.
+func TestDiffUnionWithRapid(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, main)
+		clearColl(t, b, foreign)
+		if nMain := rapid.IntRange(0, 5).Draw(t, "nmain"); nMain > 0 {
+			docs := make([]bson.Raw, nMain)
+			for i := range docs {
+				docs[i] = genUnionDoc(t, i, "m")
+			}
+			insertBoth(t, b, main, docs)
+		}
+		if nForeign := rapid.IntRange(0, 5).Draw(t, "nfor"); nForeign > 0 {
+			docs := make([]bson.Raw, nForeign)
+			for i := range docs {
+				docs[i] = genUnionDoc(t, 1000+i, "f")
+			}
+			insertBoth(t, b, foreign, docs)
+		}
+		cmd := bD(bE("aggregate", main), bE("pipeline", genUnionPipeline(t, foreign)), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).
