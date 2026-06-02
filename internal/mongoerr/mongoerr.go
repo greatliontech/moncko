@@ -100,6 +100,11 @@ const (
 	CodeUnwindPathPrefix  Code = 28818 // $unwind path must be prefixed with '$'
 	CodeUnwindIndexDollar Code = 28822 // $unwind includeArrayIndex must not be prefixed with '$'
 
+	// $replaceRoot / $replaceWith (document_source_replace_root.cpp). The IDL missing/unknown-field
+	// codes are CodeIDLFailedToParse (40414) / CodeIDLUnknownField (40415) in codes.go.
+	CodeReplaceRootNonObject Code = 40228 // newRoot expression must evaluate to an object
+	CodeReplaceRootSpecType  Code = 40229 // $replaceRoot specification must be an object
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'

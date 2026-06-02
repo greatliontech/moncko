@@ -17,9 +17,9 @@ import (
 // eagerly (materializing between stages), which is result-identical to mongod's lazy pull-stream — the
 // reordering optimizer is a performance concern, not a parity one (pipeline.md §6), so an unoptimized
 // pipeline yields the same results. Computed-field constant errors still surface at parse via the
-// expr/query Optimize already wired in. The implemented stage slice is $match/$sort/$limit/$skip/$count
-// (single-collection reshape over the existing query+value layers); other real stages are recognized
-// and loud-unimplemented, and an unregistered stage name is mongod's 16436.
+// expr/query Optimize already wired in. The implemented stages (single-collection reshape over the
+// existing query+expr+value layers) are listed in implementedStages; other real stages are recognized
+// (knownStages) and loud-unimplemented, and an unregistered stage name is mongod's 40324.
 func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	collName, ok := req.Body.Lookup(req.Command).StringValueOK()
 	if !ok {
@@ -97,6 +97,7 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
+	"$replaceRoot": true, "$replaceWith": true,
 }
 
 func parseStage(stageObj bson.Raw) (stageFn, error) {
@@ -201,6 +202,12 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			return nil, err
 		}
 		return u.stage, nil
+	case "$replaceRoot", "$replaceWith":
+		r, err := parseReplaceRoot(name, spec)
+		if err != nil {
+			return nil, err
+		}
+		return r.stage, nil
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -275,8 +282,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$replaceRoot": true,
-	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true,
+	"$redact": true, "$sortByCount": true, "$sample": true,
 	"$bucket": true, "$bucketAuto": true, "$lookup": true, "$graphLookup": true,
 	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,

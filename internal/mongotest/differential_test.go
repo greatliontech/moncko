@@ -2632,3 +2632,82 @@ func TestDiffUnwindRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $replaceRoot / $replaceWith differential ---
+
+// genReplaceRootDoc builds a corpus document {_id, sub, a, b} where sub is a document, a non-document
+// scalar, or missing — so a "$sub" newRoot exercises both the success path (sub is an object) and the
+// 40228 error path (sub is not an object).
+func genReplaceRootDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	switch rapid.IntRange(0, 3).Draw(t, "subkind") {
+	case 1, 3:
+		sd := value.NewDocument()
+		sd.Set("p", genGroupScalar(t))
+		sd.Set("q", genGroupScalar(t))
+		d.Set("sub", sd)
+	case 2:
+		d.Set("sub", genGroupScalar(t))
+		// case 0: sub missing
+	}
+	d.Set("a", genGroupScalar(t))
+	d.Set("b", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "rrb"))))
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genReplaceRootStage builds a $replaceRoot/$replaceWith stage. newRoot is "$sub" (a field path that
+// may or may not be an object) or an object-literal expression (always an object). For $replaceRoot it
+// occasionally produces a malformed spec to pin the codes (non-object spec 40229, missing newRoot
+// 40414, unknown field 40415, a constant non-object newRoot 40228 at eval).
+func genReplaceRootStage(t *rapid.T) bson.D {
+	var newRoot any
+	if rapid.Bool().Draw(t, "nrpath") {
+		newRoot = "$sub"
+	} else {
+		newRoot = bD(bE("x", genExpr(t, 2, nil)), bE("y", genExpr(t, 1, nil)))
+	}
+	if rapid.Bool().Draw(t, "rwith") {
+		return bD(bE("$replaceWith", newRoot))
+	}
+	switch rapid.IntRange(0, 6).Draw(t, "rrshape") {
+	case 0:
+		return bD(bE("$replaceRoot", int32(5))) // 40229 non-object spec
+	case 1:
+		return bD(bE("$replaceRoot", bD())) // 40414 missing newRoot
+	case 2:
+		return bD(bE("$replaceRoot", bD(bE("newRoot", newRoot), bE("extra", int32(1))))) // 40415 unknown field
+	case 3:
+		return bD(bE("$replaceRoot", bD(bE("newRoot", int32(7))))) // 40228 constant non-object newRoot
+	default:
+		return bD(bE("$replaceRoot", bD(bE("newRoot", newRoot))))
+	}
+}
+
+// TestDiffReplaceRootRapid: a random $replaceRoot/$replaceWith over a random corpus must produce the
+// same replaced-root stream (value-exact, field-order-insensitive; the 1:1 transform preserves the
+// _id-sorted input order), and an invalid spec or a non-object newRoot must fail with the same code.
+func TestDiffReplaceRootRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReplaceRootDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			genReplaceRootStage(t),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
