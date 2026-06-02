@@ -107,6 +107,19 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	if err != nil {
 		return modifier{}, err
 	}
+	// Positional placeholders. $[] (all-positional) is applied via fan-out at apply time; the
+	// first-match $ and the $[<identifier>] array-filter forms are not yet implemented — loud, never a
+	// wrong result. $rename rejects every dynamic form ("may not be dynamic"), handled in its own case.
+	if op != "$rename" {
+		for _, seg := range p {
+			if seg == "$" {
+				return modifier{}, mongoerr.Unimplemented("the positional $ update operator")
+			}
+			if isNamedArrayFilter(seg) {
+				return modifier{}, mongoerr.Unimplemented("the $[<identifier>] array-filter update operator")
+			}
+		}
+	}
 	switch op {
 	case "$set":
 		return modifier{kind: modSet, path: p, arg: decode(arg)}, nil
@@ -126,6 +139,12 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		dp, derr := parsePath(dest)
 		if derr != nil {
 			return modifier{}, derr
+		}
+		if pathIsDynamic(p) { // rename_node.cpp init: a positional/array-filter source is rejected
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "The source field for $rename may not be dynamic: %s", path)
+		}
+		if pathIsDynamic(dp) {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "The destination field for $rename may not be dynamic: %s", dest)
 		}
 		if dest == path { // rename_node.cpp init: source and target must differ
 			return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
@@ -259,11 +278,64 @@ func containsValue(arr value.Array, v value.Value) bool {
 	return false
 }
 
+// applyMod applies one modifier, recursing through any all-positional ($[]) segments to fan the
+// operator out over array elements, else applying directly at the modifier's path.
 func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
+	return applyModRec(doc, m, m.path, isInsert)
+}
+
+// applyModRec walks path left to right; at the first $[] it resolves the array it addresses (which
+// must already exist and be an array, else BadValue — update_array_node.cpp), then recurses into each
+// element IN ORDER, applying the operator depth-first. Depth-first, element-by-element application
+// (rather than expand-all-then-apply) is what makes a per-element error surface in mongod's order —
+// e.g. a $pop on the first element's scalar leaf is reached before a later element's non-array $[].
+// The iterated array's length is stable across the loop because the operator targets the element or
+// deeper, never the iterated array itself. A per-element error aborts the whole document update (the
+// store discards the partially-mutated document), matching mongod's atomic-per-document semantics.
+func applyModRec(doc *value.Document, m modifier, path []string, isInsert bool) (bool, error) {
+	idx := -1
+	for i, s := range path {
+		if s == "$[]" {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return applyModAtPath(doc, m, path, isInsert)
+	}
+	prefix := path[:idx]
+	suffix := path[idx+1:]
+	target, st := resolvePath(doc, prefix)
+	if st != pathFound {
+		return false, mongoerr.Newf(mongoerr.CodeBadValue,
+			"The path '%s' must exist in the document in order to apply array updates.", strings.Join(prefix, "."))
+	}
+	arr, ok := target.(value.Array)
+	if !ok {
+		return false, mongoerr.Newf(mongoerr.CodeBadValue,
+			"Cannot apply array updates to non-array element of type %s", target.Type().Name())
+	}
+	changed := false
+	for i := range arr {
+		concrete := make([]string, 0, len(prefix)+1+len(suffix))
+		concrete = append(concrete, prefix...)
+		concrete = append(concrete, strconv.Itoa(i))
+		concrete = append(concrete, suffix...)
+		c, err := applyModRec(doc, m, concrete, isInsert)
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || c
+	}
+	return changed, nil
+}
+
+// applyModAtPath applies one modifier at a single concrete (placeholder-free) path.
+func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert bool) (bool, error) {
 	switch m.kind {
 	case modSet:
-		old, existed := getPath(doc, m.path)
-		if _, err := setPath(doc, m.path, m.arg); err != nil {
+		old, existed := getPath(doc, path)
+		if _, err := setPath(doc, path, m.arg); err != nil {
 			return false, err
 		}
 		return !existed || !value.SameStored(old, m.arg), nil // modified iff the stored value actually changes
@@ -271,23 +343,23 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if !isInsert {
 			return false, nil
 		}
-		return setPath(doc, m.path, m.arg)
+		return setPath(doc, path, m.arg)
 	case modUnset:
-		return unsetPath(doc, m.path), nil
+		return unsetPath(doc, path), nil
 	case modMin:
-		if cur, found := getPath(doc, m.path); !found || value.Compare(m.arg, cur) < 0 {
-			return setPath(doc, m.path, m.arg)
+		if cur, found := getPath(doc, path); !found || value.Compare(m.arg, cur) < 0 {
+			return setPath(doc, path, m.arg)
 		}
 		return false, nil
 	case modMax:
-		if cur, found := getPath(doc, m.path); !found || value.Compare(m.arg, cur) > 0 {
-			return setPath(doc, m.path, m.arg)
+		if cur, found := getPath(doc, path); !found || value.Compare(m.arg, cur) > 0 {
+			return setPath(doc, path, m.arg)
 		}
 		return false, nil
 	case modRename:
-		cur, st := resolvePath(doc, m.path)
+		cur, st := resolvePath(doc, path)
 		if st == pathNonViable { // a scalar blocks the source path → PathNotViable, even though absent
-			return false, nonViablePathErr(m.path)
+			return false, nonViablePathErr(path)
 		}
 		if st == pathAbsent {
 			return false, nil // $rename of a (viably) missing field is a no-op
@@ -295,9 +367,9 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		// rename_node.cpp: renaming through an array is prohibited (the renamed element may itself be an
 		// array, but no ancestor of either endpoint may be). Checked only once the source exists, so a
 		// missing source stays a no-op even when its path would traverse an array.
-		if traversesArray(doc, m.path) {
+		if traversesArray(doc, path) {
 			return false, mongoerr.Newf(mongoerr.CodeBadValue,
-				"The source field cannot be an array element, '%s'", strings.Join(m.path, "."))
+				"The source field cannot be an array element, '%s'", strings.Join(path, "."))
 		}
 		if traversesArray(doc, m.destPath) {
 			return false, mongoerr.Newf(mongoerr.CodeBadValue,
@@ -308,15 +380,15 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if _, err := setPath(doc, m.destPath, cur); err != nil {
 			return false, err
 		}
-		unsetPath(doc, m.path)
+		unsetPath(doc, path)
 		return true, nil
 	case modInc:
 		// arithmetic_node.cpp: $inc on a missing field sets it to the increment; on an existing numeric
 		// field it adds (commutatively); a non-numeric field is a TypeMismatch. nModified follows the
 		// store's byte comparison (a $inc by 0 that preserves the type is a no-op).
-		cur, found := getPath(doc, m.path)
+		cur, found := getPath(doc, path)
 		if !found {
-			return setPath(doc, m.path, m.arg)
+			return setPath(doc, path, m.arg)
 		}
 		if !value.IsNumeric(cur) {
 			return false, mongoerr.New(mongoerr.CodeTypeMismatch, "Cannot apply $inc to a value of non-numeric type")
@@ -325,17 +397,17 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if !ok { // SafeNum int64 overflow → invalid → "Failed to apply" (the doc is left unchanged)
 			return false, mongoerr.New(mongoerr.CodeBadValue, "Failed to apply $inc operations to current value")
 		}
-		if _, err := setPath(doc, m.path, res); err != nil {
+		if _, err := setPath(doc, path, res); err != nil {
 			return false, err
 		}
 		return !value.Identical(res, cur), nil // SafeNum::isIdentical: NaN-over-NaN is a modification
 	case modMul:
 		// $mul on a missing field sets it to (factor × 0), typed by the multiplication (arithmetic_node.cpp
 		// setValueForNewElement); on an existing numeric field it multiplies; a non-numeric field errors.
-		cur, found := getPath(doc, m.path)
+		cur, found := getPath(doc, path)
 		if !found {
 			created, _ := value.SafeMul(m.arg, value.Int32(0)) // factor × 0, typed by the multiplication
-			return setPath(doc, m.path, created)
+			return setPath(doc, path, created)
 		}
 		if !value.IsNumeric(cur) {
 			return false, mongoerr.New(mongoerr.CodeTypeMismatch, "Cannot apply $mul to a value of non-numeric type")
@@ -344,30 +416,30 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if !ok {
 			return false, mongoerr.New(mongoerr.CodeBadValue, "Failed to apply $mul operations to current value")
 		}
-		if _, err := setPath(doc, m.path, res); err != nil {
+		if _, err := setPath(doc, path, res); err != nil {
 			return false, err
 		}
 		return !value.Identical(res, cur), nil
 	case modPush:
-		cur, found := getPath(doc, m.path)
+		cur, found := getPath(doc, path)
 		if !found {
-			return setPath(doc, m.path, append(value.Array{}, m.vals...)) // create [vals...] (empty array if $each:[])
+			return setPath(doc, path, append(value.Array{}, m.vals...)) // create [vals...] (empty array if $each:[])
 		}
 		arr, ok := cur.(value.Array)
 		if !ok {
-			return false, mongoerr.Newf(mongoerr.CodeBadValue, "The field '%s' must be an array but is of type %s", lastSeg(m.path), cur.Type().Name())
+			return false, mongoerr.Newf(mongoerr.CodeBadValue, "The field '%s' must be an array but is of type %s", lastSeg(path), cur.Type().Name())
 		}
 		if len(m.vals) == 0 {
 			return false, nil // $push {$each: []} is a no-op
 		}
-		return setPath(doc, m.path, append(append(value.Array{}, arr...), m.vals...))
+		return setPath(doc, path, append(append(value.Array{}, arr...), m.vals...))
 	case modAddToSet:
-		cur, found := getPath(doc, m.path)
+		cur, found := getPath(doc, path)
 		var base value.Array
 		if found {
 			arr, ok := cur.(value.Array)
 			if !ok {
-				return false, mongoerr.Newf(mongoerr.CodeBadValue, "Cannot apply $addToSet to non-array field. Field named '%s' has non-array type %s", lastSeg(m.path), cur.Type().Name())
+				return false, mongoerr.Newf(mongoerr.CodeBadValue, "Cannot apply $addToSet to non-array field. Field named '%s' has non-array type %s", lastSeg(path), cur.Type().Name())
 			}
 			base = arr
 		}
@@ -380,35 +452,35 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 			}
 		}
 		if !found {
-			return setPath(doc, m.path, newArr) // created
+			return setPath(doc, path, newArr) // created
 		}
 		if !added {
 			return false, nil
 		}
-		return setPath(doc, m.path, newArr)
+		return setPath(doc, path, newArr)
 	case modPop:
-		cur, st := resolvePath(doc, m.path)
+		cur, st := resolvePath(doc, path)
 		if st == pathNonViable {
-			return false, nonViablePathErr(m.path)
+			return false, nonViablePathErr(path)
 		}
 		if st == pathAbsent {
 			return false, nil // $pop of a (viably) missing field is a no-op
 		}
 		arr, ok := cur.(value.Array)
 		if !ok {
-			return false, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Path '%s' contains an element of non-array type '%s'", strings.Join(m.path, "."), cur.Type().Name())
+			return false, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Path '%s' contains an element of non-array type '%s'", strings.Join(path, "."), cur.Type().Name())
 		}
 		if len(arr) == 0 {
 			return false, nil
 		}
 		if m.popFront {
-			return setPath(doc, m.path, append(value.Array{}, arr[1:]...)) // -1: remove first
+			return setPath(doc, path, append(value.Array{}, arr[1:]...)) // -1: remove first
 		}
-		return setPath(doc, m.path, append(value.Array{}, arr[:len(arr)-1]...)) // 1: remove last
+		return setPath(doc, path, append(value.Array{}, arr[:len(arr)-1]...)) // 1: remove last
 	case modPullAll:
-		cur, st := resolvePath(doc, m.path)
+		cur, st := resolvePath(doc, path)
 		if st == pathNonViable {
-			return false, nonViablePathErr(m.path)
+			return false, nonViablePathErr(path)
 		}
 		if st == pathAbsent {
 			return false, nil
@@ -426,26 +498,26 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if len(kept) == len(arr) {
 			return false, nil // nothing removed
 		}
-		return setPath(doc, m.path, kept)
+		return setPath(doc, path, kept)
 	case modBit:
 		// bit_node.cpp: a new (missing) field starts from int32(0); an existing field must be integral,
 		// else BadValue. nModified follows SafeNum::isIdentical (a no-op bit op leaves the value unchanged).
-		cur, found := getPath(doc, m.path)
+		cur, found := getPath(doc, path)
 		if !found {
-			return setPath(doc, m.path, applyBitOps(value.Int32(0), m.bitOps))
+			return setPath(doc, path, applyBitOps(value.Int32(0), m.bitOps))
 		}
 		if !isIntegral(cur) {
 			return false, mongoerr.New(mongoerr.CodeBadValue, "Cannot apply $bit to a value of non-integral type")
 		}
 		res := applyBitOps(cur, m.bitOps)
-		if _, err := setPath(doc, m.path, res); err != nil {
+		if _, err := setPath(doc, path, res); err != nil {
 			return false, err
 		}
 		return !value.Identical(res, cur), nil
 	case modPull:
-		cur, st := resolvePath(doc, m.path)
+		cur, st := resolvePath(doc, path)
 		if st == pathNonViable {
-			return false, nonViablePathErr(m.path)
+			return false, nonViablePathErr(path)
 		}
 		if st == pathAbsent {
 			return false, nil
@@ -467,7 +539,7 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		if len(kept) == len(arr) {
 			return false, nil
 		}
-		return setPath(doc, m.path, kept)
+		return setPath(doc, path, kept)
 	case modCurrentDate:
 		// $currentDate sets the field to the current time. The value (NOW) is non-deterministic and
 		// non-reproducible across servers — a moncko lib choice — so a fixed type-correct value is
@@ -478,7 +550,7 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		} else {
 			v = value.Timestamp{T: 1, I: 1}
 		}
-		if _, err := setPath(doc, m.path, v); err != nil {
+		if _, err := setPath(doc, path, v); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -744,6 +816,25 @@ func getPath(doc *value.Document, path []string) (value.Value, bool) {
 func nonViablePathErr(path []string) error {
 	return mongoerr.Newf(mongoerr.CodePathNotViable,
 		"cannot use the path '%s' to traverse the document", strings.Join(path, "."))
+}
+
+// --- positional ($[]) placeholders (field_checker.cpp) ---
+
+// isNamedArrayFilter reports whether seg is a $[<identifier>] array-filter placeholder with a
+// non-empty identifier (the all-positional $[] has an empty identifier and is handled separately).
+func isNamedArrayFilter(seg string) bool {
+	return len(seg) >= 4 && seg[0] == '$' && seg[1] == '[' && seg[len(seg)-1] == ']'
+}
+
+// pathIsDynamic reports whether any segment is a positional placeholder — the first-match $, the
+// all-positional $[], or a named array filter $[<id>] — which $rename forbids on either endpoint.
+func pathIsDynamic(p []string) bool {
+	for _, s := range p {
+		if s == "$" || (len(s) >= 3 && s[0] == '$' && s[1] == '[' && s[len(s)-1] == ']') {
+			return true
+		}
+	}
+	return false
 }
 
 // setPath writes v at the dotted path, creating intermediate documents and padding arrays as mongod's

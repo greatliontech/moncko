@@ -55,10 +55,11 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 }
 
 type updateStmt struct {
-	q      bson.Raw
-	u      bson.RawValue
-	multi  bool
-	upsert bool
+	q           bson.Raw
+	u           bson.RawValue
+	multi       bool
+	upsert      bool
+	arrayFilter bool // statement carries arrayFilters (the $[<id>] form — loud-unimplemented)
 }
 
 // updateStatements gathers the `updates` statements (document sequence + inline array).
@@ -88,10 +89,11 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'update.updates.q' is the wrong type, expected object")
 		}
 		stmts = append(stmts, updateStmt{
-			q:      bson.Raw(qDoc),
-			u:      raw.Lookup("u"),
-			multi:  boolFromRaw(raw.Lookup("multi")),
-			upsert: boolFromRaw(raw.Lookup("upsert")),
+			q:           bson.Raw(qDoc),
+			u:           raw.Lookup("u"),
+			multi:       boolFromRaw(raw.Lookup("multi")),
+			upsert:      boolFromRaw(raw.Lookup("upsert")),
+			arrayFilter: present(bson.Raw(raw), "arrayFilters"),
 		})
 	}
 	return stmts, nil
@@ -100,6 +102,9 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 // applyUpdate compiles a statement's filter and update and applies it via the store. A malformed
 // filter or update is a per-statement write error (compiled at execution).
 func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, *mongoerr.CommandError) {
+	if st.arrayFilter { // arrayFilters drive the $[<id>] form, which is not yet implemented (never silently ignored)
+		return store.UpdateResult{}, mongoerr.Unimplemented("update with arrayFilters")
+	}
 	// The update spec is validated before the filter (mongod parses the write op before the query), so
 	// a replacement+multi error (9) outranks a malformed-filter error (2) on the same statement.
 	upd, err := update.Parse(st.u)

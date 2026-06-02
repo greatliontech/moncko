@@ -2952,6 +2952,89 @@ func TestDiffUpdateArrayPathRapid(t *testing.T) {
 	})
 }
 
+// --- all-positional $[] update operator: a $[] segment fans the operator out over every element of
+// the array it addresses, which must already exist and be an array (else BadValue); an empty array is
+// a no-op. The corpus puts an array of scalars / sub-docs / nested arrays, a non-array scalar, or
+// nothing at "arr", and paths span $[], $[].x (per-element field), and $[].$[] (nested). ---
+
+func genPositionalArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "pan")
+	a := make(bson.A, n)
+	for i := range a {
+		switch rapid.IntRange(0, 3).Draw(t, "pae") {
+		case 0, 1:
+			a[i] = int32(rapid.IntRange(-4, 9).Draw(t, "pai"))
+		case 2:
+			a[i] = bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "pax"))))
+		default:
+			m := rapid.IntRange(0, 3).Draw(t, "panest")
+			inner := make(bson.A, m)
+			for j := range inner {
+				inner[j] = int32(rapid.IntRange(0, 5).Draw(t, "paii"))
+			}
+			a[i] = inner
+		}
+	}
+	return a
+}
+
+func genPositionalDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 5).Draw(t, "ppfk") {
+	case 0, 1, 2, 3:
+		d = append(d, bE("arr", genPositionalArray(t)))
+	case 4:
+		d = append(d, bE("arr", int32(rapid.IntRange(0, 5).Draw(t, "ppsc")))) // non-array → BadValue
+		// case 5: arr absent → "must exist" BadValue
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+var positionalPaths = []string{"arr.$[]", "arr.$[].x", "arr.$[].$[]"}
+
+func genPositionalUpdate(t *rapid.T) bson.D {
+	p := rapid.SampledFrom(positionalPaths).Draw(t, "pppath")
+	switch rapid.IntRange(0, 7).Draw(t, "pppop") {
+	case 0:
+		return bD(bE("$set", bD(bE(p, genConst(t)))))
+	case 1:
+		return bD(bE("$inc", bD(bE(p, int32(rapid.IntRange(-5, 5).Draw(t, "ppinc"))))))
+	case 2:
+		return bD(bE("$mul", bD(bE(p, int32(rapid.IntRange(-3, 3).Draw(t, "ppmul"))))))
+	case 3:
+		return bD(bE("$min", bD(bE(p, genConst(t)))))
+	case 4:
+		return bD(bE("$max", bD(bE(p, genConst(t)))))
+	case 5:
+		return bD(bE("$unset", bD(bE(p, ""))))
+	case 6:
+		return bD(bE("$push", bD(bE(p, int32(rapid.IntRange(0, 5).Draw(t, "pppush"))))))
+	default:
+		return bD(bE("$pop", bD(bE(p, rapid.SampledFrom([]int32{1, -1}).Draw(t, "pppop")))))
+	}
+}
+
+// TestDiffUpdatePositionalAllRapid: random field-operator updates over $[] paths must agree with the
+// oracle on the update outcome (a missing/non-array target is BadValue; per-element type errors
+// propagate) and the resulting documents (every element updated, order preserved).
+func TestDiffUpdatePositionalAllRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPositionalDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPositionalUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
 // --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
 
 // indexCreateOutcome is the contract-relevant projection of a createIndexes reply.
