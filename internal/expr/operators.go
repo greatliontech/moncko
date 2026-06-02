@@ -81,6 +81,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSetEquals(rv, pc)
 	case "$setIsSubset":
 		return parseSetIsSubset(rv, pc)
+	case "$reverseArray":
+		return parseReverseArray(rv, pc)
+	case "$slice":
+		return parseSlice(rv, pc)
+	case "$indexOfArray":
+		return parseIndexOfArray(rv, pc)
 	case "$anyElementTrue":
 		return parseElementsTrue(false, "$anyElementTrue", rv, pc)
 	case "$allElementsTrue":
@@ -161,6 +167,13 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 func arityErr(name string, want, got int) error {
 	return mongoerr.Newf(mongoerr.CodeExprArity,
 		"Expression %s takes exactly %d arguments. %d were passed in.", name, want, got)
+}
+
+// rangedArityErr is mongod's ExpressionRangedArity failure (code 28667): the operator takes between min
+// and max arguments inclusive. The message matches the source; parity pins the code.
+func rangedArityErr(name string, min, max, got int) error {
+	return mongoerr.Newf(mongoerr.CodeRangedArity,
+		"Expression %s takes at least %d arguments, and at most %d, but %d were passed in.", name, min, max, got)
 }
 
 // --- comparison ($eq/$ne/$lt/$lte/$gt/$gte/$cmp) ---
@@ -833,15 +846,15 @@ var unimplementedExprOps = map[string]bool{
 	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
-	"function": true, "getField": true, "hour": true, "indexOfArray": true,
+	"function": true, "getField": true, "hour": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
 	"rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
-	"reverseArray": true, "rtrim": true, "second": true,
-	"setField": true,
-	"slice":    true, "sortArray": true, "split": true, "strcasecmp": true,
+	"rtrim": true, "second": true,
+	"setField":  true,
+	"sortArray": true, "split": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
 	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,

@@ -2680,6 +2680,111 @@ func TestDiffSetOpsRapid(t *testing.T) {
 	})
 }
 
+// --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
+
+// genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to
+// an array / non-array / null / missing) or an inline constant (array literal, or a bare scalar/null to
+// exercise the non-array and constant-fold paths).
+func genArrayOperandB(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "aop") {
+	case 0, 1, 2:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "afp")
+	case 3:
+		return genSetScalarB(t) // constant non-array / null
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "acn")
+		a := make(bson.A, n)
+		for i := range a {
+			a[i] = genSetScalarB(t)
+		}
+		return a
+	}
+}
+
+// genSliceIntArg draws a $slice position/count argument: usually a small integer (negative is valid for
+// the 2-arg count and 3-arg start; non-positive in the 3-arg count is the 28729 path) and occasionally a
+// non-numeric (28725/28727) or non-integral (28726/28728) value.
+func genSliceIntArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "sia") {
+	case 0:
+		return "x"
+	case 1:
+		return 1.5
+	default:
+		return int32(rapid.IntRange(-4, 4).Draw(t, "siav"))
+	}
+}
+
+// genIdxArg draws a $indexOfArray start/end index: usually a small non-negative integer, occasionally a
+// negative (40097) or non-integral (40096) value.
+func genIdxArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "idxa") {
+	case 0:
+		return 1.5
+	case 1:
+		return int32(rapid.IntRange(-3, -1).Draw(t, "idxn"))
+	default:
+		return int32(rapid.IntRange(0, 4).Draw(t, "idxv"))
+	}
+}
+
+// TestDiffArrayOpsRapid: $reverseArray/$slice/$indexOfArray must agree with the oracle byte-for-byte on
+// the result (reversed/sliced array, or the int index / -1) or on the same error/null. $indexOfArray's
+// search uses the value comparator (cross-type numeric), so a small scalar domain makes matches frequent.
+// A leading $sort makes a content-dependent error code deterministic.
+func TestDiffArrayOpsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if v := genSetFieldV(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		var expr bson.D
+		switch rapid.SampledFrom([]string{"$reverseArray", "$slice", "$indexOfArray"}).Draw(t, "aop") {
+		case "$reverseArray":
+			expr = bD(bE("$reverseArray", genArrayOperandB(t)))
+		case "$slice":
+			args := bson.A{genArrayOperandB(t), genSliceIntArg(t)}
+			if rapid.Bool().Draw(t, "slice3") {
+				args = append(args, genSliceIntArg(t))
+			}
+			expr = bD(bE("$slice", args))
+		default: // $indexOfArray
+			args := bson.A{genArrayOperandB(t), genSetScalarB(t)}
+			if rapid.Bool().Draw(t, "idxStart") {
+				args = append(args, genIdxArg(t))
+				if rapid.Bool().Draw(t, "idxEnd") {
+					args = append(args, genIdxArg(t))
+				}
+			}
+			expr = bD(bE("$indexOfArray", args))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored

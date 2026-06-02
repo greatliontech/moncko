@@ -205,6 +205,21 @@ const (
 	CodeSetIsSubsetConstRhs     Code = 17311   // $setIsSubset constant second operand not an array (optimize)
 	CodeSetIsSubsetCachedLhs    Code = 17310   // $setIsSubset first operand not an array, RHS-cached mode
 
+	// array manipulation/search expressions ($reverseArray/$slice/$indexOfArray — expression.cpp).
+	// Classic codes verified identical on the SBE aggregate path (probe). $indexOfArray reports 50809
+	// when a CONSTANT array operand is non-array (caught in optimize()) vs the runtime 40090.
+	CodeReverseArrayNonArray    Code = 34435 // $reverseArray argument not an array
+	CodeSliceNonArray           Code = 28724 // $slice first argument not an array
+	CodeSliceArg2NonNumeric     Code = 28725 // $slice second argument not numeric
+	CodeSliceArg2NonInt         Code = 28726 // $slice second argument not a 32-bit integer
+	CodeSliceArg3NonNumeric     Code = 28727 // $slice third argument not numeric
+	CodeSliceArg3NonInt         Code = 28728 // $slice third argument not a 32-bit integer
+	CodeSliceArg3NonPositive    Code = 28729 // $slice third argument must be positive
+	CodeIndexOfArrayNonArray    Code = 40090 // $indexOfArray first argument not an array (runtime)
+	CodeIndexOfArrayConstNonArr Code = 50809 // $indexOfArray constant first argument not an array (optimize)
+	CodeIndexOfNonIntegralIndex Code = 40096 // $indexOf* start/end index not integral
+	CodeIndexOfNegativeIndex    Code = 40097 // $indexOf* start/end index negative
+
 	// object expressions ($mergeObjects/$objectToArray/$arrayToObject — expression.cpp +
 	// accumulator_merge_objects.cpp). All classic codes; verified identical on the SBE aggregate path
 	// (probe). The $mergeObjects EXPRESSION form uses the classic 40400 (the SBE 5911200 above is only

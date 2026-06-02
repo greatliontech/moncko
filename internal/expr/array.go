@@ -6,11 +6,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Array-accessor expressions ($size/$arrayElemAt/$first/$last), grounded in expression.cpp v8.0.
-// These are the EXPRESSION forms — distinct from the $size query operator and the $first/$last $group
-// accumulators (separate nodes). Null/missing propagation and the argument-error codes are pinned by
-// the differential; the classic codes (17124/28689/28690/28691) match mongod's SBE aggregate path too
-// (probe-verified — unlike $switch, these accessors share their codes across engines).
+// Array expressions, grounded in expression.cpp v8.0: the accessors ($size/$arrayElemAt/$first/$last),
+// membership/concat ($concatArrays/$in/$anyElementTrue/$allElementsTrue), and the manipulation/search
+// ops ($reverseArray/$slice/$indexOfArray). These are the EXPRESSION forms — distinct from the $size
+// query operator and the $first/$last $group accumulators (separate nodes). Null/missing propagation and
+// the argument-error codes are pinned by the differential; the classic codes match mongod's SBE
+// aggregate path too (probe-verified — unlike $switch, these share their codes across engines).
+// $indexOfArray's search uses the value comparator (value.Equal — cross-type numeric).
 
 // typeName is the BSON type alias for an error message; a Missing value renders as "missing" (mongod's
 // typeName(EOO)). Messages are non-contractual — only the code is compared — so this is for fidelity.
@@ -265,4 +267,249 @@ func parseElementsTrue(all bool, op string, rv bson.RawValue, pc *parseCtx) (Exp
 		return nil, arityErr(op, 1, len(args))
 	}
 	return &elementsTrueExpr{all: all, args: args}, nil
+}
+
+// --- $reverseArray (arity 1) ---
+
+type reverseArrayExpr struct{ args []Expr }
+
+func (*reverseArrayExpr) isExpr() {}
+
+func (e *reverseArrayExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	v, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(v) {
+		return value.Null{}, nil
+	}
+	arr, ok := v.(value.Array)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeReverseArrayNonArray,
+			"The argument to $reverseArray must be an array, but was of type: %s", typeName(v))
+	}
+	out := make(value.Array, len(arr))
+	for i, x := range arr {
+		out[len(arr)-1-i] = x
+	}
+	return out, nil
+}
+
+func (e *reverseArrayExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+// --- $slice (arity 2 or 3) ---
+
+type sliceExpr struct{ args []Expr }
+
+func (*sliceExpr) isExpr() {}
+
+func (e *sliceExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	arrV, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	arg2, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(arrV) || isNullish(arg2) {
+		return value.Null{}, nil
+	}
+	arr, ok := arrV.(value.Array)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSliceNonArray,
+			"First argument to $slice must be an array, but is of type: %s", typeName(arrV))
+	}
+	if !value.IsNumeric(arg2) {
+		return nil, mongoerr.Newf(mongoerr.CodeSliceArg2NonNumeric,
+			"Second argument to $slice must be a numeric value, but is of type: %s", typeName(arg2))
+	}
+	a2, ok := value.Integral32(arg2)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSliceArg2NonInt,
+			"Second argument to $slice can't be represented as a 32-bit integer: %v", value.CoerceToDouble(arg2))
+	}
+	n := len(arr)
+	start, end := 0, n
+	if len(e.args) == 2 {
+		// Only a count is given: count>=0 takes a prefix; count<0 takes a suffix.
+		if count := int(a2); count >= 0 {
+			end = minInt(n, count)
+		} else {
+			start = maxInt(0, n+count)
+		}
+	} else {
+		// A start position and a count.
+		if startInt := int(a2); startInt < 0 {
+			start = maxInt(0, n+startInt)
+		} else {
+			start = minInt(n, startInt)
+		}
+		arg3, err := e.args[2].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if isNullish(arg3) {
+			return value.Null{}, nil
+		}
+		if !value.IsNumeric(arg3) {
+			return nil, mongoerr.Newf(mongoerr.CodeSliceArg3NonNumeric,
+				"Third argument to $slice must be numeric, but is of type: %s", typeName(arg3))
+		}
+		a3, ok := value.Integral32(arg3)
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodeSliceArg3NonInt,
+				"Third argument to $slice can't be represented as a 32-bit integer: %v", value.CoerceToDouble(arg3))
+		}
+		if a3 <= 0 {
+			return nil, mongoerr.Newf(mongoerr.CodeSliceArg3NonPositive,
+				"Third argument to $slice must be positive: %d", a3)
+		}
+		end = minInt(start+int(a3), n)
+	}
+	out := make(value.Array, end-start)
+	copy(out, arr[start:end])
+	return out, nil
+}
+
+func (e *sliceExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// --- $indexOfArray (arity 2-4: array, search, [start], [end]) ---
+
+type indexOfArrayExpr struct{ args []Expr }
+
+func (*indexOfArrayExpr) isExpr() {}
+
+func (e *indexOfArrayExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	arrV, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(arrV) {
+		return value.Null{}, nil
+	}
+	arr, ok := arrV.(value.Array)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeIndexOfArrayNonArray,
+			"$indexOfArray requires an array as a first argument, found: %s", typeName(arrV))
+	}
+	start := 0
+	if len(e.args) > 2 {
+		sv, err := e.args[2].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s, err := indexArg(sv, "starting index")
+		if err != nil {
+			return nil, err
+		}
+		start = s
+	}
+	end := len(arr)
+	if len(e.args) > 3 {
+		ev, err := e.args[3].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ei, err := indexArg(ev, "ending index")
+		if err != nil {
+			return nil, err
+		}
+		end = minInt(len(arr), ei)
+	}
+	search, err := e.args[1].Eval(ctx) // mongod evaluates the search target after start/end
+	if err != nil {
+		return nil, err
+	}
+	for i := start; i < end; i++ {
+		if value.Equal(arr[i], search) {
+			return value.Int32(int32(i)), nil
+		}
+	}
+	return value.Int32(-1), nil
+}
+
+// indexArg validates a $indexOf* start/end index: integral (40096) then non-negative (40097).
+func indexArg(v value.Value, name string) (int, error) {
+	i, ok := value.Integral32(v)
+	if !ok {
+		return 0, mongoerr.Newf(mongoerr.CodeIndexOfNonIntegralIndex,
+			"$indexOfArray requires an integral %s, found a value of type: %s, with value: %v", name, typeName(v), value.CoerceToDouble(v))
+	}
+	if i < 0 {
+		return 0, mongoerr.Newf(mongoerr.CodeIndexOfNegativeIndex,
+			"$indexOfArray requires a nonnegative %s, found: %d", name, i)
+	}
+	return int(i), nil
+}
+
+// Optimize replicates ExpressionIndexOfArray::optimize: a constant array operand folds a nullish value to
+// null and reports a non-array as 50809 (vs the runtime 40090). The constant-map lookup is a perf-only
+// optimization with identical results, so a linear scan suffices.
+func (e *indexOfArrayExpr) Optimize() (Expr, error) {
+	if err := optimizeKids(e.args); err != nil {
+		return nil, err
+	}
+	if folded, err := foldIfConst(e, e.args); err != nil || folded != nil {
+		return folded, err
+	}
+	if c, ok := e.args[0].(*constant); ok {
+		if isNullish(c.v) {
+			return &constant{value.Null{}}, nil
+		}
+		if _, isArr := c.v.(value.Array); !isArr {
+			return nil, mongoerr.Newf(mongoerr.CodeIndexOfArrayConstNonArr,
+				"First operand of $indexOfArray must be an array. First argument is of type: %s", typeName(c.v))
+		}
+	}
+	return e, nil
+}
+
+// --- parsing for $reverseArray / $slice / $indexOfArray ---
+
+func parseReverseArray(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 1 {
+		return nil, arityErr("$reverseArray", 1, len(args))
+	}
+	return &reverseArrayExpr{args: args}, nil
+}
+
+func parseSlice(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 || len(args) > 3 {
+		return nil, rangedArityErr("$slice", 2, 3, len(args))
+	}
+	return &sliceExpr{args: args}, nil
+}
+
+func parseIndexOfArray(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 || len(args) > 4 {
+		return nil, rangedArityErr("$indexOfArray", 2, 4, len(args))
+	}
+	return &indexOfArrayExpr{args: args}, nil
 }
