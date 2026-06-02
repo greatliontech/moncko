@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -167,7 +168,17 @@ func compareResultsLogical(t failer, oracle, moncko findResult) {
 // sub-documents), but value-exact for scalars and array-order-sensitive. BSON permits duplicate field
 // names, so values are matched as a multiset per key (and a byte-identical fast path short-circuits the
 // common untouched-document case).
-func docLogicalEqual(a, b bson.Raw) bool {
+func docLogicalEqual(a, b bson.Raw) bool { return docEqualBy(a, b, valLogicalEqual) }
+
+// docApproxEqual is docLogicalEqual with a relative tolerance on double-vs-double scalars (for the
+// irrational results of $stdDevPop/$stdDevSamp and the like, whose last-bit rounding is not
+// contractually reproducible across mongod's execution engines); every non-double value is exact.
+func docApproxEqual(a, b bson.Raw) bool { return docEqualBy(a, b, valApproxEqual) }
+
+// docEqualBy is the shared field-order-insensitive (per-key multiset) document comparison, parameterized
+// by the per-value equality used at the leaves. A byte-identical fast path short-circuits the common
+// untouched-document case.
+func docEqualBy(a, b bson.Raw, valEq func(x, y bson.RawValue) bool) bool {
 	if bytes.Equal(a, b) {
 		return true
 	}
@@ -184,7 +195,7 @@ func docLogicalEqual(a, b bson.Raw) bool {
 		cands := bm[e.Key()]
 		found := -1
 		for i, bv := range cands {
-			if valLogicalEqual(e.Value(), bv) {
+			if valEq(e.Value(), bv) {
 				found = i
 				break
 			}
@@ -222,6 +233,71 @@ func valLogicalEqual(a, b bson.RawValue) bool {
 		return true
 	default:
 		return bytes.Equal(a.Value, b.Value) // value-exact for scalars
+	}
+}
+
+// valApproxEqual mirrors valLogicalEqual but compares a double against a double with a relative
+// tolerance (1e-9), so an irrational accumulation result that differs by a few ULPs between moncko and
+// mongod is still equal; NaNs are equal to each other. Every other type is compared exactly, recursing
+// through docApproxEqual / arrays so a tolerance applies at any depth.
+func valApproxEqual(a, b bson.RawValue) bool {
+	if a.Type == bson.TypeDouble && b.Type == bson.TypeDouble {
+		x, y := a.Double(), b.Double()
+		if math.IsNaN(x) && math.IsNaN(y) {
+			return true
+		}
+		return math.Abs(x-y) <= 1e-9*(1+math.Max(math.Abs(x), math.Abs(y)))
+	}
+	if a.Type != b.Type {
+		return false
+	}
+	switch a.Type {
+	case bson.TypeEmbeddedDocument:
+		ad, _ := a.DocumentOK()
+		bd, _ := b.DocumentOK()
+		return docApproxEqual(bson.Raw(ad), bson.Raw(bd))
+	case bson.TypeArray:
+		aa, _ := a.ArrayOK()
+		ba, _ := b.ArrayOK()
+		ae, errA := bson.Raw(aa).Elements()
+		be, errB := bson.Raw(ba).Elements()
+		if errA != nil || errB != nil || len(ae) != len(be) {
+			return false
+		}
+		for i := range ae { // arrays are order-sensitive
+			if !valApproxEqual(ae[i].Value(), be[i].Value()) {
+				return false
+			}
+		}
+		return true
+	default:
+		return bytes.Equal(a.Value, b.Value)
+	}
+}
+
+// compareResultsApprox is compareResultsLogical with a relative tolerance on double scalars
+// (docApproxEqual) — for accumulators whose result is irrational ($stdDevPop/$stdDevSamp).
+func compareResultsApprox(t failer, oracle, moncko findResult) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if len(oracle.docs) != len(moncko.docs) {
+		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+		return
+	}
+	for i := range oracle.docs {
+		if !docApproxEqual(oracle.docs[i], moncko.docs[i]) {
+			t.Errorf("doc %d differs (approx):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		}
 	}
 }
 
@@ -2708,6 +2784,76 @@ func TestDiffGroupTopBottomRapid(t *testing.T) {
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// --- $stdDevPop/$stdDevSamp differential. mongod accumulates via Welford's online algorithm
+// (accumulator_std_dev.cpp / sbe aggStdDevImpl — identical operations, same order), so moncko's
+// replication agrees to within a few ULPs; the irrational sqrt result is compared with a relative
+// tolerance (compareResultsApprox). $stdDevPop of an empty group and $stdDevSamp of <2 values are null;
+// non-numeric inputs are skipped. The leading $sort fixes the accumulation order. ---
+
+func genStdDevDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "sdg"))))
+	switch rapid.IntRange(0, 5).Draw(t, "sdxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "sdx64"))))
+	case 3:
+		d.Set("x", value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "sdxd")))) // a finite double
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "sdx32"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genStdDevSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 7).Draw(t, "sdinvalid") == 0 {
+		op := rapid.SampledFrom([]string{"$stdDevPop", "$stdDevSamp"}).Draw(t, "sdbadop")
+		return bD(bE("_id", "$g"), bE("r", bD(bE(op, bson.A{"$x", "$x"})))) // array arg → unary operator (40237)
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "sdsingleid") {
+		spec = append(spec, bE("_id", nil))
+	} else {
+		spec = append(spec, bE("_id", "$g"))
+	}
+	spec = append(spec, bE("sp", bD(bE("$stdDevPop", "$x"))))
+	spec = append(spec, bE("ss", bD(bE("$stdDevSamp", "$x"))))
+	return spec
+}
+
+// TestDiffGroupStdDevRapid: random $stdDevPop/$stdDevSamp over a numeric corpus must agree with the
+// oracle on the standard deviation (within a relative tolerance — the result is irrational) and on the
+// null cases, and an array argument must fail with the same unary-operator code.
+func TestDiffGroupStdDevRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 10).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genStdDevDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // fix the accumulation order
+			bD(bE("$group", genStdDevSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 

@@ -59,6 +59,8 @@ const (
 	accBottom
 	accTopN
 	accBottomN
+	accStdDevPop
+	accStdDevSamp
 )
 
 // isNAcc reports whether a kind is an N-accumulator (an {input, n} object spec).
@@ -81,6 +83,7 @@ var accKinds = map[string]accumKind{
 	"$addToSet": accAddToSet, "$mergeObjects": accMergeObjects,
 	"$minN": accMinN, "$maxN": accMaxN, "$firstN": accFirstN, "$lastN": accLastN,
 	"$top": accTop, "$bottom": accBottom, "$topN": accTopN, "$bottomN": accBottomN,
+	"$stdDevPop": accStdDevPop, "$stdDevSamp": accStdDevSamp,
 }
 
 // knownAccs names the real v8.0 accumulators moncko recognises but has not implemented (loud-failed as
@@ -88,7 +91,6 @@ var accKinds = map[string]accumKind{
 // are deliberately absent: they are array EXPRESSIONS in v8.0, not accumulators (added as accumulators
 // only in a later release), so as group operators they are unknown (15952), like any other non-operator.
 var knownAccs = map[string]bool{
-	"$stdDevPop": true, "$stdDevSamp": true,
 	"$median": true, "$percentile": true, "$accumulator": true,
 }
 
@@ -546,6 +548,10 @@ func newAccumulator(k accumKind) accumulator {
 		return &addToSetAcc{}
 	case accMergeObjects:
 		return &mergeObjectsAcc{out: value.NewDocument()}
+	case accStdDevPop:
+		return &stdDevAcc{}
+	case accStdDevSamp:
+		return &stdDevAcc{samp: true}
 	default:
 		return &sumAcc{}
 	}
@@ -804,6 +810,43 @@ func (a *firstLastNAcc) add(v value.Value) error {
 }
 
 func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.vals...) }
+
+// stdDevAcc computes the population ($stdDevPop) or sample ($stdDevSamp) standard deviation of the
+// numeric inputs (non-numeric ignored), via Welford's online algorithm exactly as mongod does
+// (accumulator_std_dev.cpp / sbe/vm/arith.cpp aggStdDevImpl — the two engines do the identical
+// operations in the same order). Inputs are evaluated as float64 (numToFloat). The result is
+// sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an empty group (pop) or
+// fewer than two values (samp) is null. The result is irrational, so the differential compares it with
+// a relative tolerance rather than byte-exact.
+type stdDevAcc struct {
+	samp  bool
+	count int64
+	mean  float64
+	m2    float64
+}
+
+func (a *stdDevAcc) add(v value.Value) error {
+	if !value.IsNumeric(v) {
+		return nil // non-numeric values do not affect the standard deviation
+	}
+	val := numToFloat(v)
+	a.count++
+	delta := val - a.mean
+	a.mean += delta / float64(a.count)
+	a.m2 += delta * (val - a.mean)
+	return nil
+}
+
+func (a *stdDevAcc) result() value.Value {
+	if a.count == 0 || (a.samp && a.count == 1) {
+		return value.Null{} // standard deviation is not well defined here
+	}
+	adjusted := a.count
+	if a.samp {
+		adjusted = a.count - 1
+	}
+	return value.Double(math.Sqrt(a.m2 / float64(adjusted)))
+}
 
 // topBottomNAcc implements $top/$bottom/$topN/$bottomN (accumulator_multi.cpp AccumulatorTopBottomN).
 // It keeps the n elements with the smallest ($top, sense=+1) or largest ($bottom, sense=-1) sort keys
