@@ -20,15 +20,21 @@ const (
 	modRename
 	modInc
 	modMul
+	modPush
+	modPop
+	modAddToSet
+	modPullAll
 )
 
 // modifier is one field modification: an operator, the dotted path it targets, and its argument
-// ($rename also carries a destination path).
+// ($rename also carries a destination path; the array operators carry an element list / a $pop direction).
 type modifier struct {
 	kind     modKind
 	path     []string
 	destPath []string
 	arg      value.Value
+	vals     []value.Value // $push/$addToSet element list, $pullAll removal list
+	popFront bool          // $pop: true = remove first (-1), false = remove last (1)
 }
 
 // operatorUpdate is a set of field modifications applied in document order.
@@ -112,7 +118,27 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 			kind = modMul
 		}
 		return modifier{kind: kind, path: p, arg: v}, nil
-	case "$currentDate", "$push", "$pull", "$pullAll", "$pop", "$addToSet", "$bit":
+	case "$push":
+		return parsePushLike(modPush, p, arg)
+	case "$addToSet":
+		return parsePushLike(modAddToSet, p, arg)
+	case "$pop":
+		n, ok := numArg(arg)
+		if !ok || (n != 1 && n != -1) {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "$pop expects 1 or -1, found: %s", arg.String())
+		}
+		return modifier{kind: modPop, path: p, popFront: n == -1}, nil
+	case "$pullAll":
+		arr, ok := arg.ArrayOK()
+		if !ok {
+			return modifier{}, mongoerr.New(mongoerr.CodeBadValue, "$pullAll requires an array argument but was given a non-array")
+		}
+		vals, derr := decodeArrayElems(bson.Raw(arr))
+		if derr != nil {
+			return modifier{}, derr
+		}
+		return modifier{kind: modPullAll, path: p, vals: vals}, nil
+	case "$currentDate", "$pull", "$bit":
 		return modifier{}, mongoerr.Unimplemented("update operator " + op)
 	default:
 		return modifier{}, mongoerr.Newf(mongoerr.CodeFailedToParse,
@@ -126,6 +152,78 @@ func decode(rv bson.RawValue) value.Value {
 		return value.Null{}
 	}
 	return v
+}
+
+// parsePushLike compiles $push / $addToSet: a bare value is one element; a {$each: [...]} document is
+// the element list (mongod's PushNode/AddToSetNode). The $push positional/sizing modifiers
+// ($slice/$sort/$position) are loud-unimplemented.
+func parsePushLike(kind modKind, p []string, arg bson.RawValue) (modifier, error) {
+	if doc, ok := arg.DocumentOK(); ok {
+		if each, err := bson.Raw(doc).LookupErr("$each"); err == nil {
+			arr, isArr := each.ArrayOK()
+			if !isArr {
+				code := mongoerr.CodeBadValue
+				if kind == modAddToSet {
+					code = mongoerr.CodeTypeMismatch
+				}
+				return modifier{}, mongoerr.New(code, "The argument to $each must be an array")
+			}
+			elems, _ := bson.Raw(doc).Elements()
+			for _, e := range elems {
+				if e.Key() != "$each" {
+					return modifier{}, mongoerr.Unimplemented("$push modifier " + e.Key())
+				}
+			}
+			vals, derr := decodeArrayElems(bson.Raw(arr))
+			if derr != nil {
+				return modifier{}, derr
+			}
+			return modifier{kind: kind, path: p, vals: vals}, nil
+		}
+	}
+	return modifier{kind: kind, path: p, vals: []value.Value{decode(arg)}}, nil
+}
+
+// numArg reads a numeric argument as an integer (int/long, or an integral double), for $pop.
+func numArg(rv bson.RawValue) (int64, bool) {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return int64(rv.Int32()), true
+	case bson.TypeInt64:
+		return rv.Int64(), true
+	case bson.TypeDouble:
+		if d := rv.Double(); d == float64(int64(d)) {
+			return int64(d), true
+		}
+	}
+	return 0, false
+}
+
+func decodeArrayElems(arr bson.Raw) ([]value.Value, error) {
+	elems, err := arr.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed array argument")
+	}
+	out := make([]value.Value, 0, len(elems))
+	for _, e := range elems {
+		v, derr := value.Decode(e.Value())
+		if derr != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "invalid array element")
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// containsValue reports whether arr holds an element equal to v under the canonical value order (1 and
+// 1.0 are equal), the equality $addToSet/$pullAll use.
+func containsValue(arr value.Array, v value.Value) bool {
+	for _, e := range arr {
+		if value.Compare(e, v) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
@@ -201,9 +299,85 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 			return false, err
 		}
 		return !value.Identical(res, cur), nil
+	case modPush:
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return setPath(doc, m.path, append(value.Array{}, m.vals...)) // create [vals...] (empty array if $each:[])
+		}
+		arr, ok := cur.(value.Array)
+		if !ok {
+			return false, mongoerr.Newf(mongoerr.CodeBadValue, "The field '%s' must be an array but is of type %s", lastSeg(m.path), cur.Type().Name())
+		}
+		if len(m.vals) == 0 {
+			return false, nil // $push {$each: []} is a no-op
+		}
+		return setPath(doc, m.path, append(append(value.Array{}, arr...), m.vals...))
+	case modAddToSet:
+		cur, found := getPath(doc, m.path)
+		var base value.Array
+		if found {
+			arr, ok := cur.(value.Array)
+			if !ok {
+				return false, mongoerr.Newf(mongoerr.CodeBadValue, "Cannot apply $addToSet to non-array field. Field named '%s' has non-array type %s", lastSeg(m.path), cur.Type().Name())
+			}
+			base = arr
+		}
+		newArr := append(value.Array{}, base...)
+		added := false
+		for _, v := range m.vals { // append each value not already present (set semantics, in $each order)
+			if !containsValue(newArr, v) {
+				newArr = append(newArr, v)
+				added = true
+			}
+		}
+		if !found {
+			return setPath(doc, m.path, newArr) // created
+		}
+		if !added {
+			return false, nil
+		}
+		return setPath(doc, m.path, newArr)
+	case modPop:
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return false, nil // $pop of a missing field is a no-op
+		}
+		arr, ok := cur.(value.Array)
+		if !ok {
+			return false, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Path '%s' contains an element of non-array type '%s'", strings.Join(m.path, "."), cur.Type().Name())
+		}
+		if len(arr) == 0 {
+			return false, nil
+		}
+		if m.popFront {
+			return setPath(doc, m.path, append(value.Array{}, arr[1:]...)) // -1: remove first
+		}
+		return setPath(doc, m.path, append(value.Array{}, arr[:len(arr)-1]...)) // 1: remove last
+	case modPullAll:
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return false, nil
+		}
+		arr, ok := cur.(value.Array)
+		if !ok {
+			return false, mongoerr.New(mongoerr.CodeBadValue, "Cannot apply $pull to a non-array value")
+		}
+		kept := value.Array{}
+		for _, e := range arr {
+			if !containsValue(value.Array(m.vals), e) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == len(arr) {
+			return false, nil // nothing removed
+		}
+		return setPath(doc, m.path, kept)
 	}
 	return false, nil
 }
+
+// lastSeg is the final segment of a dotted path, for the field name in array-operator errors.
+func lastSeg(path []string) string { return path[len(path)-1] }
 
 // getPath returns the value at the dotted path through nested documents, and whether it was found.
 // (Array traversal is added with the array operators.)

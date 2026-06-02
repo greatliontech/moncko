@@ -2022,3 +2022,92 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
 	})
 }
+
+// --- update array operators ($push/$pop/$addToSet/$pullAll) differential ---
+//
+// Array ops STORE without computing, so the full value space is fine (no decimal-cohort concern); the
+// corpus mixes array fields (the operable case), non-array fields (TypeMismatch/BadValue parity), and
+// missing fields ($push/$addToSet create, $pop/$pullAll no-op). Small overlapping int/double/string
+// elements exercise $addToSet/$pullAll value-equality (int 1 == double 1.0). The result is compared
+// array-order-sensitively (compareResultsLogical), pinning append/remove order. $pull, $bit, and the
+// $push $slice/$sort/$position modifiers are deferred (loud-unimplemented).
+
+func genArrayElem(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "ael") {
+	case 0, 1:
+		return int32(rapid.IntRange(0, 3).Draw(t, "aei"))
+	case 2:
+		return rapid.SampledFrom([]string{"a", "b"}).Draw(t, "aes")
+	case 3:
+		return float64(rapid.IntRange(0, 3).Draw(t, "aed")) // value-collides with the int elements
+	default:
+		return nil
+	}
+}
+
+func genArrayList(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "aln")
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = genArrayElem(t)
+	}
+	return a
+}
+
+func genArrayDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	for _, f := range []string{"a", "b", "c"} {
+		if rapid.IntRange(0, 4).Draw(t, "afp_"+f) == 0 {
+			continue // ~25% missing (exercises create / no-op)
+		}
+		switch rapid.IntRange(0, 4).Draw(t, "afk_"+f) {
+		case 0, 1, 2:
+			d = append(d, bE(f, genArrayList(t))) // array — the operable case
+		case 3:
+			d = append(d, bE(f, int32(rapid.Int32().Draw(t, "asc")))) // non-array scalar → error
+		default:
+			d = append(d, bE(f, "x")) // non-array string → error
+		}
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genArrayUpdate(t *rapid.T) bson.D {
+	path := rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "apath")
+	switch rapid.IntRange(0, 4).Draw(t, "auop") {
+	case 0:
+		return bD(bE("$push", bD(bE(path, genArrayElem(t)))))
+	case 1:
+		return bD(bE("$push", bD(bE(path, bD(bE("$each", genArrayList(t)))))))
+	case 2:
+		return bD(bE("$pop", bD(bE(path, rapid.SampledFrom([]int32{1, -1}).Draw(t, "apop")))))
+	case 3:
+		if rapid.Bool().Draw(t, "aeach") {
+			return bD(bE("$addToSet", bD(bE(path, bD(bE("$each", genArrayList(t)))))))
+		}
+		return bD(bE("$addToSet", bD(bE(path, genArrayElem(t)))))
+	default:
+		return bD(bE("$pullAll", bD(bE(path, genArrayList(t)))))
+	}
+}
+
+// TestDiffUpdateArrayRapid: random $push/$pop/$addToSet/$pullAll over a random array corpus must agree
+// with the oracle on the update outcome (n/nModified/writeErrors — a non-array field is a write error)
+// AND on the resulting documents (array order included). rapid shrinks any divergence.
+func TestDiffUpdateArrayRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrayDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, genFilter(t, 3), genArrayUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
