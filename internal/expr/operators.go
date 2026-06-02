@@ -103,6 +103,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseLog(rv, pc)
 	case "$pow":
 		return parsePow(rv, pc)
+	case "$round":
+		return parseRoundTrunc("$round", true, rv, pc)
+	case "$trunc":
+		return parseRoundTrunc("$trunc", false, rv, pc)
 	// Trig + degree/radian conversions: int/long/double only; decimal is loud-unimplemented (nil decFn)
 	// — ericlagergren's decimal trig is 1 ULP off mongod (docs/issues/decimal-math-ops.md).
 	case "$sin":
@@ -825,13 +829,13 @@ var unimplementedExprOps = map[string]bool{
 	"meta": true, "millisecond": true, "minute": true, "month": true,
 	"rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
-	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
+	"reverseArray": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
 	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true,
 	"slice": true, "sortArray": true, "split": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
 	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,
 	"toString": true, "toUpper": true,
-	"toUUID": true, "trim": true, "trunc": true, "tsIncrement": true, "tsSecond": true, "type": true,
+	"toUUID": true, "trim": true, "tsIncrement": true, "tsSecond": true, "type": true,
 	"unsetField": true, "week": true, "year": true, "zip": true,
 }

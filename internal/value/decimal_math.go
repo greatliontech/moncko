@@ -1,6 +1,10 @@
 package value
 
-import eric "github.com/ericlagergren/decimal"
+import (
+	"math"
+
+	eric "github.com/ericlagergren/decimal"
+)
 
 // Decimal128 math operators via github.com/ericlagergren/decimal (Context128), for the expression
 // layer's $abs/$ceil/$floor/$sqrt decimal paths. (+,-,*,/ live in decimal_arith.go.) These are exact
@@ -20,7 +24,77 @@ func DecAbs(d Decimal) Value {
 var (
 	ericCtxCeil  = ctxWithRounding(eric.ToPositiveInf)
 	ericCtxFloor = ctxWithRounding(eric.ToNegativeInf)
+	ericCtxTrunc = ctxWithRounding(eric.ToZero)
 )
+
+// RoundTrunc rounds (tiesEven → $round, ties-to-even) or truncates (toward zero → $trunc) a numeric
+// value to `precision` decimal places — mongod's evaluateRoundOrTrunc, which routes every type through
+// decimal128 quantize. int/long with precision≥0 are returned unchanged; a double/decimal ±Inf is
+// returned unchanged. ok=false only on an int/long → long overflow (the 51080 case). The caller has
+// already validated the value type (51081) and the precision (51082/51083). The decimal result is
+// byte-exact (quantize fixes the exponent to −precision); the double result is float64(quantized).
+func RoundTrunc(v Value, precision int, tiesEven bool) (Value, bool) {
+	ctx := ericCtx
+	if !tiesEven {
+		ctx = ericCtxTrunc
+	}
+	switch x := v.(type) {
+	case Int32:
+		if precision >= 0 {
+			return v, true
+		}
+		out, ok := quantizeLong(int64(x), precision, ctx)
+		if !ok {
+			return nil, false
+		}
+		if out > math.MaxInt32 { // mongod: an int result that overflows int32 becomes a long
+			return Int64(out), true
+		}
+		return Int32(int32(out)), true
+	case Int64:
+		if precision >= 0 {
+			return v, true
+		}
+		out, ok := quantizeLong(int64(x), precision, ctx)
+		if !ok {
+			return nil, false
+		}
+		return Int64(out), true
+	case Double:
+		f := float64(x)
+		if math.IsInf(f, 0) {
+			return v, true
+		}
+		b := new(eric.Big)
+		ericCtx.Set(b, new(eric.Big).SetFloat64(f)) // double → 34-sig-digit decimal (kRoundTo34Digits)
+		ctx.Quantize(b, precision)
+		if b.IsNaN(0) {
+			// Quantize overflows (>34 digits) when the value is too coarse to express at -precision;
+			// Intel/mongod leave it unchanged (rounding has no effect), so return the original double.
+			// (A NaN input also lands here → NaN, which is f.)
+			return v, true
+		}
+		out, _ := b.Float64()
+		return Double(out), true
+	case Decimal:
+		if x.IsNaN() || x.infSign() != 0 {
+			return v, true // mongod: an infinite decimal is returned unchanged; NaN → NaN (canonical = v)
+		}
+		z := decToEric(x)
+		ctx.Quantize(z, precision)
+		if z.IsNaN(0) {
+			return v, true // quantize overflow → value unchanged (too coarse to round at -precision)
+		}
+		return fromEric(z), true
+	}
+	return v, true
+}
+
+func quantizeLong(n int64, precision int, ctx eric.Context) (int64, bool) {
+	b := new(eric.Big).SetMantScale(n, 0)
+	ctx.Quantize(b, precision)
+	return b.Int64()
+}
 
 func ctxWithRounding(rm eric.RoundingMode) eric.Context {
 	c := eric.Context128

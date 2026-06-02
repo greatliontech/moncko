@@ -262,6 +262,14 @@ const (
 	CodeTwoNumericArg1  Code = 51044 // a two-numeric-arg op's first argument is non-numeric
 	CodeTwoNumericArg2  Code = 51045 // a two-numeric-arg op's second argument is non-numeric
 
+	// $round / $trunc (expression.cpp evaluateRoundOrTrunc; arity is ExpressionRangedArity 1..2).
+	CodeRangedArity       Code = 28667 // an op's argument count is outside its [min,max] range
+	CodeRoundLongOverflow Code = 51080 // int/long $round/$trunc result overflows (Decimal128 kInvalid)
+	CodeRoundNonNumeric   Code = 51081 // $round/$trunc value must be numeric
+	CodeRoundPrecNonInt   Code = 51082 // $round/$trunc precision must be a 32-bit integral value
+	CodeRoundPrecRange    Code = 51083 // $round/$trunc precision must be in [-20, 100]
+	CodeCoerceToLong      Code = 16004 // can't coerce a non-numeric to long (a numeric precision is required)
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

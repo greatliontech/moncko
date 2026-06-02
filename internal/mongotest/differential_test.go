@@ -2466,6 +2466,86 @@ func TestDiffDecimalMathRapid(t *testing.T) {
 	})
 }
 
+// --- $round / $trunc differential (int/long/double/decimal, with precision) ---
+
+// genRoundNum draws a value for $round/$trunc: a numeric int/long/double (genMathNum) or a decimal
+// (genDecMathNum), plus an occasional non-numeric/null to exercise the 51081/null paths.
+func genRoundNum(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "rnk") {
+	case 0:
+		return value.Str("x") // non-numeric → 51081
+	case 1:
+		return value.Null{} // → null
+	case 2, 3, 4:
+		return genDecMathNum(t)
+	default:
+		return genMathNum(t)
+	}
+}
+
+// genRoundPrecision draws the optional precision argument: omitted, a valid value, an out-of-range
+// value (51083), a non-integral double (51082), a >int32 long (51082), or a non-numeric (16004).
+func genRoundPrecision(t *rapid.T) (any, bool) {
+	switch rapid.IntRange(0, 8).Draw(t, "rp") {
+	case 0, 1:
+		return nil, false // omit (1-arg form)
+	case 2, 3, 4:
+		return int32(rapid.IntRange(-6, 6).Draw(t, "rpv")), true // valid
+	case 5:
+		return rapid.SampledFrom([]int32{-21, 101, -100, 200}).Draw(t, "rpoor"), true // 51083
+	case 6:
+		return 2.5, true // non-integral → 51082
+	case 7:
+		return int64(5000000000), true // > int32 → 51082
+	default:
+		return "x", true // non-numeric precision → 16004
+	}
+}
+
+// TestDiffRoundTruncRapid: $round/$trunc over int/long/double/decimal with an optional precision must
+// produce a byte-identical result (decimals are byte-exact via decimal128 quantize; doubles match
+// within tolerance) or the same error code (28667 arity / 51081 non-numeric value / 51082 precision
+// not 32-bit-integral / 51083 precision out of [-20,100] / 16004 non-numeric precision). A leading
+// $sort fixes the stream so a content-dependent error code is deterministic.
+func TestDiffRoundTruncRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genRoundNum(t); !value.IsMissing(v) {
+				d.Set("n", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+		op := rapid.SampledFrom([]string{"$round", "$trunc"}).Draw(t, "rtop")
+		var inner any = "$n"
+		if prec, has := genRoundPrecision(t); has {
+			inner = bson.A{"$n", prec}
+		}
+		// occasional wrong arity → 28667
+		if rapid.IntRange(0, 9).Draw(t, "rtarity") == 0 {
+			inner = bson.A{"$n", 1, 2}
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored

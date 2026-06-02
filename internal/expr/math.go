@@ -303,6 +303,70 @@ func powLong(base, exp int64) (int64, bool) {
 	return result, true
 }
 
+// --- $round / $trunc ({value, precision?}) — quantize to `precision` decimal places ---
+
+type roundTruncExpr struct {
+	op       string
+	tiesEven bool // true → $round (ties-to-even); false → $trunc (toward zero)
+	args     []Expr
+}
+
+func (*roundTruncExpr) isExpr() {}
+
+func (e *roundTruncExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	v, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(v) {
+		return value.Null{}, nil
+	}
+	if !value.IsNumeric(v) {
+		return nil, mongoerr.Newf(mongoerr.CodeRoundNonNumeric, "%s only supports numeric types, not %s", e.op, typeName(v))
+	}
+	precision := 0
+	if len(e.args) == 2 {
+		p, err := e.args[1].Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if isNullish(p) {
+			return value.Null{}, nil
+		}
+		if !value.IsNumeric(p) { // mongod coerceToLong rejects a non-numeric precision first
+			return nil, mongoerr.New(mongoerr.CodeCoerceToLong, "can't coerce a non-numeric precision to long")
+		}
+		p64, ok := value.Integral32(p)
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodeRoundPrecNonInt, "precision argument to %s must be a integral value", e.op)
+		}
+		if p64 < -20 || p64 > 100 {
+			return nil, mongoerr.Newf(mongoerr.CodeRoundPrecRange,
+				"cannot apply %s with precision value %d value must be in [-20, 100]", e.op, p64)
+		}
+		precision = int(p64)
+	}
+	r, ok := value.RoundTrunc(v, precision, e.tiesEven)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeRoundLongOverflow, "invalid conversion from Decimal128 result in %s", e.op)
+	}
+	return r, nil
+}
+
+func (e *roundTruncExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func parseRoundTrunc(op string, tiesEven bool, rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 || len(args) > 2 {
+		return nil, mongoerr.Newf(mongoerr.CodeRangedArity,
+			"Expression %s takes at least 1 arguments, and at most 2, but %d were passed in.", op, len(args))
+	}
+	return &roundTruncExpr{op: op, tiesEven: tiesEven, args: args}, nil
+}
+
 func parseLog(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	args, err := parseArgs(rv, pc)
 	if err != nil {
