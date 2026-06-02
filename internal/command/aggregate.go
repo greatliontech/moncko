@@ -176,7 +176,7 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 		if spec.Type != bson.TypeEmbeddedDocument {
 			return nil, mongoerr.New(mongoerr.CodeProjectNotObject, "$project specification must be an object")
 		}
-		exec, err := parseProject(subDocOf(spec))
+		exec, err := parseProject(subDocOf(spec), false) // aggregate: an empty $project is 51272
 		if err != nil {
 			return nil, err
 		}

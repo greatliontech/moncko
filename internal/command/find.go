@@ -23,8 +23,16 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	if subDoc(req.Body, "projection") != nil {
-		return nil, mongoerr.Unimplemented("projection")
+	// Parse the projection eagerly (parse is validation — a bad projection errors here, even over an
+	// empty collection). find allows an empty projection {} (a no-op); reshaping reuses the $project
+	// executor (inclusion/exclusion/computed). The find-only $slice/$elemMatch/positional operators are
+	// not yet supported (they would be parsed as computed fields and loud-fail).
+	var proj *projExec
+	if p := subDoc(req.Body, "projection"); p != nil {
+		proj, err = parseProject(p, true)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, opt := range []string{"collation", "hint", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"} {
 		if present(req.Body, opt) {
@@ -43,6 +51,11 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 		}
 	}
 	docs = skipLimit(docs, intVal(req.Body, "skip"), intVal(req.Body, "limit"))
+	if proj != nil { // projection applies after sort/skip/limit, to the result documents
+		if docs, err = proj.stage(docs); err != nil {
+			return nil, err
+		}
+	}
 
 	first, rest := splitBatch(docs, batchLimit(req.Body))
 	id := int64(0)

@@ -415,15 +415,17 @@ type projParseCtx struct {
 	idExcluded  bool
 }
 
-// parseProject compiles a $project spec (projection_parser.cpp parseAndAnalyze, aggregate subset:
-// no find-only $slice/$elemMatch/positional/$meta). It determines the projection type, validates
-// inclusion/exclusion mixing, and applies the _id default rules.
-func parseProject(spec bson.Raw) (*projExec, error) {
+// parseProject compiles a $project / find-projection spec (projection_parser.cpp parseAndAnalyze,
+// aggregate subset: no find-only $slice/$elemMatch/positional/$meta). It determines the projection
+// type, validates inclusion/exclusion mixing, and applies the _id default rules. allowEmpty selects
+// the find policy (an empty spec {} is a valid no-op exclusion) versus the aggregate policy (an empty
+// $project is 51272).
+func parseProject(spec bson.Raw, allowEmpty bool) (*projExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $project specification")
 	}
-	if len(elems) == 0 {
+	if len(elems) == 0 && !allowEmpty {
 		return nil, mongoerr.New(mongoerr.CodeProjectEmpty, "projection specification must have at least one field")
 	}
 	pc := &projParseCtx{}

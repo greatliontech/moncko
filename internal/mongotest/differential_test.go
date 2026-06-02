@@ -3151,3 +3151,72 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
 	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
 }
+
+// --- find projection differential ---
+
+// genFindProjSpec builds a find projection. Unlike $project, an empty {} is a valid no-op for find, so
+// it is generated as a value (not an error). The shared projection parser still rejects mixing
+// (31253/31254), path collisions (31250/31249), and a computed field in an exclusion (31310), which
+// this exercises. Find-only $slice/$elemMatch/positional are NOT generated (not yet supported).
+func genFindProjSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 8).Draw(t, "fpkind") {
+	case 0:
+		return bson.D{} // empty projection — a valid no-op for find
+	case 1:
+		return bD(bE("a", int32(1)), bE("b", int32(0))) // 31254 exclusion in inclusion
+	case 2:
+		return bD(bE("a", int32(1)), bE("a.b", int32(1))) // 31250 path collision
+	case 3:
+		return bD(bE("a", int32(0)), bE("b", "$c")) // 31310 computed in exclusion
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "fincl") {
+		for _, f := range []string{"a", "b", "c"} {
+			switch rapid.IntRange(0, 3).Draw(t, "fim_"+f) {
+			case 1:
+				spec = append(spec, bE(f, int32(1)))
+			case 2:
+				spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "fis_"+f), int32(1)))
+			case 3:
+				spec = append(spec, bE(f, genExpr(t, 2, nil)))
+			}
+		}
+	} else {
+		for _, f := range []string{"a", "b", "c"} {
+			switch rapid.IntRange(0, 2).Draw(t, "fem_"+f) {
+			case 1:
+				spec = append(spec, bE(f, int32(0)))
+			case 2:
+				spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "fes_"+f), int32(0)))
+			}
+		}
+	}
+	switch rapid.IntRange(0, 2).Draw(t, "fidmode") {
+	case 1:
+		spec = append(spec, bE("_id", int32(0)))
+	case 2:
+		spec = append(spec, bE("_id", int32(1)))
+	}
+	return spec
+}
+
+// TestDiffFindProjectionRapid: find with a random projection over a random corpus must produce the same
+// documents on moncko and the oracle (value-exact, field-order-insensitive; a leading sort by _id
+// makes the result order deterministic even when the projection drops _id), and an invalid projection
+// must fail with the same parse-error code.
+func TestDiffFindProjectionRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		opts := options.Find().SetProjection(genFindProjSpec(t)).SetSort(bson.D{{Key: "_id", Value: 1}})
+		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts))
+	})
+}
