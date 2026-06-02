@@ -2349,6 +2349,91 @@ func TestDiffArrayAccessorRapid(t *testing.T) {
 	})
 }
 
+// --- $map / $filter differential (the loop-variable binding) ---
+
+// genFilterLimit draws a $filter limit: omit (limit-less), null (limit-less), a valid positive int, a
+// non-positive int (327392), or a fractional double (327391). The bad-limit codes only fire for a
+// non-empty array input (mongod evaluates limit after the empty-input early return).
+func genFilterLimit(t *rapid.T) (any, bool) {
+	switch rapid.IntRange(0, 5).Draw(t, "limkind") {
+	case 0:
+		return nil, false // omit limit
+	case 1:
+		return nil, true // limit: null → limit-less
+	case 2, 3:
+		return int32(rapid.IntRange(1, 5).Draw(t, "lim")), true
+	case 4:
+		return int32(rapid.SampledFrom([]int{0, -2}).Draw(t, "badlim")), true // 327392
+	default:
+		return 2.5, true // 327391
+	}
+}
+
+// genMapFilterSpec builds a $project spec applying $map or $filter to $arr, with the loop body a total
+// genExpr over the loop variable ($$this or a custom $$x). genExpr never eval-errors and references
+// only in-scope vars, so the only eval errors are the array-type/limit ones (whose codes are compared).
+// An occasional deliberately-invalid spec pins the parse codes.
+func genMapFilterSpec(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 7).Draw(t, "mfinvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("r", bD(bE("$map", int32(5))))),                                                   // 16878 not object
+			bD(bE("r", bD(bE("$map", bD(bE("in", "$$this")))))),                                      // 16880 missing input
+			bD(bE("r", bD(bE("$map", bD(bE("input", "$arr")))))),                                     // 16882 missing in
+			bD(bE("r", bD(bE("$map", bD(bE("input", "$arr"), bE("in", "$$this"), bE("z", 1)))))),     // 16879 unknown
+			bD(bE("r", bD(bE("$map", bD(bE("input", "$arr"), bE("as", "2bad"), bE("in", "$$x")))))),  // 9 bad as name
+			bD(bE("r", bD(bE("$filter", int32(5))))),                                                 // 28646 not object
+			bD(bE("r", bD(bE("$filter", bD(bE("cond", true)))))),                                     // 28648 missing input
+			bD(bE("r", bD(bE("$filter", bD(bE("input", "$arr")))))),                                  // 28650 missing cond
+			bD(bE("r", bD(bE("$filter", bD(bE("input", "$arr"), bE("cond", true), bE("z", 1)))))),    // 28647 unknown
+			bD(bE("r", bD(bE("$filter", bD(bE("input", "$arr"), bE("as", ""), bE("cond", "$$x")))))), // 9 empty as name
+		}).Draw(t, "mfbad")
+	}
+	as := rapid.SampledFrom([]string{"", "x"}).Draw(t, "as") // "" → omit as (default $$this)
+	varName := "this"
+	if as != "" {
+		varName = as
+	}
+	body := genExpr(t, 2, []string{varName})
+	inner := bD(bE("input", "$arr"))
+	if as != "" {
+		inner = append(inner, bE("as", as))
+	}
+	if rapid.Bool().Draw(t, "ismap") {
+		inner = append(inner, bE("in", body))
+		return bD(bE("r", bD(bE("$map", inner))))
+	}
+	inner = append(inner, bE("cond", body))
+	if lim, has := genFilterLimit(t); has {
+		inner = append(inner, bE("limit", lim))
+	}
+	return bD(bE("r", bD(bE("$filter", inner))))
+}
+
+// TestDiffMapFilterRapid: a random $map/$filter (loop-variable binding) over a random array-or-not
+// field must agree with the oracle on the result array (null/missing propagation, missing→null in $map
+// output, $filter limit truncation, order preservation) or on the argument-error code. A leading $sort
+// fixes the stream so a content-dependent error code is deterministic.
+func TestDiffMapFilterRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrayAccessorDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genMapFilterSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $addFields / $set differential ---
 
 // genReshapeValue mirrors genInsertableValue but builds sub-documents with DISTINCT field names

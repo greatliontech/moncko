@@ -61,6 +61,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseFirstLast("$first", rv, pc)
 	case "$last":
 		return parseFirstLast("$last", rv, pc)
+	case "$map":
+		return parseMap(rv, pc)
+	case "$filter":
+		return parseFilter(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -746,11 +750,11 @@ var unimplementedExprOps = map[string]bool{
 	"bsonSize": true, "ceil": true, "concat": true, "concatArrays": true, "convert": true, "cos": true,
 	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
-	"degreesToRadians": true, "exp": true, "expr": true, "filter": true,
+	"degreesToRadians": true, "exp": true, "expr": true,
 	"floor": true, "function": true, "getField": true, "hour": true, "in": true, "indexOfArray": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
-	"map": true, "meta": true, "millisecond": true, "minute": true, "month": true,
+	"meta": true, "millisecond": true, "minute": true, "month": true,
 	"objectToArray": true, "pow": true, "radiansToDegrees": true, "rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "regexMatch": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,

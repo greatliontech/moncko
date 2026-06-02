@@ -183,6 +183,23 @@ const (
 	CodeArrayElemAtIdxType  Code = 28690 // $arrayElemAt second argument must be numeric
 	CodeArrayElemAtIdxInt   Code = 28691 // $arrayElemAt second argument must be a 32-bit integer
 
+	// $map / $filter (expression.cpp:ExpressionMap::parse / ExpressionFilter::parse + evaluate). Both
+	// force the classic engine (sbeCompatibility=notCompatible), so these classic codes hold in the
+	// aggregate path too; an invalid 'as' name rides validateVarName's CodeFailedToParse (9).
+	CodeMapNotObject     Code = 16878 // $map only supports an object as its argument
+	CodeMapUnknownArg    Code = 16879 // unrecognized parameter to $map
+	CodeMapMissingInput  Code = 16880 // missing 'input' parameter to $map
+	CodeMapMissingIn     Code = 16882 // missing 'in' parameter to $map
+	CodeMapInputNotArray Code = 16883 // input to $map must be an array
+
+	CodeFilterNotObject     Code = 28646  // $filter only supports an object as its argument
+	CodeFilterUnknownArg    Code = 28647  // unrecognized parameter to $filter
+	CodeFilterMissingInput  Code = 28648  // missing 'input' parameter to $filter
+	CodeFilterMissingCond   Code = 28650  // missing 'cond' parameter to $filter
+	CodeFilterInputNotArray Code = 28651  // input to $filter must be an array
+	CodeFilterLimitNotInt   Code = 327391 // $filter limit must be a 32-bit integral value
+	CodeFilterLimitNotPos   Code = 327392 // $filter limit must be greater than 0
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'
