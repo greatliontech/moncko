@@ -3075,6 +3075,86 @@ func TestDiffSortArrayRapid(t *testing.T) {
 	})
 }
 
+// --- $zip differential ---
+
+// genZipInput draws a $zip input operand: a field path into the corpus (array / non-array / null /
+// missing), an inline constant array, or a constant non-array/null (the 34468 and null paths).
+func genZipInput(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "zi") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "zfp")
+	case 4:
+		return genSetScalarB(t) // constant non-array / null
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "zcn")
+		a := make(bson.A, n)
+		for i := range a {
+			a[i] = genSetScalarB(t)
+		}
+		return a
+	}
+}
+
+// TestDiffZipRapid: $zip must agree with the oracle byte-for-byte on the transposed array, or on the same
+// error/null — exercising useLongestLength, defaults (incl. the 34466/34467 misuse paths), and the
+// nullish-input (null) / non-array-input (34468) runtime paths.
+func TestDiffZipRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if v := genSetFieldV(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		ninputs := rapid.IntRange(1, 3).Draw(t, "ninputs")
+		inputs := make(bson.A, ninputs)
+		for i := range inputs {
+			inputs[i] = genZipInput(t)
+		}
+		spec := bson.D{bE("inputs", inputs)}
+		if rapid.Bool().Draw(t, "zHaveLongest") {
+			spec = append(spec, bE("useLongestLength", rapid.Bool().Draw(t, "zLongest")))
+		}
+		// defaults: matching length, wrong length (34467 / 34466), or none.
+		switch rapid.IntRange(0, 4).Draw(t, "zdef") {
+		case 0:
+			defs := make(bson.A, ninputs)
+			for i := range defs {
+				defs[i] = rapid.SampledFrom([]any{int32(0), nil, "d", int64(7)}).Draw(t, "zd")
+			}
+			spec = append(spec, bE("defaults", defs))
+		case 1:
+			defs := make(bson.A, ninputs+1) // wrong length
+			for i := range defs {
+				defs[i] = int32(0)
+			}
+			spec = append(spec, bE("defaults", defs))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE("$zip", spec)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored

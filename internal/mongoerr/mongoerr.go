@@ -303,6 +303,18 @@ const (
 	CodeSortArrayBadSortByNum  Code = 2942506 // $sortArray sortBy number not 1 or -1
 	CodeSortArrayBadSortByType Code = 2942507 // $sortArray sortBy not an object or ±1
 
+	// $zip ({inputs, useLongestLength?, defaults?} — expression.cpp). Codes verified identical across
+	// SBE/classic (probe).
+	CodeZipNotObject           Code = 34460 // $zip argument not an object
+	CodeZipInputsNotArray      Code = 34461 // $zip 'inputs' not an array of expressions
+	CodeZipDefaultsNotArray    Code = 34462 // $zip 'defaults' not an array of expressions
+	CodeZipUseLongestNotBool   Code = 34463 // $zip 'useLongestLength' not a bool
+	CodeZipUnknownArg          Code = 34464 // unknown argument to $zip
+	CodeZipNoInputs            Code = 34465 // $zip requires at least one input array
+	CodeZipDefaultsNoLongest   Code = 34466 // $zip defaults require useLongestLength: true
+	CodeZipDefaultsLenMismatch Code = 34467 // $zip defaults and inputs must have the same length
+	CodeZipInputNonArray       Code = 34468 // $zip found a non-array input (runtime)
+
 	// math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig — expression.cpp,
 	// expression_trigonometric.h). Classic codes, verified identical on the SBE aggregate path (probe).
 	// Decimal arguments are loud-unimplemented (docs/issues/decimal-math-ops.md): the decimal128
