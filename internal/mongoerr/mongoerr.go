@@ -250,6 +250,24 @@ const (
 	CodeDateMissingDate   Code = 40539 // {date, timezone} object form omitted 'date'
 	CodeTimeZoneType      Code = 40533 // the timezone argument did not evaluate to a string
 	CodeBadTimeZone       Code = 40485 // unrecognized time zone identifier (TimeZoneDatabase::getTimeZone)
+	CodeDateTZType        Code = 40517 // timezone must evaluate to a string ($dateToParts/$dateFromParts/$dateFromString)
+
+	// $dateToParts (expression.cpp:ExpressionDateToParts).
+	CodeDateToPartsNotObj  Code = 40524 // argument is not an object
+	CodeDateToPartsUnknown Code = 40520 // unrecognized argument
+	CodeDateToPartsNoDate  Code = 40522 // missing 'date'
+	CodeDateToPartsIso8601 Code = 40521 // 'iso8601' did not evaluate to a bool
+
+	// $dateFromParts (expression.cpp:ExpressionDateFromParts).
+	CodeDateFromPartsNotObj  Code = 40519 // argument is not an object
+	CodeDateFromPartsUnknown Code = 40518 // unrecognized argument
+	CodeDateFromPartsNoYear  Code = 40516 // requires 'year' or 'isoWeekYear'
+	CodeDateFromPartsMixNat  Code = 40489 // mixing natural dates with ISO dates (year + iso field)
+	CodeDateFromPartsMixIso  Code = 40525 // mixing ISO dates with natural dates (isoWeekYear + year/month/day)
+	CodeDatePartNotInt       Code = 40515 // a date-part field did not evaluate to an integer
+	CodeDatePartRange        Code = 31034 // a bounded date-part field is outside [-32768, 32767]
+	CodeDateFromPartsYear    Code = 40523 // 'year' is outside [1, 9999]
+	CodeDateFromPartsIsoYear Code = 31095 // 'isoWeekYear' is outside [1, 9999]
 
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField

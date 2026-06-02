@@ -1,6 +1,7 @@
 package expr
 
 import (
+	"math"
 	"strings"
 	"time"
 	_ "time/tzdata" // embed the IANA tz database so zone resolution is host-independent
@@ -156,19 +157,99 @@ func resolveTimeZone(id string) (*time.Location, error) {
 	return loc, nil
 }
 
-// dateExtractExpr is one date component operator: a date argument, an optional timezone argument, and
-// the component function. With no timezone argument the zone is UTC. A constant timezone is resolved
-// once at Optimize (so a bad constant zone errors at parse, like mongod's optimize-time resolution),
-// captured in the tzConst* fields; a dynamic timezone is resolved per Eval.
+// tzArg is the optional timezone argument shared by the date operators. A constant timezone is
+// resolved once at Optimize (so a bad constant zone errors at parse — matching mongod resolving
+// _parsedTimeZone in optimize, and so erroring even over an empty collection); a dynamic timezone is
+// resolved per Eval. The type-mismatch error code differs by operator family — 40533 for the
+// component extractors (DateExpressionAcceptingTimeZone), 40517 for $dateToParts/$dateFromParts/
+// $dateFromString — so it is carried here.
+type tzArg struct {
+	expr        Expr          // nil → UTC
+	typeErrCode mongoerr.Code // 40533 or 40517
+	op          string        // for the (non-contractual) error message
+
+	constResolved bool           // expr was a constant and has been resolved at Optimize
+	constLoc      *time.Location // the resolved constant zone (nil when constNullish)
+	constNullish  bool           // the constant timezone evaluated to nullish → result is null
+}
+
+func (z *tzArg) isConstFoldable() bool { return z.expr == nil || isConst(z.expr) }
+
+// optimizeExpr optimizes the timezone sub-expression but does NOT resolve it. Resolution is deferred so
+// that a whole-expression constant fold (whose evaluate may short-circuit to null on a nullish date or
+// part before reaching the timezone) is not pre-empted by a constant-timezone error — matching mongod,
+// which only pre-resolves the timezone (the isNullOrConstant branch) when the all-constant fold did not
+// already collapse the node.
+func (z *tzArg) optimizeExpr() error {
+	if z.expr == nil {
+		return nil
+	}
+	e, err := z.expr.Optimize()
+	if err != nil {
+		return err
+	}
+	z.expr = e
+	return nil
+}
+
+// resolveConst pre-resolves a constant timezone (surfacing 40533/40517 or 40485 at parse), so a dynamic
+// date with a constant zone resolves once. Called only when the node did not fold to a constant.
+func (z *tzArg) resolveConst() error {
+	c, ok := z.expr.(*constant)
+	if !ok {
+		return nil
+	}
+	loc, null, err := z.resolveValue(c.v)
+	if err != nil {
+		return err
+	}
+	z.constResolved, z.constLoc, z.constNullish = true, loc, null
+	return nil
+}
+
+// resolve returns the target zone for an evaluation (UTC if no timezone; the pre-resolved constant
+// zone; else the per-eval dynamic resolution). The bool reports a nullish timezone (→ null result).
+func (z *tzArg) resolve(ctx *EvalCtx) (*time.Location, bool, error) {
+	switch {
+	case z.expr == nil:
+		return time.UTC, false, nil
+	case z.constResolved:
+		return z.constLoc, z.constNullish, nil
+	default:
+		tv, err := z.expr.Eval(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		return z.resolveValue(tv)
+	}
+}
+
+// resolveValue maps an evaluated timezone value to a zone (mongod's makeTimeZone body): nullish → null
+// result; a non-string is the type-mismatch error; a string resolves via resolveTimeZone (40485 if
+// unrecognized).
+func (z *tzArg) resolveValue(tv value.Value) (*time.Location, bool, error) {
+	if isNullish(tv) {
+		return nil, true, nil
+	}
+	s, ok := tv.(value.Str)
+	if !ok {
+		return nil, false, mongoerr.Newf(z.typeErrCode,
+			"%s requires a string for the timezone argument, but was given a %s", z.op, typeName(tv))
+	}
+	loc, err := resolveTimeZone(string(s))
+	if err != nil {
+		return nil, false, err
+	}
+	return loc, false, nil
+}
+
+// dateExtractExpr is one date component operator: a date argument, an optional timezone, and the
+// component function. With no timezone the zone is UTC.
 type dateExtractExpr struct {
 	op   string
 	fn   dateComponent
 	date Expr
-	tz   Expr // nil if no timezone argument was given
-
-	tzConstResolved bool           // tz was a constant and has been resolved at Optimize
-	tzConstLoc      *time.Location // the resolved constant zone (nil when tzConstNullish)
-	tzConstNullish  bool           // the constant timezone evaluated to nullish → result is null
+	tz   tzArg
 }
 
 func (*dateExtractExpr) isExpr() {}
@@ -185,7 +266,7 @@ func (e *dateExtractExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	loc, null, err := e.resolveZone(ctx)
+	loc, null, err := e.tz.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -195,74 +276,28 @@ func (e *dateExtractExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return e.fn(time.UnixMilli(millis).In(loc), millis), nil
 }
 
-// resolveZone returns the target zone for this evaluation. (UTC if no timezone; the pre-resolved
-// constant zone; else the per-eval dynamic resolution.) The bool reports a nullish timezone (→ null).
-func (e *dateExtractExpr) resolveZone(ctx *EvalCtx) (*time.Location, bool, error) {
-	switch {
-	case e.tz == nil:
-		return time.UTC, false, nil
-	case e.tzConstResolved:
-		return e.tzConstLoc, e.tzConstNullish, nil
-	default:
-		tv, err := e.tz.Eval(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		return resolveZoneValue(e.op, tv)
-	}
-}
-
-// resolveZoneValue maps an evaluated timezone value to a zone: nullish → null result; a non-string is
-// the 40533 error; a string resolves via resolveTimeZone (40485 if unrecognized). This is mongod's
-// makeTimeZone body.
-func resolveZoneValue(op string, tv value.Value) (*time.Location, bool, error) {
-	if isNullish(tv) {
-		return nil, true, nil
-	}
-	s, ok := tv.(value.Str)
-	if !ok {
-		return nil, false, mongoerr.Newf(mongoerr.CodeTimeZoneType,
-			"%s requires a string for the timezone argument, but was given a %s", op, typeName(tv))
-	}
-	loc, err := resolveTimeZone(string(s))
-	if err != nil {
-		return nil, false, err
-	}
-	return loc, false, nil
-}
-
 func (e *dateExtractExpr) Optimize() (Expr, error) {
 	de, err := e.date.Optimize()
 	if err != nil {
 		return nil, err
 	}
 	e.date = de
-	if e.tz != nil {
-		tze, err := e.tz.Optimize()
-		if err != nil {
-			return nil, err
-		}
-		e.tz = tze
-		// A constant timezone is resolved once, here, so a bad constant zone (40485) or a non-string
-		// constant (40533) surfaces at parse — matching mongod resolving _parsedTimeZone in optimize
-		// (and so erroring even over an empty collection).
-		if c, ok := e.tz.(*constant); ok {
-			loc, null, err := resolveZoneValue(e.op, c.v)
-			if err != nil {
-				return nil, err
-			}
-			e.tzConstResolved, e.tzConstLoc, e.tzConstNullish = true, loc, null
-		}
+	if err := e.tz.optimizeExpr(); err != nil {
+		return nil, err
 	}
 	// Fold to a constant when the date is constant and the timezone is absent or constant
-	// (DateExpressionAcceptingTimeZone::optimize's all-null-or-constant case); surfaces a constant
-	// date's type error at parse.
-	if isConst(e.date) && (e.tz == nil || isConst(e.tz)) {
+	// (DateExpressionAcceptingTimeZone::optimize's all-null-or-constant case, tried FIRST so a nullish
+	// constant date short-circuits to null before the timezone is resolved). Only if it does not fold
+	// is a constant timezone pre-resolved (mongod's isNullOrConstant branch).
+	if isConst(e.date) && e.tz.isConstFoldable() {
 		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
 		if err != nil {
 			return nil, err
 		}
 		return &constant{v}, nil
+	}
+	if err := e.tz.resolveConst(); err != nil {
+		return nil, err
 	}
 	return e, nil
 }
@@ -323,12 +358,477 @@ func parseDateExtract(op string) func(bson.RawValue, *parseCtx) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		var tzE Expr
+		tz := tzArg{typeErrCode: mongoerr.CodeTimeZoneType, op: op}
 		if haveTZ {
-			if tzE, err = parseOperand(tzRV, pc); err != nil {
+			if tz.expr, err = parseOperand(tzRV, pc); err != nil {
 				return nil, err
 			}
 		}
-		return &dateExtractExpr{op: op, fn: fn, date: dateE, tz: tzE}, nil
+		return &dateExtractExpr{op: op, fn: fn, date: dateE, tz: tz}, nil
 	}
+}
+
+// --- $dateToParts / $dateFromParts (construction & decomposition with component rollover) ---
+
+// naiveWallSeconds is timelib's sse before zone adjustment: the y/m/d/h/m/s interpreted as if UTC, in
+// epoch seconds, with timelib's mktime-style rollover for out-of-range components (month 13 → next
+// January, day 0 → previous month, hour 25 → next day, …). time.Date in UTC normalizes identically and
+// its Unix() is the same absolute instant (proleptic Gregorian, same month/day carry).
+func naiveWallSeconds(year, month, day, hour, minute, second int64) int64 {
+	return time.Date(int(year), time.Month(month), int(day), int(hour), int(minute), int(second), 0, time.UTC).Unix()
+}
+
+// timelibTransitionMin mirrors timelib's INT64_MIN sentinel for transition_time when no transition
+// precedes an instant (the instant is before a zone's first transition).
+const timelibTransitionMin = math.MinInt64
+
+// zoneOffsetInfo is timelib_get_time_zone_offset_info for instant ts (epoch seconds) in loc: the UTC
+// offset in effect, the start of that offset period (timelibTransitionMin if none precedes ts — Go's
+// zero ZoneBounds start), and whether it is DST. ZoneBounds/IsDST/Zone read the same tzfile transition
+// table (and POSIX-extended future) that timelib walks, so they agree on offsets and transition times.
+func zoneOffsetInfo(loc *time.Location, ts int64) (offset, transitionTime int64, isDst bool) {
+	tm := time.Unix(ts, 0).In(loc)
+	_, off := tm.Zone()
+	tt := int64(timelibTransitionMin)
+	if start, _ := tm.ZoneBounds(); !start.IsZero() {
+		tt = start.Unix()
+	}
+	return int64(off), tt, tm.IsDST()
+}
+
+// wallToInstant maps a naive wall-clock time w (the y/m/d/h/m/s interpreted as if UTC, in epoch
+// seconds) to the real UTC instant in loc, a faithful port of timelib's do_adjust_timezone (the
+// ZONETYPE_ID path that TimeZone::createFrom*DateParts takes). It resolves ambiguous wall times — DST
+// spring-forward gaps and fall-back overlaps — exactly as mongod does, including timelib's
+// sign-asymmetric DST correction. have_zone is always 1 here, and tz->dst is the zone's DST flag at the
+// epoch: adjustTimeZone calls timelib_set_timezone before timelib_update_ts computes sse, so the flag
+// is read at sse=0, not at the wall time. (UTC and fixed offsets have no transitions, so this collapses
+// to w - offset.)
+func wallToInstant(loc *time.Location, w int64) int64 {
+	_, _, dstAtEpoch := zoneOffsetInfo(loc, 0) // timelib's tz->dst, taken at sse=0 by set_timezone
+
+	currentOffset, _, currentIsDst := zoneOffsetInfo(loc, w)
+	afterOffset, afterTT, _ := zoneOffsetInfo(loc, w-currentOffset)
+	actualOffset, actualTT := afterOffset, afterTT
+
+	if currentOffset == afterOffset { // have_zone == 1 always
+		switch {
+		case currentOffset >= 0 && dstAtEpoch && !currentIsDst:
+			// Zone at/east of UTC: the local time read as UTC may leave DST before the actual local time.
+			earlierOffset, earlierTT, _ := zoneOffsetInfo(loc, w-currentOffset-7200)
+			if earlierOffset != afterOffset && w-earlierOffset < afterTT {
+				actualOffset, actualTT = earlierOffset, earlierTT
+			}
+		case currentOffset <= 0 && currentIsDst && !dstAtEpoch:
+			// Zone west of UTC: the local time read as UTC may leave DST after the actual local time.
+			laterOffset, laterTT, _ := zoneOffsetInfo(loc, w-currentOffset+7200)
+			if laterOffset != afterOffset && w-laterOffset >= laterTT {
+				actualOffset, actualTT = laterOffset, laterTT
+			}
+		}
+	}
+
+	inTransition := actualTT != timelibTransitionMin &&
+		w-actualOffset >= actualTT+(currentOffset-actualOffset) &&
+		w-actualOffset < actualTT
+
+	adjustment := -currentOffset
+	if currentOffset != actualOffset && !inTransition {
+		adjustment = -actualOffset
+	}
+	return w + adjustment
+}
+
+// createFromDateParts is TimeZone::createFromDateParts: interpret the wall-clock components in the zone
+// (wallToInstant matches timelib's DST resolution) and add millisecond directly to the instant (mongod
+// carries it in the separate 'us' field, NOT through the broken-down time), so it needs no bound and
+// matches for any value.
+func createFromDateParts(year, month, day, hour, minute, second, millisecond int64, loc *time.Location) value.Datetime {
+	w := naiveWallSeconds(year, month, day, hour, minute, second)
+	return value.Datetime(wallToInstant(loc, w)*1000 + millisecond)
+}
+
+// createFromIso8601DateParts is TimeZone::createFromIso8601DateParts: convert (isoYear, isoWeek,
+// isoDayOfWeek) to a calendar date, then build the instant like createFromDateParts. ISO week 1 is the
+// week (Mon–Sun) containing the year's first Thursday, equivalently the week containing Jan 4; out-of-
+// range isoWeek/isoDayOfWeek roll over through the day arithmetic, matching timelib_date_from_isodate
+// followed by normalization.
+func createFromIso8601DateParts(isoYear, isoWeek, isoDayOfWeek, hour, minute, second, millisecond int64, loc *time.Location) value.Datetime {
+	jan4 := time.Date(int(isoYear), 1, 4, 0, 0, 0, 0, time.UTC) // zone-independent calendar computation
+	isoDowJan4 := (int(jan4.Weekday())+6)%7 + 1                 // Mon=1 .. Sun=7
+	week1Monday := jan4.AddDate(0, 0, -(isoDowJan4 - 1))
+	target := week1Monday.AddDate(0, 0, int((isoWeek-1)*7+(isoDayOfWeek-1)))
+	y, mo, d := target.Date()
+	w := naiveWallSeconds(int64(y), int64(mo), int64(d), hour, minute, second)
+	return value.Datetime(wallToInstant(loc, w)*1000 + millisecond)
+}
+
+// evalDatePart evaluates an optional numeric date-part expression (ExpressionDateFromParts::
+// evaluateNumberWithDefault[AndBounds]): a nil expression yields the default; a nullish value reports
+// nullish (the caller returns null); a non-integral value is 40515; and, when bounded, a value outside
+// the int16 range [-32768, 32767] is 31034.
+func evalDatePart(e Expr, name string, def int64, bounded bool, ctx *EvalCtx) (val int64, nullish bool, err error) {
+	if e == nil {
+		return def, false, nil
+	}
+	v, err := e.Eval(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	if isNullish(v) {
+		return 0, true, nil
+	}
+	n, ok := value.Integral64(v)
+	if !ok {
+		return 0, false, mongoerr.Newf(mongoerr.CodeDatePartNotInt,
+			"'%s' must evaluate to an integer, found %s", name, typeName(v))
+	}
+	if bounded && (n < -32768 || n > 32767) {
+		return 0, false, mongoerr.Newf(mongoerr.CodeDatePartRange,
+			"'%s' must evaluate to a value in the range [-32768, 32767]; value %d is not in range", name, n)
+	}
+	return n, false, nil
+}
+
+// dateFromPartsExpr is $dateFromParts (ExpressionDateFromParts): a natural {year, month, day, …} or ISO
+// {isoWeekYear, isoWeek, isoDayOfWeek, …} construction (never mixed — enforced at parse), with shared
+// hour/minute/second/millisecond and an optional timezone. The result is a Date.
+type dateFromPartsExpr struct {
+	iso                                bool
+	year, month, day                   Expr
+	isoWeekYear, isoWeek, isoDayOfWeek Expr
+	hour, minute, second, millisecond  Expr
+	tz                                 tzArg
+}
+
+func (*dateFromPartsExpr) isExpr() {}
+
+func (e *dateFromPartsExpr) parts() []*Expr {
+	return []*Expr{&e.year, &e.month, &e.day, &e.isoWeekYear, &e.isoWeek, &e.isoDayOfWeek,
+		&e.hour, &e.minute, &e.second, &e.millisecond}
+}
+
+func (e *dateFromPartsExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	// Time-of-day parts are evaluated first, in order, short-circuiting to null on the first nullish
+	// (matching mongod's chained `!eval(...) || !eval(...)`); a bad part errors immediately.
+	hour, null, err := evalDatePart(e.hour, "hour", 0, true, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	minute, null, err := evalDatePart(e.minute, "minute", 0, true, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	second, null, err := evalDatePart(e.second, "second", 0, false, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	milli, null, err := evalDatePart(e.millisecond, "millisecond", 0, false, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+
+	loc, tnull, err := e.tz.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tnull {
+		return value.Null{}, nil
+	}
+
+	if !e.iso {
+		// All three of year/month/day are evaluated (short-circuiting on the first nullish) BEFORE the
+		// [1,9999] range check — mongod's uassert(40523) follows the whole `!eval(...) || …` chain, so a
+		// nullish month/day yields null even when year is out of range.
+		year, null, err := evalDatePart(e.year, "year", 1970, false, ctx)
+		if err != nil || null {
+			return nullOr(err)
+		}
+		month, null, err := evalDatePart(e.month, "month", 1, true, ctx)
+		if err != nil || null {
+			return nullOr(err)
+		}
+		day, null, err := evalDatePart(e.day, "day", 1, true, ctx)
+		if err != nil || null {
+			return nullOr(err)
+		}
+		if year < 1 || year > 9999 {
+			return nil, mongoerr.Newf(mongoerr.CodeDateFromPartsYear,
+				"'year' must evaluate to an integer in the range 1 to 9999, found %d", year)
+		}
+		return createFromDateParts(year, month, day, hour, minute, second, milli, loc), nil
+	}
+
+	isoWeekYear, null, err := evalDatePart(e.isoWeekYear, "isoWeekYear", 1970, false, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	isoWeek, null, err := evalDatePart(e.isoWeek, "isoWeek", 1, true, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	isoDow, null, err := evalDatePart(e.isoDayOfWeek, "isoDayOfWeek", 1, true, ctx)
+	if err != nil || null {
+		return nullOr(err)
+	}
+	if isoWeekYear < 1 || isoWeekYear > 9999 {
+		return nil, mongoerr.Newf(mongoerr.CodeDateFromPartsIsoYear,
+			"'isoWeekYear' must evaluate to an integer in the range 1 to 9999, found %d", isoWeekYear)
+	}
+	return createFromIso8601DateParts(isoWeekYear, isoWeek, isoDow, hour, minute, second, milli, loc), nil
+}
+
+// nullOr propagates a part-evaluation error, or returns null (the nullish-part short-circuit). It is
+// only called when err != nil or the part was nullish, so a nil err means a nullish part → null.
+func nullOr(err error) (value.Value, error) {
+	if err != nil {
+		return nil, err
+	}
+	return value.Null{}, nil
+}
+
+func (e *dateFromPartsExpr) Optimize() (Expr, error) {
+	for _, p := range e.parts() {
+		if *p != nil {
+			o, err := (*p).Optimize()
+			if err != nil {
+				return nil, err
+			}
+			*p = o
+		}
+	}
+	if err := e.tz.optimizeExpr(); err != nil {
+		return nil, err
+	}
+	allConst := e.tz.isConstFoldable()
+	for _, p := range e.parts() {
+		if *p != nil && !isConst(*p) {
+			allConst = false
+		}
+	}
+	// Fold first (Eval short-circuits to null on a nullish part before resolving the timezone); only
+	// pre-resolve a constant timezone when the node does not fold.
+	if allConst {
+		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		return &constant{v}, nil
+	}
+	if err := e.tz.resolveConst(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func parseDateFromParts(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	if rv.Type != bson.TypeEmbeddedDocument {
+		return nil, mongoerr.New(mongoerr.CodeDateFromPartsNotObj,
+			"$dateFromParts only supports an object as its argument")
+	}
+	doc, _ := rv.DocumentOK()
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $dateFromParts object")
+	}
+	e := &dateFromPartsExpr{tz: tzArg{typeErrCode: mongoerr.CodeDateTZType, op: "$dateFromParts"}}
+	var haveYear, haveMonth, haveDay, haveIWY, haveIW, haveIDW bool
+	for _, el := range elems {
+		var dst *Expr
+		switch el.Key() {
+		case "year":
+			dst, haveYear = &e.year, true
+		case "month":
+			dst, haveMonth = &e.month, true
+		case "day":
+			dst, haveDay = &e.day, true
+		case "hour":
+			dst = &e.hour
+		case "minute":
+			dst = &e.minute
+		case "second":
+			dst = &e.second
+		case "millisecond":
+			dst = &e.millisecond
+		case "isoWeekYear":
+			dst, haveIWY = &e.isoWeekYear, true
+		case "isoWeek":
+			dst, haveIW = &e.isoWeek, true
+		case "isoDayOfWeek":
+			dst, haveIDW = &e.isoDayOfWeek, true
+		case "timezone":
+			if e.tz.expr, err = parseOperand(el.Value(), pc); err != nil {
+				return nil, err
+			}
+			continue
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeDateFromPartsUnknown,
+				"Unrecognized argument to $dateFromParts: %s", el.Key())
+		}
+		if *dst, err = parseOperand(el.Value(), pc); err != nil {
+			return nil, err
+		}
+	}
+	if !haveYear && !haveIWY {
+		return nil, mongoerr.New(mongoerr.CodeDateFromPartsNoYear,
+			"$dateFromParts requires either 'year' or 'isoWeekYear' to be present")
+	}
+	if haveYear && (haveIWY || haveIW || haveIDW) {
+		return nil, mongoerr.New(mongoerr.CodeDateFromPartsMixNat,
+			"$dateFromParts does not allow mixing natural dates with ISO dates")
+	}
+	if haveIWY && (haveYear || haveMonth || haveDay) {
+		return nil, mongoerr.New(mongoerr.CodeDateFromPartsMixIso,
+			"$dateFromParts does not allow mixing ISO dates with natural dates")
+	}
+	e.iso = haveIWY
+	return e, nil
+}
+
+// dateToPartsExpr is $dateToParts (ExpressionDateToParts): decompose a date into a {year, month, day,
+// …} (or, with iso8601:true, {isoWeekYear, isoWeek, isoDayOfWeek, …}) document. Every field is a
+// NumberInt — including isoWeekYear here (Iso8601DateParts.year is int), unlike the standalone
+// $isoWeekYear extractor (NumberLong).
+type dateToPartsExpr struct {
+	date    Expr
+	tz      tzArg
+	iso8601 Expr // nil → default false
+}
+
+func (*dateToPartsExpr) isExpr() {}
+
+func (e *dateToPartsExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	dv, err := e.date.Eval(ctx) // date expression is evaluated first; coercion is deferred to the end
+	if err != nil {
+		return nil, err
+	}
+	loc, tnull, err := e.tz.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tnull {
+		return value.Null{}, nil
+	}
+	iso, isonull, err := e.evalIso8601(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isonull {
+		return value.Null{}, nil
+	}
+	if isNullish(dv) {
+		return value.Null{}, nil
+	}
+	millis, err := coerceToDateMillis(dv)
+	if err != nil {
+		return nil, err
+	}
+	t := time.UnixMilli(millis).In(loc)
+	d := value.NewDocument()
+	if iso {
+		y, w := t.ISOWeek()
+		d.Append("isoWeekYear", value.Int32(int32(y)))
+		d.Append("isoWeek", value.Int32(int32(w)))
+		d.Append("isoDayOfWeek", value.Int32(int32(dpIsoDayOfWeek(t))))
+	} else {
+		d.Append("year", value.Int32(int32(t.Year())))
+		d.Append("month", value.Int32(int32(t.Month())))
+		d.Append("day", value.Int32(int32(t.Day())))
+	}
+	d.Append("hour", value.Int32(int32(t.Hour())))
+	d.Append("minute", value.Int32(int32(t.Minute())))
+	d.Append("second", value.Int32(int32(t.Second())))
+	d.Append("millisecond", value.Int32(int32(dpMillisecond(millis))))
+	return d, nil
+}
+
+// evalIso8601 evaluates the optional iso8601 flag: nil → false; nullish → nullish (result null); a
+// non-bool → 40521.
+func (e *dateToPartsExpr) evalIso8601(ctx *EvalCtx) (val bool, nullish bool, err error) {
+	if e.iso8601 == nil {
+		return false, false, nil
+	}
+	v, err := e.iso8601.Eval(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if isNullish(v) {
+		return false, true, nil
+	}
+	b, ok := v.(value.Bool)
+	if !ok {
+		return false, false, mongoerr.Newf(mongoerr.CodeDateToPartsIso8601,
+			"iso8601 must evaluate to a bool, found %s", typeName(v))
+	}
+	return bool(b), false, nil
+}
+
+func (e *dateToPartsExpr) Optimize() (Expr, error) {
+	d, err := e.date.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.date = d
+	if e.iso8601 != nil {
+		io, err := e.iso8601.Optimize()
+		if err != nil {
+			return nil, err
+		}
+		e.iso8601 = io
+	}
+	if err := e.tz.optimizeExpr(); err != nil {
+		return nil, err
+	}
+	// Fold first (Eval resolves the timezone in mongod's evaluate order — before the date-nullish
+	// check — so a constant non-string/bad zone surfaces even with a null date); only pre-resolve a
+	// constant timezone when the node does not fold.
+	if isConst(e.date) && e.tz.isConstFoldable() && (e.iso8601 == nil || isConst(e.iso8601)) {
+		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		return &constant{v}, nil
+	}
+	if err := e.tz.resolveConst(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func parseDateToParts(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	if rv.Type != bson.TypeEmbeddedDocument {
+		return nil, mongoerr.New(mongoerr.CodeDateToPartsNotObj,
+			"$dateToParts only supports an object as its argument")
+	}
+	doc, _ := rv.DocumentOK()
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $dateToParts object")
+	}
+	e := &dateToPartsExpr{tz: tzArg{typeErrCode: mongoerr.CodeDateTZType, op: "$dateToParts"}}
+	var haveDate bool
+	for _, el := range elems {
+		switch el.Key() {
+		case "date":
+			if e.date, err = parseOperand(el.Value(), pc); err != nil {
+				return nil, err
+			}
+			haveDate = true
+		case "timezone":
+			if e.tz.expr, err = parseOperand(el.Value(), pc); err != nil {
+				return nil, err
+			}
+		case "iso8601":
+			if e.iso8601, err = parseOperand(el.Value(), pc); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeDateToPartsUnknown,
+				"Unrecognized argument to $dateToParts: %s", el.Key())
+		}
+	}
+	if !haveDate {
+		return nil, mongoerr.New(mongoerr.CodeDateToPartsNoDate, "Missing 'date' parameter to $dateToParts")
+	}
+	return e, nil
 }

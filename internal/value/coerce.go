@@ -53,6 +53,30 @@ func Integral32(v Value) (int64, bool) {
 	return 0, false
 }
 
+// Integral64 reports whether v is a numeric value exactly representable as a 64-bit int (mongo's
+// Value::integral64Bit), returning that value as an int64. Int/Long are always integral; a Double must
+// be a whole number exactly representable as int64 (representAs<int64_t>); a Decimal must convert to
+// int64 with no rounding (toLongExact). NaN/±Inf and fractional/out-of-range values are not integral.
+func Integral64(v Value) (int64, bool) {
+	switch x := v.(type) {
+	case Int32:
+		return int64(x), true
+	case Int64:
+		return int64(x), true
+	case Double:
+		f := float64(x)
+		// 2^63 is the first double above MaxInt64 (MaxInt64 itself is not representable as a double);
+		// MinInt64 (-2^63) is exactly representable, so the low bound is inclusive.
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
+			return 0, false
+		}
+		return int64(f), true
+	case Decimal:
+		return x.Int64Exact()
+	}
+	return 0, false
+}
+
 // CoerceToDouble converts a numeric value to a float64 (mongo's Value::coerceToDouble); a non-numeric
 // value yields 0 (callers guard non-numerics). Decimal is rounded to nearest (toFloat).
 func CoerceToDouble(v Value) float64 {

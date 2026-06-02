@@ -172,6 +172,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
 		"$dayOfWeek", "$dayOfYear", "$week", "$isoDayOfWeek", "$isoWeek", "$isoWeekYear":
 		return parseDateExtract(op)(rv, pc)
+	case "$dateToParts":
+		return parseDateToParts(rv, pc)
+	case "$dateFromParts":
+		return parseDateFromParts(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -915,8 +919,8 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
 	"convert": true,
-	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
-	"dateToParts": true, "dateToString": true, "dateTrunc": true,
+	"dateAdd": true, "dateDiff": true, "dateFromString": true, "dateSubtract": true,
+	"dateToString": true, "dateTrunc": true,
 	"expr":     true,
 	"function": true,
 	"meta":     true,

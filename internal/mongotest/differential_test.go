@@ -7693,3 +7693,263 @@ func TestDiffDateTZRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// genDatePartsDateV draws the corpus 'd' field for $dateToParts: a modern-range Date (so a named tz is
+// byte-exact — docs/issues/date-tz-snapshot.md), a modern Timestamp / ObjectID (both coerceToDate at a
+// post-1990 instant), a non-date scalar (→ 16006), or null. Missing is the caller omitting the field.
+func genDatePartsDateV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "dpv") {
+	case 0, 1, 2, 3:
+		return value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "dpdt"))
+	case 4:
+		return value.Timestamp{T: uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, "dpts")), I: rapid.Uint32().Draw(t, "dpi")}
+	case 5:
+		secs := uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, "dpoid"))
+		var o value.ObjectID
+		o[0], o[1], o[2], o[3] = byte(secs>>24), byte(secs>>16), byte(secs>>8), byte(secs)
+		return o
+	case 6:
+		return value.Int32(rapid.Int32().Draw(t, "dpint"))
+	case 7:
+		return value.Null{}
+	default:
+		return value.Str(genStr(t, "dps"))
+	}
+}
+
+// genIso8601Arg draws the iso8601 operand for $dateToParts: a constant bool, a constant null (→ null),
+// a constant non-bool (40521), or the dynamic field path "$flag".
+func genIso8601Arg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "isoarg") {
+	case 0, 1:
+		return rapid.Bool().Draw(t, "isob")
+	case 2:
+		return "$flag"
+	case 3:
+		return nil
+	default:
+		return int32(5)
+	}
+}
+
+// TestDiffDateToPartsRapid: $dateToParts decomposition over Date/Timestamp/ObjectID/non-date/null
+// inputs, with constant/dynamic named-or-offset timezones and the iso8601 flag (constant/dynamic/
+// nullish/non-bool), must agree with the oracle byte-for-byte — the {year,month,…} or
+// {isoWeekYear,isoWeek,…} document (all NumberInt), nullish → null, 16006 coercion, 40517 non-string
+// timezone, 40485 bad zone, 40521 non-bool iso8601, and the 40520/40522/40524 parse errors. Dates are
+// modern-range so named zones are byte-exact (docs/issues/date-tz-snapshot.md).
+func TestDiffDateToPartsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if rapid.IntRange(0, 5).Draw(t, "p_d") != 0 {
+				d.Set("d", genDatePartsDateV(t))
+			}
+			if v := genDateTZFieldV(t); !value.IsMissing(v) {
+				d.Set("tz", v)
+			}
+			switch rapid.IntRange(0, 4).Draw(t, "p_flag") {
+			case 0:
+				d.Set("flag", value.Bool(rapid.Bool().Draw(t, "fb")))
+			case 1:
+				d.Set("flag", value.Null{})
+			case 2:
+				d.Set("flag", value.Int32(7))
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		// Build the argument: a valid {date, [timezone], [iso8601]} object, or a parse-error form.
+		var arg any
+		switch rapid.IntRange(0, 9).Draw(t, "shape") {
+		case 0:
+			arg = "notanobject" // 40524
+		case 1:
+			arg = bD(bE("timezone", "UTC")) // 40522 missing date
+		case 2:
+			arg = bD(bE("date", "$d"), bE("bogus", int32(1))) // 40520
+		default:
+			fields := bson.D{bE("date", rapid.SampledFrom([]string{"$d", "$nope", "$$ROOT"}).Draw(t, "dop"))}
+			if rapid.Bool().Draw(t, "havetz") {
+				fields = append(fields, bE("timezone", genDateTZArg(t)))
+			}
+			if rapid.Bool().Draw(t, "haveiso") {
+				fields = append(fields, bE("iso8601", genIso8601Arg(t)))
+			}
+			arg = fields
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE("$dateToParts", arg)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// dfpOffsetZones is the DST-free timezone set for $dateFromParts (UTC/fixed offsets have no transitions,
+// so the wall-clock→instant map is total at any year — letting this test cover the full [1,9999] year
+// range without touching pre-1990 historical zone data, docs/issues/date-tz-snapshot.md), plus
+// bad/non-string cases. Named DST zones (with their wall→instant gap/overlap resolution) are covered by
+// TestDiffDateFromPartsTZRapid.
+var dfpOffsetZones = []any{"UTC", "+05:30", "-08:00", "+00", "-0930", "+14", nil, int32(5), "Bogus/Zone", "$tz"}
+
+// genDatePartV draws a value for a $dateFromParts component: an int32/int64 in a rollover-friendly
+// range, an integral or fractional double, a value outside the int16 bound, null, or a non-numeric.
+func genDatePartV(t *rapid.T, label string) any {
+	switch rapid.IntRange(0, 9).Draw(t, label) {
+	case 0, 1, 2, 3:
+		return int32(rapid.IntRange(-5, 60).Draw(t, label+"i"))
+	case 4:
+		return int64(rapid.IntRange(-100, 2030).Draw(t, label+"l"))
+	case 5:
+		return float64(rapid.IntRange(-5, 60).Draw(t, label+"d")) // integral double
+	case 6:
+		return rapid.SampledFrom([]any{2.5, -1.5}).Draw(t, label+"f") // fractional → 40515
+	case 7:
+		return rapid.SampledFrom([]any{int32(40000), int32(-40000)}).Draw(t, label+"oob") // → 31034 (if bounded)
+	case 8:
+		return nil // → null
+	default:
+		return "x" // → 40515
+	}
+}
+
+// TestDiffDateFromPartsRapid: $dateFromParts construction — natural {year,month,day,…} and ISO
+// {isoWeekYear,isoWeek,isoDayOfWeek,…}, with component rollover, the int16 part bounds (31034), the
+// [1,9999] year bounds (40523/31095), non-integral parts (40515), the natural/ISO mixing errors
+// (40489/40525/40516), nullish propagation, and a UTC/offset timezone (40517 non-string / 40485 bad)
+// — must agree with the oracle byte-for-byte. Timezones are DST-free here so the full [1,9999] year
+// range is exercised; named DST zones are covered by TestDiffDateFromPartsTZRapid.
+func TestDiffDateFromPartsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	// A small corpus carries the dynamic "$tz" field; the parts are inline constants.
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		switch rapid.IntRange(0, 3).Draw(t, "tzf") {
+		case 0:
+			d.Set("tz", value.Str(rapid.SampledFrom([]string{"UTC", "+05:30", "-08:00", "Bogus/Z"}).Draw(t, "tzfs")))
+		case 1:
+			d.Set("tz", value.Null{})
+		case 2:
+			d.Set("tz", value.Int32(5))
+		}
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		insertBoth(t, b, coll, []bson.Raw{raw})
+
+		fields := bson.D{}
+		iso := rapid.Bool().Draw(t, "iso")
+		if iso {
+			fields = append(fields, bE("isoWeekYear", rapid.SampledFrom([]any{int32(1), int32(2024), int32(9999), int32(0), int32(10000), 2024.0, "x", nil}).Draw(t, "iwy")))
+			if rapid.Bool().Draw(t, "hiw") {
+				fields = append(fields, bE("isoWeek", genDatePartV(t, "iw")))
+			}
+			if rapid.Bool().Draw(t, "hidw") {
+				fields = append(fields, bE("isoDayOfWeek", genDatePartV(t, "idw")))
+			}
+		} else {
+			fields = append(fields, bE("year", rapid.SampledFrom([]any{int32(1), int32(1990), int32(2024), int32(9999), int32(0), int32(10000), 2024.0, "x", nil}).Draw(t, "yr")))
+			if rapid.Bool().Draw(t, "hmo") {
+				fields = append(fields, bE("month", genDatePartV(t, "mo")))
+			}
+			if rapid.Bool().Draw(t, "hd") {
+				fields = append(fields, bE("day", genDatePartV(t, "dy")))
+			}
+		}
+		for _, tc := range []struct {
+			key  string
+			have string
+		}{{"hour", "hh"}, {"minute", "mi"}, {"second", "se"}, {"millisecond", "ms"}} {
+			if rapid.Bool().Draw(t, tc.have) {
+				fields = append(fields, bE(tc.key, genDatePartV(t, tc.have+"v")))
+			}
+		}
+		if rapid.Bool().Draw(t, "htz") {
+			fields = append(fields, bE("timezone", rapid.SampledFrom(dfpOffsetZones).Draw(t, "tzc")))
+		}
+		// Occasionally inject a mixing/unknown error.
+		switch rapid.IntRange(0, 8).Draw(t, "err") {
+		case 0:
+			if iso {
+				fields = append(fields, bE("month", int32(5))) // ISO + month → 40525
+			} else {
+				fields = append(fields, bE("isoWeek", int32(5))) // natural + isoWeek → 40489
+			}
+		case 1:
+			fields = append(fields, bE("bogus", int32(1))) // 40518
+		}
+
+		expr := bD(bE("$dateFromParts", fields))
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// dfpDstZones are named DST zones (both hemispheres, half-hour and 30-min-DST and southern zones)
+// exercised by $dateFromParts construction at modern dates, where moncko's wallToInstant port of
+// timelib's do_adjust_timezone must match the oracle even for ambiguous wall times (DST gaps/overlaps).
+var dfpDstZones = []string{
+	"America/New_York", "America/Los_Angeles", "America/Chicago", "America/Denver", "America/St_Johns",
+	"America/Sao_Paulo", "America/Santiago", "Europe/London", "Europe/Paris", "Europe/Berlin", "Europe/Dublin",
+	"Australia/Sydney", "Australia/Lord_Howe", "Australia/Adelaide", "Pacific/Auckland", "Pacific/Chatham",
+	"Asia/Tehran", "Africa/Cairo",
+}
+
+// TestDiffDateFromPartsTZRapid: $dateFromParts construction in a named DST zone at modern wall times
+// (years ≥1990 to stay above the historical-snapshot envelope — docs/issues/date-tz-snapshot.md) must
+// match the oracle byte-for-byte, including wall times that fall in a spring-forward gap or fall-back
+// overlap (where moncko's wallToInstant replicates timelib's sign-asymmetric DST resolution). Months
+// are biased toward the transition months and hours toward 0–3 so gaps/overlaps are hit often.
+func TestDiffDateFromPartsTZRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	insertBoth(t, b, coll, []bson.Raw{idDoc(0)})
+	rapid.Check(t, func(t *rapid.T) {
+		z := rapid.SampledFrom(dfpDstZones).Draw(t, "z")
+		mo := rapid.SampledFrom([]int{1, 3, 3, 4, 4, 6, 9, 10, 10, 11, 11, 12}).Draw(t, "mo") // transition months weighted
+		hr := rapid.SampledFrom([]int{0, 1, 2, 2, 3, 12, 23}).Draw(t, "hr")                   // gap/overlap hours weighted
+		var fields bson.D
+		if rapid.Bool().Draw(t, "iso") {
+			fields = bson.D{
+				bE("isoWeekYear", rapid.IntRange(1990, 2200).Draw(t, "iwy")),
+				bE("isoWeek", rapid.IntRange(1, 53).Draw(t, "iw")),
+				bE("isoDayOfWeek", rapid.IntRange(1, 7).Draw(t, "idw")),
+				bE("hour", hr), bE("minute", rapid.SampledFrom([]int{0, 15, 30, 45}).Draw(t, "mi")),
+				bE("timezone", z),
+			}
+		} else {
+			fields = bson.D{
+				bE("year", rapid.IntRange(1990, 2200).Draw(t, "yr")),
+				bE("month", mo),
+				bE("day", rapid.IntRange(1, 31).Draw(t, "day")),
+				bE("hour", hr), bE("minute", rapid.SampledFrom([]int{0, 15, 30, 45}).Draw(t, "mi")),
+				bE("second", rapid.IntRange(0, 59).Draw(t, "se")),
+				bE("timezone", z),
+			}
+		}
+		pipeline := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$dateFromParts", fields))))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
