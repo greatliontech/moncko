@@ -776,7 +776,8 @@ var unimplementedExprOps = map[string]bool{
 	"slice": true, "sortArray": true, "split": true, "sqrt": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
 	"tan": true, "tanh": true, "toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
-	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true, "toUpper": true,
+	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,
+	"toString": true, "toUpper": true,
 	"toUUID": true, "trim": true, "trunc": true, "tsIncrement": true, "tsSecond": true, "type": true,
 	"unsetField": true, "week": true, "year": true, "zip": true,
 }
