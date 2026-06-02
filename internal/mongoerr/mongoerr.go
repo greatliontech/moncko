@@ -292,6 +292,17 @@ const (
 	CodeReduceMissingIn     Code = 40079 // missing 'in' parameter to $reduce
 	CodeReduceInputNotArray Code = 40080 // 'input' to $reduce must be an array
 
+	// $sortArray ({input, sortBy} — expression.cpp). sortBy is 1/-1 (whole-element) or {field:±1}.
+	// Codes verified identical across SBE/classic (probe).
+	CodeSortArrayNotObject     Code = 2942500 // $sortArray requires an object argument
+	CodeSortArrayUnknownArg    Code = 2942501 // unknown argument to $sortArray
+	CodeSortArrayMissingInput  Code = 2942502 // $sortArray requires 'input'
+	CodeSortArrayMissingSortBy Code = 2942503 // $sortArray requires 'sortBy'
+	CodeSortArrayInputNotArray Code = 2942504 // $sortArray 'input' is not an array (runtime)
+	CodeSortArrayBadSortByObj  Code = 2942505 // $sortArray sortBy object invalid (field not ±1 / empty field)
+	CodeSortArrayBadSortByNum  Code = 2942506 // $sortArray sortBy number not 1 or -1
+	CodeSortArrayBadSortByType Code = 2942507 // $sortArray sortBy not an object or ±1
+
 	// math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig — expression.cpp,
 	// expression_trigonometric.h). Classic codes, verified identical on the SBE aggregate path (probe).
 	// Decimal arguments are loud-unimplemented (docs/issues/decimal-math-ops.md): the decimal128

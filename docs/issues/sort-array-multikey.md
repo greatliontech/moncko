@@ -29,11 +29,18 @@ the ordering/find rapid tests only sort by scalar fields / `_id`.)
 `sortLess` compares the field value directly. `TestDiffFindAndModifyRapid` therefore sorts only by
 `_id` (a unique scalar) to stay off this path; the ordering/find rapid tests likewise sort by scalars.
 
+The `$sortArray` expression (`internal/expr/sortarray.go`, `sortArrayKeyVal`) shares this gap for its
+by-field form: it extracts a scalar/document key per element via `value.Compare` and does not apply the
+multikey min/max rule to an array-valued sort key. `TestDiffSortArrayRapid` therefore keeps the sort-key
+field values (`x`/`y`) scalar (whole-value `sortBy: 1/-1` over arbitrary elements is unaffected — it has
+no per-field key extraction).
+
 ## When resolved
 
 Implement mongod's sort-key generation for array (multikey) fields (min element ascending / max
-descending, with the empty-array rule) in `sortLess`, and add a find-sort rapid differential that sorts
-by array-valued fields. Promote the rationale into `query.md`/`testing.md` and delete this file.
+descending, with the empty-array rule) in `sortLess` (and the analogous rule in `$sortArray`'s
+`sortArrayKeyVal`), and add find-sort and `$sortArray` rapid differentials that sort by array-valued
+fields. Promote the rationale into `query.md`/`testing.md` and delete this file.
 
 ## References
 

@@ -2975,6 +2975,106 @@ func TestDiffReduceRapid(t *testing.T) {
 	})
 }
 
+// --- $sortArray differential ---
+
+// genSortArrayElem draws a $sortArray element: a small scalar or a small document {x?, y?} (so by-field
+// sorts exercise present/absent/non-document keys, which extract to null).
+func genSortArrayElem(t *rapid.T) value.Value {
+	if rapid.Bool().Draw(t, "saScalar") {
+		return genSetScalarV(t)
+	}
+	d := value.NewDocument()
+	if rapid.Bool().Draw(t, "saHasX") {
+		d.Set("x", genSetScalarV(t))
+	}
+	if rapid.Bool().Draw(t, "saHasY") {
+		d.Set("y", genSetScalarV(t))
+	}
+	return d
+}
+
+// genSortArrayFieldV draws the $sortArray corpus field: usually a small array of mixed scalar/document
+// elements, sometimes a non-array / null / absent value (the 2942504 and null paths).
+func genSortArrayFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "saf") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return genSetScalarV(t)
+	default:
+		n := rapid.IntRange(0, 6).Draw(t, "san")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genSortArrayElem(t)
+		}
+		return a
+	}
+}
+
+// genSortBy draws a sortBy: whole-element 1/-1, a one- or two-field {field: ±1} spec, or an invalid spec
+// (number not ±1 → 2942506, wrong type → 2942507, empty/non-±1 field → 2942505).
+func genSortBy(t *rapid.T) any {
+	switch rapid.IntRange(0, 9).Draw(t, "sb") {
+	case 0:
+		return 1
+	case 1:
+		return -1
+	case 2:
+		return bD(bE("x", 1))
+	case 3:
+		return bD(bE("x", -1))
+	case 4:
+		return bD(bE("y", 1))
+	case 5:
+		return bD(bE("x", 1), bE("y", -1))
+	case 6:
+		return 2 // 2942506
+	case 7:
+		return "x" // 2942507
+	case 8:
+		return bD() // empty → 2942505
+	default:
+		return bD(bE("x", 2)) // field not ±1 → 2942505
+	}
+}
+
+// TestDiffSortArrayRapid: $sortArray must agree with the oracle byte-for-byte on the sorted array, or on
+// the same error/null. Arrays stay small (<=6) so mongod's std::sort runs as a stable insertion sort,
+// matching moncko's stable sort even for value-equal cross-type elements.
+func TestDiffSortArrayRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genSortArrayFieldV(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		expr := bD(bE("$sortArray", bD(bE("input", "$a"), bE("sortBy", genSortBy(t)))))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
