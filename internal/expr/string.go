@@ -704,6 +704,137 @@ func (e *trimExpr) Optimize() (Expr, error) {
 	return e, nil
 }
 
+// replaceExpr is $replaceOne (all=false) or $replaceAll (all=true) — ExpressionReplaceOne/All. Object
+// form {input, find, replacement}: each must be a string or nullish (else 51746/51745/51744, checked in
+// that order), and any nullish argument makes the result null. The match is byte-wise. Unlike most
+// string ops, ExpressionReplaceBase::optimize does NOT constant-fold, so a constant bad argument surfaces
+// per-document (not at parse) — Optimize only optimizes the children.
+type replaceExpr struct {
+	op          string
+	all         bool
+	input       Expr
+	find        Expr
+	replacement Expr
+}
+
+func (*replaceExpr) isExpr() {}
+
+func (e *replaceExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	in, err := e.input.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fnd, err := e.find.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rep, err := e.replacement.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inStr, inOK := in.(value.Str)
+	if !inOK && !isNullish(in) {
+		return nil, mongoerr.Newf(mongoerr.CodeReplaceInputType, "%s requires that 'input' be a string, found: %s", e.op, typeName(in))
+	}
+	fndStr, fndOK := fnd.(value.Str)
+	if !fndOK && !isNullish(fnd) {
+		return nil, mongoerr.Newf(mongoerr.CodeReplaceFindType, "%s requires that 'find' be a string, found: %s", e.op, typeName(fnd))
+	}
+	repStr, repOK := rep.(value.Str)
+	if !repOK && !isNullish(rep) {
+		return nil, mongoerr.Newf(mongoerr.CodeReplaceReplacementType, "%s requires that 'replacement' be a string, found: %s", e.op, typeName(rep))
+	}
+	if isNullish(in) || isNullish(fnd) || isNullish(rep) {
+		return value.Null{}, nil
+	}
+	if e.all {
+		return value.Str(replaceAll(string(inStr), string(fndStr), string(repStr))), nil
+	}
+	return value.Str(strings.Replace(string(inStr), string(fndStr), string(repStr), 1)), nil
+}
+
+func (e *replaceExpr) Optimize() (Expr, error) {
+	in, err := e.input.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.input = in
+	fnd, err := e.find.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.find = fnd
+	rep, err := e.replacement.Optimize()
+	if err != nil {
+		return nil, err
+	}
+	e.replacement = rep
+	return e, nil
+}
+
+// replaceAll is ExpressionReplaceAll::_doEval: replace every non-overlapping occurrence of find. An empty
+// find inserts the replacement around every BYTE (not rune — mongod iterates bytes), so strings.ReplaceAll
+// (which inserts around runes) cannot be used for that case.
+func replaceAll(input, find, replacement string) string {
+	if find == "" {
+		var sb strings.Builder
+		for i := 0; i < len(input); i++ {
+			sb.WriteString(replacement)
+			sb.WriteByte(input[i])
+		}
+		sb.WriteString(replacement)
+		return sb.String()
+	}
+	return strings.ReplaceAll(input, find, replacement)
+}
+
+func parseReplace(op string, all bool) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		if rv.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.Newf(mongoerr.CodeReplaceNotObject, "%s requires an object as an argument, found: %s", op, rv.Type.String())
+		}
+		doc, _ := rv.DocumentOK()
+		elems, err := bson.Raw(doc).Elements()
+		if err != nil {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "malformed %s object", op)
+		}
+		var inputRV, findRV, repRV bson.RawValue
+		var haveInput, haveFind, haveRep bool
+		for _, el := range elems {
+			switch el.Key() {
+			case "input":
+				inputRV, haveInput = el.Value(), true
+			case "find":
+				findRV, haveFind = el.Value(), true
+			case "replacement":
+				repRV, haveRep = el.Value(), true
+			default:
+				return nil, mongoerr.Newf(mongoerr.CodeReplaceUnknownArg, "%s found an unknown argument: %s", op, el.Key())
+			}
+		}
+		if !haveInput {
+			return nil, mongoerr.Newf(mongoerr.CodeReplaceMissingInput, "%s requires 'input' to be specified", op)
+		}
+		if !haveFind {
+			return nil, mongoerr.Newf(mongoerr.CodeReplaceMissingFind, "%s requires 'find' to be specified", op)
+		}
+		if !haveRep {
+			return nil, mongoerr.Newf(mongoerr.CodeReplaceMissingReplacement, "%s requires 'replacement' to be specified", op)
+		}
+		e := &replaceExpr{op: op, all: all}
+		if e.input, err = parseOperand(inputRV, pc); err != nil {
+			return nil, err
+		}
+		if e.find, err = parseOperand(findRV, pc); err != nil {
+			return nil, err
+		}
+		if e.replacement, err = parseOperand(repRV, pc); err != nil {
+			return nil, err
+		}
+		return e, nil
+	}
+}
+
 // stringHasTokenAt reports whether token's bytes occur in input starting at byte index idx — mongod's
 // stringHasTokenAtIndex.
 func stringHasTokenAt(idx int, input, token string) bool {

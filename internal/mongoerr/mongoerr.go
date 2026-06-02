@@ -225,6 +225,17 @@ const (
 	CodeIndexOfCPTokenType      Code = 40094 // $indexOfCP second argument is not a string
 	CodeIndexOfCPBadUTF8        Code = 40095 // $indexOfCP found bad UTF-8 in the input
 
+	// $replaceOne / $replaceAll (ExpressionReplaceBase). Object form {input, find, replacement}; each must
+	// be a string or nullish; any nullish → null. Does NOT constant-fold (errors per-document).
+	CodeReplaceNotObject          Code = 51751 // argument is not an object
+	CodeReplaceUnknownArg         Code = 51750 // unknown argument (only input/find/replacement)
+	CodeReplaceMissingInput       Code = 51749 // missing 'input'
+	CodeReplaceMissingFind        Code = 51748 // missing 'find'
+	CodeReplaceMissingReplacement Code = 51747 // missing 'replacement'
+	CodeReplaceInputType          Code = 51746 // 'input' is not a string or nullish
+	CodeReplaceFindType           Code = 51745 // 'find' is not a string or nullish
+	CodeReplaceReplacementType    Code = 51744 // 'replacement' is not a string or nullish
+
 	// $range (expression.cpp:ExpressionRange::evaluate). Classic codes; the over-large-result guard is
 	// ErrorCodes::ExceededMemoryLimit. Output elements are NumberInt (int32).
 	CodeRangeStartNonNumeric Code = 34443 // $range start not numeric

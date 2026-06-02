@@ -3043,6 +3043,60 @@ func TestDiffIndexOfRapid(t *testing.T) {
 	})
 }
 
+// TestDiffReplaceRapid: $replaceOne/$replaceAll (object form {input, find, replacement}; byte-wise
+// replace; any nullish arg → null; a non-string non-nullish arg → 51746/51745/51744; missing fields →
+// 51749/51748/51747; unknown arg → 51750) must agree with the oracle byte-for-byte (value + error code).
+// An empty 'find' (byte-wise insertion around every byte for $replaceAll) over multibyte input is
+// included.
+func TestDiffReplaceRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genStrFieldV(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$replaceOne", "$replaceAll"}).Draw(t, "rpop")
+		input := rapid.SampledFrom([]any{"$a", "héllo", "aXaXa", "日本", "abcabc", ""}).Draw(t, "rpin")
+		find := rapid.SampledFrom([]any{"a", "X", "", "é", "abc", "$a", int32(3), nil}).Draw(t, "rpfind")
+		repl := rapid.SampledFrom([]any{"-", "[r]", "", "$a", nil}).Draw(t, "rprep")
+		var spec bson.D
+		switch rapid.IntRange(0, 6).Draw(t, "rpshape") {
+		case 0:
+			spec = bD(bE("find", find), bE("replacement", repl)) // missing input → 51749
+		case 1:
+			spec = bD(bE("input", input), bE("replacement", repl)) // missing find → 51748
+		case 2:
+			spec = bD(bE("input", input), bE("find", find)) // missing replacement → 51747
+		case 3:
+			spec = bD(bE("input", input), bE("find", find), bE("replacement", repl), bE("bogus", int32(1))) // unknown → 51750
+		default:
+			spec = bD(bE("input", input), bE("find", find), bE("replacement", repl))
+		}
+		expr := bD(bE(op, spec))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

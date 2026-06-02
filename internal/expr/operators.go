@@ -137,6 +137,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseIndexOfStr("$indexOfBytes", false)(rv, pc)
 	case "$indexOfCP":
 		return parseIndexOfStr("$indexOfCP", true)(rv, pc)
+	case "$replaceOne":
+		return parseReplace("$replaceOne", false)(rv, pc)
+	case "$replaceAll":
+		return parseReplace("$replaceAll", true)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -889,7 +893,7 @@ var unimplementedExprOps = map[string]bool{
 	"isoWeekYear": true,
 	"meta":        true, "millisecond": true, "minute": true, "month": true,
 	"rand":      true,
-	"regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
+	"regexFind": true, "regexFindAll": true,
 	"second":   true,
 	"setField": true,
 	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
