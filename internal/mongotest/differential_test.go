@@ -2385,6 +2385,72 @@ func TestDiffTrigRapid(t *testing.T) {
 	})
 }
 
+// --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
+
+func dmDec(s string) value.Value {
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		panic("dmDec " + s)
+	}
+	h, l := d.GetBytes()
+	return value.Decimal{H: h, L: l}
+}
+
+// genDecMathNum draws a decimal operand spanning perfect squares (sqrt exactness), positives (ln/log10
+// domain), negatives/zero (domain errors), and the curated decimalSamples (incl. NaN/±Inf).
+func genDecMathNum(t *rapid.T) value.Value {
+	fixed := []value.Value{
+		dmDec("0"), dmDec("1"), dmDec("2"), dmDec("3"), dmDec("4"), dmDec("16.00"), dmDec("2.25"),
+		dmDec("1.44"), dmDec("100"), dmDec("0.25"), dmDec("10"), dmDec("2.5"), dmDec("0.5"),
+		dmDec("-1"), dmDec("-2.5"), dmDec("625.0000"), dmDec("1.5"), dmDec("1000"),
+	}
+	if rapid.IntRange(0, 2).Draw(t, "dmsrc") == 0 {
+		return rapid.SampledFrom(decimalSamples).Draw(t, "dms")
+	}
+	return rapid.SampledFrom(fixed).Draw(t, "dmf")
+}
+
+// genDecMathSpec applies a decimal-supported math op to $n. Only the EXACT ops ($abs/$ceil/$floor) and
+// correctly-rounded $sqrt are byte-exact; the transcendentals ($exp/$ln/$log10/$pow/$log) and trig are
+// loud-unimplemented for decimal (ericlagergren is 1 ULP off mongod — decimal-math-ops.md), so they
+// never appear here.
+func genDecMathSpec(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$abs", "$ceil", "$floor", "$sqrt"}).Draw(t, "dmop")
+	return bD(bE("r", bD(bE(op, "$n"))))
+}
+
+// TestDiffDecimalMathRapid: a decimal $abs/$ceil/$floor/$sqrt must produce a BYTE-IDENTICAL decimal
+// result (cohort and all) on moncko and the oracle, or the same domain-error code (sqrt of a negative
+// → 28714). abs/ceil/floor are exact; sqrt is correctly-rounded and re-quantized to mongod's cohort for
+// exact roots. A leading $sort fixes the stream.
+func TestDiffDecimalMathRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			d.Set("n", genDecMathNum(t))
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genDecMathSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored

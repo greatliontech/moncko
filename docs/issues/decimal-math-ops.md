@@ -1,52 +1,45 @@
-# Decimal math operators (+ `$round`/`$trunc`)
+# Decimal transcendental math ops, decimal trig, and `$round`/`$trunc`
 
-Lands: when a decimal128 transcendental/quantize library is available
+Lands: when decimal transcendentals can match mongod's Intel-BID rounding (and $round/$trunc land)
 
-## Context
+## Resolved: decimal $abs/$ceil/$floor/$sqrt are byte-exact
 
-The math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow and the trigonometric family
-— expression.cpp, expression_trigonometric.h) are implemented over int32/int64/double in
-`internal/expr/math.go`. mongod has a **separate decimal128 path** for each: `Decimal128::toAbs`
-(`$abs`), `quantize` (`$ceil`/`$floor`), `squareRoot`/`exponential`/`naturalLogarithm`/`logarithm`/
-`power` (`$sqrt`/`$exp`/`$ln`/`$log10`/`$log`/`$pow`), and the per-function `decimalFunc()` (`sin()`,
-`cosh()`, …) for trig — producing a **decimal result** with decimal128 precision.
+The math operators are implemented over int32/int64/double (`internal/expr/math.go`,
+`internal/expr/trig.go`). For **decimal**, the EXACT/correctly-rounded ops now go through the
+ericlagergren backend (`internal/value/decimal_math.go`) and are byte-identical to mongod
+(`TestDiffDecimalMathRapid`):
 
-Go's `math` package and the BSON driver expose **no decimal128 transcendental or quantize** functions
-(mongod uses Intel's RDFP library). moncko's `value.Decimal` only supports exact rational
-comparison/decode (`internal/value/decimal.go`), not these operations.
+- `$abs` (exact), `$ceil`/`$floor` (quantize to exponent 0, directional rounding — `quantize(NaN/±Inf)`
+  → NaN, as mongod), and `$sqrt` (IEEE correctly-rounded; the cohort is restored to mongod's — an exact
+  root to `floor(opExp/2)`, an inexact root padded to 34 significant digits — using a high-precision
+  re-square to detect exactness, since ericlagergren's `Inexact` flag is unreliable for near-squares).
 
-## Why deferred
+## Why the rest stay loud-unimplemented for decimal
 
-A decimal argument to any of these operators is **loud-unimplemented** (`mathDecimalUnimplemented` →
-`CommandNotSupported`) rather than a value/double approximation, because:
+The transcendentals — `$exp`, `$ln`, `$log10`, `$pow`, `$log` (arbitrary base) — and the trigonometric
+family (`$sin`…`$atan2`) are **1 ULP off** mongod's Intel-BID rounding in ericlagergren (e.g.
+`$exp(16.00)` → `…781450` vs mongod `…781451`; `$sin(1)` → `…302990` vs `…302991`), and computing at
+higher precision then rounding does NOT fix it (verified). A 1-ULP-wrong decimal is a wrong result, not
+just a cohort nicety, so these raise `CommandNotSupported` for a decimal argument rather than ship a
+wrong value. The hyperbolics (`$sinh`…`$atanh`) are additionally absent from ericlagergren. No pure-Go
+decimal library reproduces Intel RDFP's transcendental rounding; only Intel's own library (cgo) would.
 
-- coercing decimal→double→compute→double would return a **double**, not the **decimal** mongod returns
-  (a type divergence, not just precision), and
-- the exact decimal results (`$abs` via sign-flip, `$ceil`/`$floor`/`$round`/`$trunc` via decimal
-  quantize) would still be subject to the decimal128 cohort/exponent byte-fidelity gap already tracked
-  in `decimal-update-bytes.md`.
+## `$round`/`$trunc` (deferred for all types)
 
-**`$round` and `$trunc` are deferred entirely** (loud-unimplemented for all types), because mongod
-computes them through decimal128 `quantize` **even for double and the precision form** (`double` →
-`Decimal128(d, kRoundTo34Digits).quantize(10^-p, mode).toDouble()`, `evaluateRoundOrTrunc`); only the
-no-rounding integer cases (`int`/`long`, precision ≥ 0) bypass it. Matching the double/precision cases
-needs the same quantize, so they share this deferral.
-
-The int32/int64/double paths of the other operators are implemented and differentially verified
-(`TestDiffMathRapid`, `TestDiffTrigRapid`), with a relative tolerance on the transcendental results
-(libm vs Go `math` differ by at most a few ULPs).
+mongod computes `$round`/`$trunc` through decimal128 `quantize` **even for double and the precision
+form** (`evaluateRoundOrTrunc`); only the no-rounding integer cases bypass it. They are loud-unimplemented
+for every type pending that quantize path (the decimal128 quantize machinery now exists in
+`decimal_math.go`, so this is mostly a wiring + double-path task).
 
 ## Demonstrated fault
 
-`aggregate([{$project: {r: {$abs: NumberDecimal("-1.5")}}}])` (or any math op over a decimal, or any
-`$round`/`$trunc`) runs on mongod and is `CommandNotSupported` on moncko. The generators exclude
-decimal from the math operators and do not emit `$round`/`$trunc`.
+`aggregate([{$project: {r: {$exp: NumberDecimal("16.00")}}}])` (or `$ln`/`$log10`/`$pow`/`$log`/any trig
+over a decimal, or any `$round`/`$trunc`) runs on mongod and is `CommandNotSupported` on moncko. The
+decimal-math generator covers only `$abs`/`$ceil`/`$floor`/`$sqrt`.
 
 ## Resolution
 
-Add a decimal128 math facility to `internal/value` (exact toAbs + a quantize for ceil/floor/round/
-trunc, and the transcendental functions — likely by wrapping a decimal library, since math/big has no
-decimal128 transcendentals), wire the decimal branch of each math operator and implement `$round`/
-`$trunc`, remove them from `unimplementedExprOps`, and extend the math/trig differentials to decimal
-(coordinating with `decimal-update-bytes.md` for byte fidelity). Then promote this rationale into the
-implementation comment and delete this issue.
+For the transcendentals/trig: either bind Intel's libbid (cgo) for byte-exact decimal, or accept a
+documented value-approximate decimal mode. For `$round`/`$trunc`: wire the existing decimal128 quantize
+through the double/precision paths. Then promote this rationale into the implementation comments and
+delete this issue.

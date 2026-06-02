@@ -9,12 +9,13 @@ import (
 )
 
 // Math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig), grounded in
-// expression.cpp / expression_trigonometric.h (v8.0). Implemented over int32/int64/double. A decimal
-// argument is loud-unimplemented (mathDecimalUnimplemented → docs/issues/decimal-math-ops.md): the
-// decimal128 transcendental/quantize functions mongod uses (toAbs, quantize, exp, ln, sqrt, pow, the
-// trig decimalFuncs) have no Go-stdlib/driver equivalent, so a partial decimal path would silently
-// disagree. The transcendental results differ from mongod by at most a few ULPs (libm vs Go math), so
-// the differential compares them with a relative tolerance (compareResultsApprox).
+// expression.cpp / expression_trigonometric.h (v8.0). int32/int64/double are computed with Go's math
+// (transcendental results compared under a relative tolerance — libm vs Go math differ by a few ULPs).
+//
+// Decimal: the EXACT/correctly-rounded ops $abs/$ceil/$floor/$sqrt go through the ericlagergren backend
+// (value/decimal_math.go) and are byte-exact with mongod. The transcendentals $exp/$ln/$log10/$pow/$log
+// and the trig family are loud-unimplemented for decimal (mathDecimalUnimplemented) — ericlagergren's
+// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding (docs/issues/decimal-math-ops.md).
 
 func mathDecimalUnimplemented(op string) error {
 	return mongoerr.Unimplemented(op + " with a decimal (NumberDecimal) argument")
@@ -24,9 +25,10 @@ func mathDecimalUnimplemented(op string) error {
 // 28765, decimal→loud-unimplemented; the per-op fn handles int32/int64/double. ---
 
 type singleNumericExpr struct {
-	op   string
-	fn   func(value.Value) (value.Value, error)
-	args []Expr
+	op    string
+	fn    func(value.Value) (value.Value, error)   // int/long/double path
+	decFn func(value.Decimal) (value.Value, error) // decimal path; nil → loud-unimplemented
+	args  []Expr
 }
 
 func (*singleNumericExpr) isExpr() {}
@@ -42,7 +44,10 @@ func (e *singleNumericExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if !value.IsNumeric(v) {
 		return nil, mongoerr.Newf(mongoerr.CodeMathNonNumeric, "%s only supports numeric types, not %s", e.op, typeName(v))
 	}
-	if isDecimalVal(v) {
+	if d, ok := v.(value.Decimal); ok {
+		if e.decFn != nil {
+			return e.decFn(d)
+		}
 		return nil, mathDecimalUnimplemented(e.op)
 	}
 	return e.fn(v)
@@ -50,7 +55,7 @@ func (e *singleNumericExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 
 func (e *singleNumericExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
 
-func parseSingleNumeric(op string, fn func(value.Value) (value.Value, error)) func(bson.RawValue, *parseCtx) (Expr, error) {
+func parseSingleNumeric(op string, fn func(value.Value) (value.Value, error), decFn func(value.Decimal) (value.Value, error)) func(bson.RawValue, *parseCtx) (Expr, error) {
 	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		args, err := parseArgs(rv, pc)
 		if err != nil {
@@ -59,8 +64,23 @@ func parseSingleNumeric(op string, fn func(value.Value) (value.Value, error)) fu
 		if len(args) != 1 {
 			return nil, arityErr(op, 1, len(args))
 		}
-		return &singleNumericExpr{op: op, fn: fn, args: args}, nil
+		return &singleNumericExpr{op: op, fn: fn, decFn: decFn, args: args}, nil
 	}
+}
+
+// Decimal paths for the byte-exact single-numeric math ops (decimal_math.go in the value layer). The
+// transcendentals (exp/ln/log10/pow) and trig are NOT here — ericlagergren is 1 ULP off mongod for
+// those, so they stay loud-unimplemented for decimal (decimal-math-ops.md).
+func decAbsFn(d value.Decimal) (value.Value, error)   { return value.DecAbs(d), nil }
+func decCeilFn(d value.Decimal) (value.Value, error)  { return value.DecCeil(d), nil }
+func decFloorFn(d value.Decimal) (value.Value, error) { return value.DecFloor(d), nil }
+
+func decSqrtFn(d value.Decimal) (value.Value, error) {
+	r, ok := value.DecSqrt(d)
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeSqrtNegative, "$sqrt's argument must be greater than or equal to 0")
+	}
+	return r, nil
 }
 
 // asInt64 returns the int64 value of an int32/int64 (callers guard non-integers / decimal out).
@@ -208,7 +228,7 @@ func (e *powExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		return nil, mongoerr.Newf(mongoerr.CodePowExpNonNum, "$pow's exponent must be numeric, not %s", typeName(exp))
 	}
 	if isDecimalVal(base) || isDecimalVal(exp) {
-		return nil, mathDecimalUnimplemented("$pow")
+		return nil, mathDecimalUnimplemented("$pow") // ericlagergren decimal pow is 1 ULP off (decimal-math-ops.md)
 	}
 	baseD := value.CoerceToDouble(base)
 	expD := value.CoerceToDouble(exp)

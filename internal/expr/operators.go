@@ -84,53 +84,57 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$regexMatch":
 		return parseRegexMatch(rv, pc)
 	case "$abs":
-		return parseSingleNumeric("$abs", absNumeric)(rv, pc)
+		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
-		return parseSingleNumeric("$ceil", ceilNumeric)(rv, pc)
+		return parseSingleNumeric("$ceil", ceilNumeric, decCeilFn)(rv, pc)
 	case "$floor":
-		return parseSingleNumeric("$floor", floorNumeric)(rv, pc)
+		return parseSingleNumeric("$floor", floorNumeric, decFloorFn)(rv, pc)
 	case "$sqrt":
-		return parseSingleNumeric("$sqrt", sqrtNumeric)(rv, pc)
+		return parseSingleNumeric("$sqrt", sqrtNumeric, decSqrtFn)(rv, pc)
+	// $exp/$ln/$log10 (and $log/$pow): decimal is loud-unimplemented (nil decFn) — ericlagergren's
+	// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding (docs/issues/decimal-math-ops.md).
 	case "$exp":
-		return parseSingleNumeric("$exp", expNumeric)(rv, pc)
+		return parseSingleNumeric("$exp", expNumeric, nil)(rv, pc)
 	case "$ln":
-		return parseSingleNumeric("$ln", lnNumeric)(rv, pc)
+		return parseSingleNumeric("$ln", lnNumeric, nil)(rv, pc)
 	case "$log10":
-		return parseSingleNumeric("$log10", log10Numeric)(rv, pc)
+		return parseSingleNumeric("$log10", log10Numeric, nil)(rv, pc)
 	case "$log":
 		return parseLog(rv, pc)
 	case "$pow":
 		return parsePow(rv, pc)
+	// Trig + degree/radian conversions: int/long/double only; decimal is loud-unimplemented (nil decFn)
+	// — ericlagergren's decimal trig is 1 ULP off mongod (docs/issues/decimal-math-ops.md).
 	case "$sin":
-		return parseSingleNumeric("$sin", trigBounded("$sin", math.Sin, math.Inf(-1), math.Inf(1), false))(rv, pc)
+		return parseSingleNumeric("$sin", trigBounded("$sin", math.Sin, math.Inf(-1), math.Inf(1), false), nil)(rv, pc)
 	case "$cos":
-		return parseSingleNumeric("$cos", trigBounded("$cos", math.Cos, math.Inf(-1), math.Inf(1), false))(rv, pc)
+		return parseSingleNumeric("$cos", trigBounded("$cos", math.Cos, math.Inf(-1), math.Inf(1), false), nil)(rv, pc)
 	case "$tan":
-		return parseSingleNumeric("$tan", trigBounded("$tan", math.Tan, math.Inf(-1), math.Inf(1), false))(rv, pc)
+		return parseSingleNumeric("$tan", trigBounded("$tan", math.Tan, math.Inf(-1), math.Inf(1), false), nil)(rv, pc)
 	case "$asin":
-		return parseSingleNumeric("$asin", trigBounded("$asin", math.Asin, -1, 1, true))(rv, pc)
+		return parseSingleNumeric("$asin", trigBounded("$asin", math.Asin, -1, 1, true), nil)(rv, pc)
 	case "$acos":
-		return parseSingleNumeric("$acos", trigBounded("$acos", math.Acos, -1, 1, true))(rv, pc)
+		return parseSingleNumeric("$acos", trigBounded("$acos", math.Acos, -1, 1, true), nil)(rv, pc)
 	case "$atanh":
-		return parseSingleNumeric("$atanh", trigBounded("$atanh", math.Atanh, -1, 1, true))(rv, pc)
+		return parseSingleNumeric("$atanh", trigBounded("$atanh", math.Atanh, -1, 1, true), nil)(rv, pc)
 	case "$acosh":
-		return parseSingleNumeric("$acosh", trigBounded("$acosh", math.Acosh, 1, math.Inf(1), true))(rv, pc)
+		return parseSingleNumeric("$acosh", trigBounded("$acosh", math.Acosh, 1, math.Inf(1), true), nil)(rv, pc)
 	case "$atan":
-		return parseSingleNumeric("$atan", trigUnbounded(math.Atan))(rv, pc)
+		return parseSingleNumeric("$atan", trigUnbounded(math.Atan), nil)(rv, pc)
 	case "$sinh":
-		return parseSingleNumeric("$sinh", trigUnbounded(math.Sinh))(rv, pc)
+		return parseSingleNumeric("$sinh", trigUnbounded(math.Sinh), nil)(rv, pc)
 	case "$cosh":
-		return parseSingleNumeric("$cosh", trigUnbounded(math.Cosh))(rv, pc)
+		return parseSingleNumeric("$cosh", trigUnbounded(math.Cosh), nil)(rv, pc)
 	case "$tanh":
-		return parseSingleNumeric("$tanh", trigUnbounded(math.Tanh))(rv, pc)
+		return parseSingleNumeric("$tanh", trigUnbounded(math.Tanh), nil)(rv, pc)
 	case "$asinh":
-		return parseSingleNumeric("$asinh", trigUnbounded(math.Asinh))(rv, pc)
+		return parseSingleNumeric("$asinh", trigUnbounded(math.Asinh), nil)(rv, pc)
 	case "$atan2":
 		return parseTwoNumeric("$atan2", atan2Numeric)(rv, pc)
 	case "$degreesToRadians":
-		return parseSingleNumeric("$degreesToRadians", degreeRadian(math.Pi/180.0))(rv, pc)
+		return parseSingleNumeric("$degreesToRadians", degreeRadian(math.Pi/180.0), nil)(rv, pc)
 	case "$radiansToDegrees":
-		return parseSingleNumeric("$radiansToDegrees", degreeRadian(180.0/math.Pi))(rv, pc)
+		return parseSingleNumeric("$radiansToDegrees", degreeRadian(180.0/math.Pi), nil)(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
