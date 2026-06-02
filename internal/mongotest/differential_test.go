@@ -3206,10 +3206,66 @@ func genFindSortA(t *rapid.T) value.Value {
 	}
 }
 
-// TestDiffFindSortArrayRapid: find with a sort over an array-valued field must order documents exactly
-// like mongod's multikey SortKeyGenerator — min element ascending / max descending, empty array as
-// undefined (below null), missing field as null. A trailing _id:1 (a unique scalar) makes the order
-// total and keeps at most one array-valued sort field (no parallel arrays).
+// genSortNestedC draws the find-sort corpus's nested field `c`: absent, a scalar (c.x/c.y miss → null),
+// an array of {x?, y?} subdocuments (c.x and c.y share the single array `c` → correlated multikey, NOT
+// parallel), or an object {x?, y?} whose members may themselves be arrays (c.x and c.y are then DISTINCT
+// arrays → parallel arrays). So a {c.x, c.y} sort exercises both the correlated and the parallel branch.
+func genSortNestedC(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "cshape") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return genSetScalarV(t)
+	case 2: // object with possibly-array members → c.x, c.y are distinct arrays (parallel) or scalars
+		d := value.NewDocument()
+		if v := genFindSortA(t); !value.IsMissing(v) {
+			d.Set("x", v)
+		}
+		if v := genFindSortA(t); !value.IsMissing(v) {
+			d.Set("y", v)
+		}
+		return d
+	default: // array of {x?, y?} subdocs → c.x, c.y share array c → correlated, not parallel
+		n := rapid.IntRange(0, 3).Draw(t, "cn")
+		a := make(value.Array, n)
+		for i := range a {
+			sd := value.NewDocument()
+			if rapid.Bool().Draw(t, "cex") {
+				sd.Set("x", genSetScalarV(t))
+			}
+			if rapid.Bool().Draw(t, "cey") {
+				sd.Set("y", genSetScalarV(t))
+			}
+			a[i] = sd
+		}
+		return a
+	}
+}
+
+// genSortSpec draws a find sort over array-capable fields, always ending in _id:1 so a successful order
+// is total (tie-break is a lib choice — testing.md §9): a single field, a dotted field, two top-level
+// fields (parallel when both are arrays), a shared/divergent dotted pair (c.x, c.y), or a mixed pair.
+func genSortSpec(t *rapid.T) bson.D {
+	dir := func(name string) int32 { return rapid.SampledFrom([]int32{1, -1}).Draw(t, name) }
+	switch rapid.IntRange(0, 4).Draw(t, "ssort") {
+	case 0:
+		return bD(bE("a", dir("d0")), bE("_id", 1))
+	case 1:
+		return bD(bE("a.x", dir("d1")), bE("_id", 1))
+	case 2:
+		return bD(bE("a", dir("d2a")), bE("b", dir("d2b")), bE("_id", 1))
+	case 3:
+		return bD(bE("c.x", dir("d3x")), bE("c.y", dir("d3y")), bE("_id", 1))
+	default:
+		return bD(bE("a", dir("d4a")), bE("c.x", dir("d4c")), bE("_id", 1))
+	}
+}
+
+// TestDiffFindSortArrayRapid: find with a sort over array-valued fields must agree with mongod's
+// SortKeyGenerator — the minimum multikey key (min element ascending / max descending), correlated
+// across fields sharing one array prefix, empty array as undefined (below null), missing field as null —
+// OR, when a document's sort fields reach two distinct arrays, the same "parallel arrays" BadValue. A
+// trailing _id:1 (a unique scalar) makes any successful order total.
 func TestDiffFindSortArrayRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -3224,6 +3280,12 @@ func TestDiffFindSortArrayRapid(t *testing.T) {
 			if v := genFindSortA(t); !value.IsMissing(v) {
 				d.Set("a", v)
 			}
+			if v := genFindSortA(t); !value.IsMissing(v) {
+				d.Set("b", v)
+			}
+			if v := genSortNestedC(t); !value.IsMissing(v) {
+				d.Set("c", v)
+			}
 			raw, err := d.ToRaw()
 			if err != nil {
 				panic(err)
@@ -3231,13 +3293,56 @@ func TestDiffFindSortArrayRapid(t *testing.T) {
 			docs[i] = raw
 		}
 		insertBoth(t, b, coll, docs)
-		field := rapid.SampledFrom([]string{"a", "a.x"}).Draw(t, "fsfield")
-		dir := rapid.SampledFrom([]int32{1, -1}).Draw(t, "fsdir")
-		sortD := bD(bE(field, dir), bE("_id", 1))
+		sortD := genSortSpec(t)
 		of := runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortD))
 		mf := runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortD))
 		compareResults(t, of, mf)
 	})
+}
+
+// TestDiffSortParallelArrays pins the parallel-array sort rejection (BadValue "cannot sort with keys that
+// are parallel arrays") at all three sort call sites — find, aggregate $sort, and findAndModify — which
+// share one pre-check (find.go sortLess). A document with two distinct top-level arrays under a compound
+// sort {a:1,b:1} must error identically on both backends (findAndModify generates the sort key for every
+// matched document, so it rejects even though the chosen document is not the parallel one); the control
+// (one array + a scalar) is not parallel and orders by the multikey minimum.
+func TestDiffSortParallelArrays(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mk := func(id int, a, bv any) bson.Raw {
+		raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a), bE("b", bv)))
+		if err != nil {
+			panic(err)
+		}
+		return raw
+	}
+	sortAB := bson.D{{Key: "a", Value: 1}, {Key: "b", Value: 1}, {Key: "_id", Value: 1}}
+
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{
+		mk(0, int32(1), int32(2)),
+		mk(1, bson.A{1, 2}, bson.A{3, 4}), // two distinct arrays → parallel
+		mk(2, int32(5), int32(6)),
+	})
+	compareResults(t,
+		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
+		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)))
+	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", sortAB))}), bE("cursor", bD()))
+	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg))
+	fam := bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", sortAB), bE("remove", true))
+	compareFAM(t, runFindAndModify(t, b.oracle, fam), runFindAndModify(t, b.moncko, fam))
+
+	// Control: one array + a scalar is NOT parallel — the multikey minimum orders the documents.
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{
+		mk(0, bson.A{3, 1}, int32(9)), // min element 1 (ascending)
+		mk(1, bson.A{2}, int32(8)),
+		mk(2, int32(5), int32(7)),
+	})
+	compareResults(t,
+		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
+		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)))
 }
 
 // --- update arithmetic ($inc/$mul) differential ---
@@ -6349,6 +6454,43 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	reset()
 	insertBoth(t, b, coll, []bson.Raw{uDoc(0, bson.A{1, 2}), uDoc(1, bson.A{2, 3})})
 	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
+
+	axyDoc := func(id int, a any) bson.Raw {
+		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a)))
+		if merr != nil {
+			panic(merr)
+		}
+		return raw
+	}
+	xy := func(x, y int) bson.D { return bD(bE("x", int32(x)), bE("y", int32(y))) }
+
+	// 12. shared-prefix compound unique index {a.x:1, a.y:1} over an array of subdocuments: `a` is a
+	// SINGLE shared array, so the keys are CORRELATED (a.x and a.y paired per element), NOT a cartesian
+	// product, and the index is NOT "parallel arrays" — createIndexes succeeds. doc1's (1,4) is disjoint
+	// from doc0's {(1,2),(3,4)} (a cartesian-product bug would wrongly collide it on (1,4)); doc2's (3,4)
+	// collides.
+	reset()
+	axy := uniqueSpec("a.x_1_a.y_1", bD(bE("a.x", int32(1)), bE("a.y", int32(1))))
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, axy), runCreateIndexes(t, b.moncko, coll, axy))
+	compareInsertBoth(t, b, coll, []bson.Raw{
+		axyDoc(0, bson.A{xy(1, 2), xy(3, 4)}), // {(1,2),(3,4)}
+		axyDoc(1, bson.A{xy(1, 4)}),           // (1,4) disjoint under correlation → ok
+		axyDoc(2, bson.A{xy(3, 4)}),           // (3,4) → collides with doc0 → 11000
+	})
+
+	// 13. {a.x:1, a.y:1} where `a` is an OBJECT whose members x and y are themselves arrays → a.x and a.y
+	// are DISTINCT arrays → parallel arrays (171), unlike case 12's single shared array.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, axy)
+	runCreateIndexes(t, b.moncko, coll, axy)
+	objAB := func(id int) bson.Raw {
+		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", bD(bE("x", bson.A{1, 2}), bE("y", bson.A{3, 4})))))
+		if merr != nil {
+			panic(merr)
+		}
+		return raw
+	}
+	compareInsertBoth(t, b, coll, []bson.Raw{objAB(0)})
 }
 
 // TestDiffHint: an index `hint` is validated against the collection's indexes — a hint that resolves to

@@ -106,109 +106,104 @@ func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D
 	}
 }
 
-// sortLess compiles a sort spec ({field: ±1, …}) into a less-comparator over raw documents. Comparison
-// is value.Compare; an absent sort field is Missing (ordered per the canonical rank); ties keep
-// insertion order via the caller's stable sort (sort tie-break is a documented lib choice).
-func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, error) {
-	type key struct {
-		path []string
-		desc bool
-	}
+// sortLess compiles a sort spec ({field: ±1, …}) into a less-comparator over raw documents and a
+// parallel-array pre-check. Comparison is value.Compare; an absent sort field is Missing (ordered per
+// the canonical rank); ties keep insertion order via the caller's stable sort (sort tie-break is a
+// documented lib choice). The check (value.KeyTuples) rejects a document whose sort fields reach two
+// distinct arrays before any comparison — a bool comparator cannot raise, so it is a separate pass run
+// by every caller over the documents being sorted.
+func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mongoerr.CommandError, error) {
 	elems, err := sortSpec.Elements()
 	if err != nil {
-		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
+		return nil, nil, mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
 	}
-	keys := make([]key, 0, len(elems))
+	paths := make([][]string, 0, len(elems))
+	desc := make([]bool, 0, len(elems))
 	for _, e := range elems {
 		dir := intVal(sortSpec, e.Key())
 		if dir != 1 && dir != -1 {
-			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
+			return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
 		}
-		keys = append(keys, key{path: strings.Split(e.Key(), "."), desc: dir == -1})
+		paths = append(paths, strings.Split(e.Key(), "."))
+		desc = append(desc, dir == -1)
 	}
-	return func(a, b bson.Raw) bool {
-		for _, k := range keys {
-			c := value.Compare(multikeySortKey(a, k.path, k.desc), multikeySortKey(b, k.path, k.desc))
-			if c == 0 {
+	less := func(a, b bson.Raw) bool {
+		return lessTuple(sortKeyTuple(a, paths, desc), sortKeyTuple(b, paths, desc), desc)
+	}
+	check := func(docs []bson.Raw) *mongoerr.CommandError {
+		if len(paths) < 2 { // a single sort field can never conflict with itself
+			return nil
+		}
+		for _, raw := range docs {
+			doc, derr := value.FromRaw(raw)
+			if derr != nil {
 				continue
 			}
-			if k.desc {
-				return c > 0
+			if _, parallel := value.KeyTuples(doc, paths); parallel {
+				return mongoerr.New(mongoerr.CodeBadValue, "cannot sort with keys that are parallel arrays")
 			}
-			return c < 0
 		}
-		return false
-	}, nil
+		return nil
+	}
+	return less, check, nil
 }
 
-// multikeySortKey computes a document's sort key for one field path, with mongod's SortKeyGenerator
-// (index-key) rules: a missing field is null; an array-valued field contributes its MINIMUM element for
-// an ascending sort and its MAXIMUM for a descending one (the multikey rule); an empty array is undefined
-// (canonical rank 0 — below null), represented here by value.Missing. A dotted path descends documents
-// and expands arrays (collecting a candidate per element). (Two array-valued sort fields in one document
-// are "parallel arrays", which mongod rejects — deferred, docs/issues/sort-parallel-arrays.md.)
-func multikeySortKey(raw bson.Raw, path []string, desc bool) value.Value {
-	rv, err := raw.LookupErr(path[0])
+// sortKeyTuple computes a document's sort key under mongod's SortKeyGenerator: the MINIMUM multikey index
+// key for the sort pattern, ordered by each field's direction. Ascending picks the smallest element of an
+// array-valued field, descending the largest; fields sharing one array prefix are correlated (the key is
+// a whole tuple from one array element, not per-field minima — value.KeyTuples). A missing field is null;
+// an empty array is undefined (rank 0, below null). A parallel-array document is rejected by sortLess's
+// pre-check before any comparison, so the parallel/empty fallback to an all-null key is never reached.
+func sortKeyTuple(raw bson.Raw, paths [][]string, desc []bool) []value.Value {
+	doc, err := value.FromRaw(raw)
 	if err != nil {
-		return value.Null{} // missing field → null (mongod extractKeyPart)
+		return nullTuple(len(paths))
 	}
-	v, derr := value.Decode(rv)
-	if derr != nil {
-		return value.Null{}
+	tuples, parallel := value.KeyTuples(doc, paths)
+	if parallel || len(tuples) == 0 {
+		return nullTuple(len(paths))
 	}
-	cands := sortKeyCandidates(v, path[1:])
-	best := cands[0]
-	for _, c := range cands[1:] {
-		cmp := value.Compare(c, best)
-		if (!desc && cmp < 0) || (desc && cmp > 0) {
-			best = c
+	best := tuples[0]
+	for _, t := range tuples[1:] {
+		if lessTuple(t, best, desc) {
+			best = t
 		}
 	}
 	return best
 }
 
-// sortKeyCandidates returns the multikey-expanded candidate key values at the remaining path within v
-// (always non-empty). A leaf array yields one candidate per element (an empty leaf array → undefined, as
-// value.Missing); an array mid-path expands each element under the same remaining path; a missing field
-// or a path through a non-document yields null.
-func sortKeyCandidates(v value.Value, path []string) []value.Value {
-	if len(path) == 0 {
-		if arr, ok := v.(value.Array); ok {
-			if len(arr) == 0 {
-				return []value.Value{value.Missing{}} // empty array → undefined (rank 0)
-			}
-			out := make([]value.Value, len(arr))
-			copy(out, arr)
-			return out
-		}
-		return []value.Value{v}
+func nullTuple(n int) []value.Value {
+	t := make([]value.Value, n)
+	for i := range t {
+		t[i] = value.Null{}
 	}
-	switch x := v.(type) {
-	case *value.Document:
-		fv, found := x.Get(path[0])
-		if !found {
-			return []value.Value{value.Null{}}
-		}
-		return sortKeyCandidates(fv, path[1:])
-	case value.Array:
-		if len(x) == 0 {
-			return []value.Value{value.Null{}} // empty array mid-path → no sub-keys → null
-		}
-		var out []value.Value
-		for _, e := range x {
-			out = append(out, sortKeyCandidates(e, path)...)
-		}
-		return out
-	default:
-		return []value.Value{value.Null{}} // path descends through a scalar → field absent → null
-	}
+	return t
 }
 
-// sortDocs stably sorts docs in place by the sort spec.
+// lessTuple reports whether sort key a sorts before b under the per-field directions: the first differing
+// component decides (ascending value.Compare < 0, descending > 0).
+func lessTuple(a, b []value.Value, desc []bool) bool {
+	for i := range a {
+		c := value.Compare(a[i], b[i])
+		if c == 0 {
+			continue
+		}
+		if desc[i] {
+			return c > 0
+		}
+		return c < 0
+	}
+	return false
+}
+
+// sortDocs stably sorts docs in place by the sort spec; a parallel-array document errors before sorting.
 func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
-	less, err := sortLess(sortSpec)
+	less, check, err := sortLess(sortSpec)
 	if err != nil {
 		return err
+	}
+	if ce := check(docs); ce != nil {
+		return ce
 	}
 	sort.SliceStable(docs, func(i, j int) bool { return less(docs[i], docs[j]) })
 	return nil

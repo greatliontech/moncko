@@ -50,8 +50,9 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		return m.Matches(doc, nil)
 	}
 	var less func(a, b bson.Raw) bool
+	var sortCheck func([]bson.Raw) *mongoerr.CommandError
 	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
-		if less, err = sortLess(sortSpec); err != nil {
+		if less, sortCheck, err = sortLess(sortSpec); err != nil {
 			return nil, err
 		}
 	}
@@ -86,7 +87,7 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		}
 	}
 
-	res, cerr := d.store.FindAndModify(ns, pred, less, remove, apply, newImage, upsert, mkInsert)
+	res, cerr := d.store.FindAndModify(ns, pred, less, sortCheck, remove, apply, newImage, upsert, mkInsert)
 	if cerr != nil {
 		return nil, cerr
 	}

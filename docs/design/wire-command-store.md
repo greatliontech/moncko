@@ -155,9 +155,13 @@ lands; the natural-order slice + `_id` index is the floor.)
 
 **Result ordering & indexes (invariant).** An *unsorted* query returns the natural-order slice
 (insertion order). An *explicit* `sort` is the contract: `sortLess` (`internal/command/find.go`)
-reproduces mongod's SortKeyGenerator via `multikeySortKey` — an array-valued sort field contributes its
-MIN element (ascending) / MAX (descending), an empty array sorts as undefined (canonical rank 0, below
-null), and a missing field as null. mongod's *unsorted* order is **not** a contract: it is whatever the
+reproduces mongod's SortKeyGenerator over the shared key generator (`value.KeyTuples`, the faithful
+non-positional `BtreeKeyGenerator`) — an array-valued sort field contributes its MIN element (ascending)
+/ MAX (descending), fields sharing one array prefix are *correlated* (the key is a whole tuple drawn
+from one array element, not per-field minima), an empty array sorts as undefined (canonical rank 0,
+below null) and a missing field as null, and a document whose sort fields reach two *distinct* arrays is
+rejected with BadValue, "cannot sort with keys that are parallel arrays" (the same generator and rule
+back the unique-index key set in `store`). mongod's *unsorted* order is **not** a contract: it is whatever the
 query plan produced — a collection scan *or* an index scan, chosen by a cost model and not even
 deterministic across runs. So moncko returning deterministic insertion order is a faithful lib choice,
 **not** a divergence — an index never changes *which* documents match, only the unspecified order. The

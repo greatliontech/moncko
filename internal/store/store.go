@@ -421,9 +421,12 @@ type FindModifyResult struct {
 // FindAndModify atomically finds the documents matching pred, orders them by less (the command's sort;
 // nil = natural order), and acts on the FIRST: with remove it deletes and returns it; otherwise it
 // applies apply (an operator or replacement update) and returns the pre- or post-image per returnNew.
-// With no match and upsert it inserts mkInsert's document. The whole find-order-modify runs under the
-// write lock, so it is a single atomic step (mongod's findAndModify contract).
-func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less func(a, b bson.Raw) bool, remove bool, apply func(*value.Document) (bool, error), returnNew, upsert bool, mkInsert func() (bson.Raw, error)) (FindModifyResult, *mongoerr.CommandError) {
+// With no match and upsert it inserts mkInsert's document. sortCheck (nil = no sort) rejects a parallel-
+// array document among the matches before ordering — mongod generates sort keys for every matched
+// document, so the error fires even when the chosen document would not be the parallel one. The whole
+// find-order-modify runs under the write lock, so it is a single atomic step (mongod's findAndModify
+// contract).
+func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less func(a, b bson.Raw) bool, sortCheck func([]bson.Raw) *mongoerr.CommandError, remove bool, apply func(*value.Document) (bool, error), returnNew, upsert bool, mkInsert func() (bson.Raw, error)) (FindModifyResult, *mongoerr.CommandError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res := FindModifyResult{}
@@ -438,6 +441,15 @@ func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less
 			if ok {
 				matches = append(matches, i)
 			}
+		}
+	}
+	if sortCheck != nil {
+		raws := make([]bson.Raw, len(matches))
+		for i, m := range matches {
+			raws[i] = coll.docs[m].raw
+		}
+		if ce := sortCheck(raws); ce != nil {
+			return res, ce
 		}
 	}
 	if less != nil {
@@ -758,92 +770,30 @@ func (c *collection) indexByKey(key bson.Raw) int {
 	return -1
 }
 
-// indexKeyTuples generates a document's SET of key tuples for an index's key pattern (mongod's index
-// key generation). A scalar field contributes one value; an array-valued field is MULTIKEY, contributing
-// one key per element (a missing field → null; an empty array → undefined, which is distinct from null;
-// a dotted path descends documents and expands arrays). The tuples are the cartesian product across key
-// fields, deduplicated (so a within-document repeated element does not self-conflict). Two documents
-// collide on a unique index when their tuple sets intersect (share any tuple). A document with two or
-// more array-valued key fields is "parallel arrays", which mongod cannot index (CannotIndexParallelArrays,
-// 171) — the key set cannot be a single cartesian product.
+// indexKeyTuples generates a document's deduplicated SET of key tuples for an index's key pattern via the
+// shared key generator (value.KeyTuples — mongod's BtreeKeyGenerator). A scalar field contributes one
+// value; a multikey (array) field contributes one key per element (a missing field → null; an empty
+// array → undefined, distinct from null); fields whose paths share one array prefix expand in CORRELATION
+// (not a cartesian product). The set is deduplicated so a within-document repeated element does not
+// self-conflict. Two documents collide on a unique index when their tuple sets intersect (share any
+// tuple). A document whose key fields reach two DISTINCT arrays is "parallel arrays", which mongod cannot
+// index (CannotIndexParallelArrays, 171) — a shared-prefix compound key (e.g. {a.x:1, a.y:1} over an
+// array of subdocuments) is NOT parallel and is indexed correlated.
 func indexKeyTuples(raw bson.Raw, keyPattern bson.Raw) ([][]value.Value, *mongoerr.CommandError) {
+	doc, err := value.FromRaw(raw)
+	if err != nil {
+		return nil, mongoerr.Internal("decode stored document: " + err.Error())
+	}
 	fields, _ := keyPattern.Elements()
-	cols := make([][]value.Value, len(fields))
-	arrayCols := 0
+	paths := make([][]string, len(fields))
 	for i, f := range fields {
-		vals, multikey := indexFieldKeys(raw, strings.Split(f.Key(), "."))
-		cols[i] = vals
-		if multikey {
-			arrayCols++
-		}
+		paths[i] = strings.Split(f.Key(), ".")
 	}
-	if arrayCols >= 2 {
-		return nil, mongoerr.New(mongoerr.CodeCannotIndexParallelArrays,
-			"cannot index parallel arrays")
-	}
-	tuples := [][]value.Value{{}}
-	for _, col := range cols {
-		next := make([][]value.Value, 0, len(tuples)*len(col))
-		for _, tup := range tuples {
-			for _, v := range col {
-				nt := make([]value.Value, len(tup)+1)
-				copy(nt, tup)
-				nt[len(tup)] = v
-				next = append(next, nt)
-			}
-		}
-		tuples = next
+	tuples, parallel := value.KeyTuples(doc, paths)
+	if parallel {
+		return nil, mongoerr.New(mongoerr.CodeCannotIndexParallelArrays, "cannot index parallel arrays")
 	}
 	return dedupeTuples(tuples), nil
-}
-
-// indexFieldKeys returns one index field's key value set (multikey-expanded) and whether an array was
-// traversed (for the parallel-array check). A missing field is null; an empty array is undefined
-// (value.Missing — canonical rank 0, distinct from null); a non-empty array yields a key per element.
-func indexFieldKeys(raw bson.Raw, path []string) ([]value.Value, bool) {
-	rv, err := raw.LookupErr(path[0])
-	if err != nil {
-		return []value.Value{value.Null{}}, false
-	}
-	v, derr := value.Decode(rv)
-	if derr != nil {
-		return []value.Value{value.Null{}}, false
-	}
-	return indexKeyCandidates(v, path[1:])
-}
-
-func indexKeyCandidates(v value.Value, path []string) ([]value.Value, bool) {
-	if len(path) == 0 {
-		if arr, ok := v.(value.Array); ok {
-			if len(arr) == 0 {
-				return []value.Value{value.Missing{}}, true // empty array → undefined
-			}
-			out := make([]value.Value, len(arr))
-			copy(out, arr)
-			return out, true
-		}
-		return []value.Value{v}, false
-	}
-	switch x := v.(type) {
-	case *value.Document:
-		fv, found := x.Get(path[0])
-		if !found {
-			return []value.Value{value.Null{}}, false
-		}
-		return indexKeyCandidates(fv, path[1:])
-	case value.Array:
-		if len(x) == 0 {
-			return []value.Value{value.Null{}}, true
-		}
-		var out []value.Value
-		for _, e := range x {
-			sub, _ := indexKeyCandidates(e, path)
-			out = append(out, sub...)
-		}
-		return out, true
-	default:
-		return []value.Value{value.Null{}}, false
-	}
 }
 
 // dedupeTuples removes value-equal duplicate key tuples (within-document multikey dedup).

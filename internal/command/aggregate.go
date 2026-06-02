@@ -146,11 +146,14 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		}
 		return func(docs []bson.Raw) ([]bson.Raw, error) { return d2match(docs, matcher) }, nil
 	case "$sort":
-		less, err := sortLess(subDocOf(spec))
+		less, check, err := sortLess(subDocOf(spec))
 		if err != nil {
 			return nil, err
 		}
 		return func(docs []bson.Raw) ([]bson.Raw, error) {
+			if ce := check(docs); ce != nil {
+				return nil, ce
+			}
 			out := append([]bson.Raw(nil), docs...)
 			sort.SliceStable(out, func(i, j int) bool { return less(out[i], out[j]) })
 			return out, nil
