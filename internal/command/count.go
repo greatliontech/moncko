@@ -14,19 +14,20 @@ import (
 //
 // limit semantics follow mongod's countParseLimit (count_request.cpp): limit and -limit mean the same
 // (the count cap is the absolute value), and limit 0 means unlimited. skip must be non-negative (the
-// IDL validator); count's collation/hint are result-relevant options moncko cannot yet honor, so they
-// are loud-unimplemented rather than silently ignored.
+// IDL validator). collation is result-relevant and not yet honored, so it is loud-unimplemented; hint
+// only selects a plan, so it is validated (a hint to no existing index is BadValue) and then ignored.
 func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	matcher, err := query.Parse(subDoc(req.Body, "query"))
 	if err != nil {
 		return nil, err
 	}
-	for _, opt := range []string{"collation", "hint"} {
-		if present(req.Body, opt) {
-			return nil, mongoerr.Unimplemented("count option " + opt)
-		}
+	if present(req.Body, "collation") {
+		return nil, mongoerr.Unimplemented("count option collation")
 	}
 	ns := nsOf(req.Body, req.Command)
+	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+		return nil, ce
+	}
 	docs, err := d.match(ns, matcher)
 	if err != nil {
 		return nil, err

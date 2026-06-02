@@ -103,9 +103,17 @@ everything else is owned by the command, where its arguments are read. The five 
 2. **honored** (the args the command acts on);
 3. **ignored-benign** — *only* if ignoring cannot change an observable result;
 4. **unsupported** — a field the oracle honors that changes results and we can't replicate faithfully
-   (`collation`, `hint`, `returnKey`, `showRecordId`, command-level `let`…) → **loud error** (the
+   (`collation`, `returnKey`, `showRecordId`, command-level `let`…) → **loud error** (the
    trichotomy: refuse, never silently wrong);
 5. **unknown** → **`40415 IDLUnknownField`**, exactly as the oracle.
+
+`hint` is the one bucket-3 exception worth calling out: it only selects a query plan, never which
+documents match, so ignoring a *resolvable* hint cannot change a result. The single observable effect is
+that the oracle rejects a hint that names **no existing index** (`BadValue`); moncko reproduces exactly
+that — `validateHint` (`internal/command/hint.go`) resolves the hint against the collection's indexes
+(name, key pattern, `{$natural:±1}`, `_id`) and errors only when it resolves to nothing, then ignores it.
+The error is command-level for find/count/distinct/aggregate/findAndModify and a per-statement write
+error for update/delete.
 
 ## 5. Cursors — the full batching algorithm (not single-batch)
 

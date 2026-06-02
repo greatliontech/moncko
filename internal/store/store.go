@@ -663,6 +663,36 @@ func (s *Store) ListIndexes(ns string) ([]bson.Raw, bool) {
 	return out, true
 }
 
+// HintMatchesIndex reports whether a query hint resolves to an existing index for ns: an index NAME
+// (string, incl. the implicit "_id_"), the {$natural: ±1} scan hint, the _id key {_id: 1}, or an exact
+// key-pattern (document) match against a secondary index. A hint over a non-existent collection is
+// accepted — there is no index catalog to validate against and the query returns empty, which is what
+// mongod does. Any other hint shape does not resolve. mongod uses an index hint only to choose a query
+// plan, never to change which documents match; moncko has no planner, so a resolved hint is ignored and
+// only an UNRESOLVED hint is observable (BadValue), which this drives.
+func (s *Store) HintMatchesIndex(ns string, hint bson.RawValue) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	coll := s.collForRead(ns)
+	if coll == nil {
+		return true
+	}
+	switch hint.Type {
+	case bson.TypeString:
+		name, _ := hint.StringValueOK()
+		return name == "_id_" || coll.indexOf(name) >= 0
+	case bson.TypeEmbeddedDocument:
+		doc, _ := hint.DocumentOK()
+		key := bson.Raw(doc)
+		if elems, _ := key.Elements(); len(elems) == 1 && elems[0].Key() == "$natural" {
+			return true
+		}
+		return isIDKey(key) || coll.indexByKey(key) >= 0
+	default:
+		return false
+	}
+}
+
 // DropIndexes removes indexes from ns and returns the index count before the drop (nIndexesWas).
 // Exactly one selector applies: dropAll ("*") clears every secondary index; key (a key pattern)
 // drops the index with that key; otherwise names drops each named index. _id_ cannot be dropped

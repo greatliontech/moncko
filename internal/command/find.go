@@ -34,13 +34,16 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 			return nil, err
 		}
 	}
-	for _, opt := range []string{"collation", "hint", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"} {
+	for _, opt := range []string{"collation", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"} {
 		if present(req.Body, opt) {
 			return nil, mongoerr.Unimplemented("find option " + opt)
 		}
 	}
 
 	ns := nsOf(req.Body, req.Command)
+	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+		return nil, ce
+	}
 	docs, err := d.match(ns, matcher)
 	if err != nil {
 		return nil, err

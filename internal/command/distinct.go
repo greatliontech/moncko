@@ -18,7 +18,8 @@ import (
 // canonical order — mongod collects into a BSONElementSet whose iteration order is the canonical BSON
 // sort order (value.Compare). An absent key path contributes nothing; an explicit null contributes null.
 // The matcher is parsed eagerly (parse is validation): a malformed query errors before any document is
-// examined. collation/hint are result-relevant options moncko cannot yet honor → loud-unimplemented.
+// examined. collation is result-relevant and not yet honored → loud-unimplemented; hint only selects a
+// plan, so it is validated (a hint to no existing index is BadValue) and then ignored.
 func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 	key, ok := req.Body.Lookup("key").StringValueOK()
 	if !ok {
@@ -31,12 +32,13 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, opt := range []string{"collation", "hint"} {
-		if present(req.Body, opt) {
-			return nil, mongoerr.Unimplemented("distinct option " + opt)
-		}
+	if present(req.Body, "collation") {
+		return nil, mongoerr.Unimplemented("distinct option collation")
 	}
 	ns := nsOf(req.Body, req.Command)
+	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+		return nil, ce
+	}
 	matched, err := d.match(ns, matcher)
 	if err != nil {
 		return nil, err

@@ -49,6 +49,7 @@ func (d *Dispatcher) delete(req *wire.Request) (bson.D, error) {
 type deleteStmt struct {
 	q         bson.Raw
 	deleteAll bool
+	hint      bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
 // deleteStatements gathers and validates the `deletes` statements (document sequence + inline array).
@@ -86,7 +87,7 @@ func deleteStatements(req *wire.Request) ([]deleteStmt, error) {
 		if err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, deleteStmt{q: bson.Raw(qDoc), deleteAll: deleteAll})
+		stmts = append(stmts, deleteStmt{q: bson.Raw(qDoc), deleteAll: deleteAll, hint: raw.Lookup("hint")})
 	}
 	return stmts, nil
 }
@@ -119,6 +120,9 @@ func (d *Dispatcher) applyDelete(ns string, stmt deleteStmt) (int, *mongoerr.Com
 	m, err := query.Parse(stmt.q)
 	if err != nil {
 		return 0, toCommandError(err)
+	}
+	if ce := d.validateHint(ns, stmt.hint); ce != nil {
+		return 0, ce // a hint to no existing index is a per-statement BadValue write error
 	}
 	pred := func(raw bson.Raw) (bool, error) {
 		doc, derr := value.FromRaw(raw)

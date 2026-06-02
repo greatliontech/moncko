@@ -36,7 +36,7 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	if !ok {
 		return nil, mongoerr.Unimplemented("collectionless aggregate") // aggregate: 1 (e.g. $documents) is deferred
 	}
-	for _, opt := range []string{"collation", "hint", "explain"} {
+	for _, opt := range []string{"collation", "explain"} {
 		if present(req.Body, opt) {
 			return nil, mongoerr.Unimplemented("aggregate option " + opt)
 		}
@@ -47,6 +47,9 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 		return nil, err
 	}
 	ns := db + "." + collName
+	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+		return nil, ce
+	}
 	docs := d.store.Find(ns)
 	for _, st := range stages {
 		if docs, err = st(docs); err != nil {

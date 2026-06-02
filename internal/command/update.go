@@ -59,7 +59,8 @@ type updateStmt struct {
 	u            bson.RawValue
 	multi        bool
 	upsert       bool
-	arrayFilters []bson.Raw // the statement's arrayFilters (drive the $[<id>] form); nil when absent
+	arrayFilters []bson.Raw    // the statement's arrayFilters (drive the $[<id>] form); nil when absent
+	hint         bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
 // updateStatements gathers the `updates` statements (document sequence + inline array).
@@ -94,6 +95,7 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 			multi:        boolFromRaw(raw.Lookup("multi")),
 			upsert:       boolFromRaw(raw.Lookup("upsert")),
 			arrayFilters: rawArray(raw.Lookup("arrayFilters")),
+			hint:         raw.Lookup("hint"),
 		})
 	}
 	return stmts, nil
@@ -120,6 +122,9 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 	m, err := query.Parse(st.q)
 	if err != nil {
 		return store.UpdateResult{}, toCommandError(err)
+	}
+	if ce := d.validateHint(ns, st.hint); ce != nil {
+		return store.UpdateResult{}, ce // a hint to no existing index is a per-statement BadValue write error
 	}
 	pred := func(raw bson.Raw) (bool, error) {
 		doc, derr := value.FromRaw(raw)

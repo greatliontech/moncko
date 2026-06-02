@@ -57,6 +57,9 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 	}
 
 	ns := nsOf(req.Body, req.Command)
+	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+		return nil, ce
+	}
 	var apply func(*value.Document) (bool, error)
 	var mkInsert func() (bson.Raw, error)
 	if hasUpdate {

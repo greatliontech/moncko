@@ -6351,6 +6351,70 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
 }
 
+// TestDiffHint: an index `hint` is validated against the collection's indexes — a hint that resolves to
+// no existing index is BadValue (a command error for find/count/aggregate/findAndModify, a per-statement
+// write error for update/delete), matching mongod — and is otherwise ignored (it never changes which
+// documents match). Covers the resolution rules (index name, key pattern, {$natural:1}, _id by name and
+// key, bad name, bad pattern) via find, both error placements (find vs update/delete), and a wiring
+// check on count/aggregate/findAndModify/delete. A leading sort makes any result order deterministic
+// (mongod returns index order for a hinted unsorted query; moncko returns insertion order — both
+// unspecified, so the sort pins it).
+func TestDiffHint(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mkdoc := func(id, a int) bson.Raw {
+		raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", int32(a))))
+		if err != nil {
+			panic(err)
+		}
+		return raw
+	}
+	idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
+	setup := func() {
+		resetIndexes(t, b, coll)
+		clearColl(t, b, coll)
+		runCreateIndexes(t, b.oracle, coll, idx)
+		runCreateIndexes(t, b.moncko, coll, idx)
+		insertBoth(t, b, coll, []bson.Raw{mkdoc(0, 5), mkdoc(1, 7), mkdoc(2, 5)})
+	}
+	valid := []any{"a_1", bD(bE("a", int32(1))), bD(bE("$natural", int32(1))), "_id_", bD(bE("_id", int32(1)))}
+	invalid := []any{"nope", bD(bE("b", int32(1)))}
+
+	// find — full resolution-rule coverage + the command-error placement.
+	setup()
+	for _, h := range append(append([]any{}, valid...), invalid...) {
+		opt := options.Find().SetSort(bD(bE("_id", int32(1)))).SetHint(h)
+		compareResults(t, runFind(t, b.oracle, coll, bD(), opt), runFind(t, b.moncko, coll, bD(), opt))
+	}
+
+	// update / delete — the per-statement write-error placement (one valid, one bad hint each).
+	for _, h := range []any{"a_1", "nope"} {
+		setup()
+		upd := bson.A{bD(bE("q", bD()), bE("u", bD(bE("$set", bD(bE("z", int32(1)))))), bE("multi", true), bE("hint", h))}
+		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+		setup()
+		del := bson.A{bD(bE("q", bD()), bE("limit", int32(0)), bE("hint", h))}
+		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, del, true), runDelete(t, b.moncko, coll, del, true))
+	}
+
+	// count / aggregate / findAndModify — the command-error placement (wiring check).
+	cmpCode := func(tag string, cmd bson.D) {
+		_, oc, ook := runCmd(t, b.oracle, cmd)
+		_, mc, mok := runCmd(t, b.moncko, cmd)
+		if ook != mok || oc != mc {
+			t.Errorf("%s: oracle ok=%v code=%d moncko ok=%v code=%d", tag, ook, oc, mok, mc)
+		}
+	}
+	for _, h := range []any{"a_1", "nope"} {
+		setup()
+		cmpCode("count hint", bD(bE("count", coll), bE("query", bD()), bE("hint", h)))
+		agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h))
+		compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg))
+		cmpCode("findAndModify hint", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h)))
+	}
+}
+
 // --- find projection differential ---
 
 // genFindProjSpec builds a find projection. Unlike $project, an empty {} is a valid no-op for find, so
