@@ -90,6 +90,16 @@ const (
 	CodeAccUnary         Code = 40237 // the accumulator is a unary operator (argument cannot be an array)
 	CodeAccOneField      Code = 40238 // the field must specify exactly one accumulator
 
+	// $unwind (document_source_unwind.cpp).
+	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
+	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string
+	CodeUnwindPreserveBad Code = 28809 // $unwind 'preserveNullAndEmptyArrays' must be a boolean
+	CodeUnwindIndexBad    Code = 28810 // $unwind 'includeArrayIndex' must be a non-empty string
+	CodeUnwindUnknownOpt  Code = 28811 // unknown option to $unwind stage
+	CodeUnwindNoPath      Code = 28812 // no path specified to $unwind stage
+	CodeUnwindPathPrefix  Code = 28818 // $unwind path must be prefixed with '$'
+	CodeUnwindIndexDollar Code = 28822 // $unwind includeArrayIndex must not be prefixed with '$'
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'

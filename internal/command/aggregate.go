@@ -96,7 +96,7 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 // knownStages, and an unregistered name is 40324).
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
-	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true,
+	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 }
 
 func parseStage(stageObj bson.Raw) (stageFn, error) {
@@ -195,6 +195,12 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			return nil, err
 		}
 		return g.stage, nil
+	case "$unwind":
+		u, err := parseUnwind(spec)
+		if err != nil {
+			return nil, err
+		}
+		return u.stage, nil
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -271,7 +277,7 @@ func countField(rv bson.RawValue) (string, error) {
 var knownStages = map[string]bool{
 	"$replaceRoot": true,
 	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true,
-	"$bucket": true, "$bucketAuto": true, "$unwind": true, "$lookup": true, "$graphLookup": true,
+	"$bucket": true, "$bucketAuto": true, "$lookup": true, "$graphLookup": true,
 	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,

@@ -2540,3 +2540,95 @@ func TestDiffGroupRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $unwind differential ---
+
+// genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).
+func genScalarArray(t *rapid.T) value.Array {
+	n := rapid.IntRange(0, 4).Draw(t, "alen")
+	a := make(value.Array, n)
+	for i := range a {
+		a[i] = genGroupScalar(t)
+	}
+	return a
+}
+
+// genUnwindDoc builds an $unwind corpus document {_id, arr, x}: arr is missing, null, an empty array,
+// a non-empty scalar array, or a non-array scalar — spanning every $unwind branch (emit-per-element,
+// passthrough, drop/preserve).
+func genUnwindDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	switch rapid.IntRange(0, 5).Draw(t, "arrkind") {
+	case 1:
+		d.Set("arr", value.Null{})
+	case 2:
+		d.Set("arr", value.Array{})
+	case 3, 4:
+		d.Set("arr", genScalarArray(t))
+	case 5:
+		d.Set("arr", genGroupScalar(t))
+		// case 0: arr missing
+	}
+	d.Set("x", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "ux"))))
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genUnwindSpec builds a $unwind spec: a "$arr" string, or an object with preserveNullAndEmptyArrays
+// and/or includeArrayIndex. Occasionally it emits an invalid spec to pin the codes (non-string/object
+// 15981, missing-$ 28818, empty 28812, bad path type 28808, bad preserve type 28809, bad index type
+// 28810, $-prefixed index 28822, unknown option 28811).
+func genUnwindSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 7).Draw(t, "uinvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			int32(5),                 // 15981
+			"arr",                    // 28818
+			"",                       // 28812
+			bD(bE("path", int32(1))), // 28808
+			bD(bE("path", "$arr"), bE("preserveNullAndEmptyArrays", int32(1))), // 28809
+			bD(bE("path", "$arr"), bE("includeArrayIndex", int32(1))),          // 28810
+			bD(bE("path", "$arr"), bE("includeArrayIndex", "$i")),              // 28822
+			bD(bE("path", "$arr"), bE("nope", int32(1))),                       // 28811
+		}).Draw(t, "ubad")
+	}
+	if !rapid.Bool().Draw(t, "objform") {
+		return "$arr"
+	}
+	spec := bson.D{bE("path", "$arr")}
+	if rapid.Bool().Draw(t, "setpreserve") {
+		spec = append(spec, bE("preserveNullAndEmptyArrays", rapid.Bool().Draw(t, "pv")))
+	}
+	if rapid.Bool().Draw(t, "setindex") {
+		spec = append(spec, bE("includeArrayIndex", "idx"))
+	}
+	return spec
+}
+
+// TestDiffUnwindRapid: a random $unwind over a random corpus must produce the same flattened stream on
+// moncko and the oracle (value-exact, field-order-insensitive; $unwind preserves stream and
+// array-element order, so a leading $sort by _id makes the zip deterministic), and an invalid spec
+// must fail with the same parse-error code.
+func TestDiffUnwindRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genUnwindDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$unwind", genUnwindSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
