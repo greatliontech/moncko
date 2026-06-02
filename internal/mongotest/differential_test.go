@@ -2850,6 +2850,108 @@ func TestDiffUpdatePullRapid(t *testing.T) {
 	})
 }
 
+// --- array-index update paths: numeric path segments (a.0, a.1.x, a.5) resolved against the field
+// operators, plus $rename's through-an-array prohibition. A numeric segment indexes an array that
+// already exists (out of bounds pads with nulls), is a literal field name in a document, and freshly
+// created levels are always documents (createPathAt) — so the corpus puts an array (mixing scalars,
+// nulls, sub-docs, and nested arrays), a document with numeric-looking keys, a scalar, or nothing at
+// "a", and the generator spans both numeric and non-numeric (PathNotViable) segments. ---
+
+func genArrPathArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "apn")
+	a := make(bson.A, n)
+	for i := range a {
+		switch rapid.IntRange(0, 4).Draw(t, "ape") {
+		case 0, 1:
+			a[i] = int32(rapid.IntRange(-4, 9).Draw(t, "api"))
+		case 2:
+			a[i] = bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "apx"))))
+		case 3:
+			a[i] = nil
+		default:
+			m := rapid.IntRange(0, 2).Draw(t, "apnest")
+			inner := make(bson.A, m)
+			for j := range inner {
+				inner[j] = int32(rapid.IntRange(0, 5).Draw(t, "apii"))
+			}
+			a[i] = inner
+		}
+	}
+	return a
+}
+
+func genArrPathDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 5).Draw(t, "apfk") {
+	case 0, 1, 2:
+		d = append(d, bE("a", genArrPathArray(t)))
+	case 3: // a document whose keys look numeric — "a.0" here is the field "0", not an index
+		d = append(d, bE("a", bD(
+			bE("0", int32(rapid.IntRange(0, 5).Draw(t, "ap0"))),
+			bE("1", int32(rapid.IntRange(0, 5).Draw(t, "ap1"))))))
+	case 4:
+		d = append(d, bE("a", int32(rapid.IntRange(0, 5).Draw(t, "apsc"))))
+		// case 5: a absent
+	}
+	if rapid.Bool().Draw(t, "apb") {
+		d = append(d, bE("b", int32(rapid.IntRange(0, 5).Draw(t, "apbv"))))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+var arrUpdatePaths = []string{"a", "a.0", "a.1", "a.2", "a.5", "a.x", "a.0.x", "a.1.x", "a.0.0", "b.0", "b"}
+
+func genArrPathUpdate(t *rapid.T) bson.D {
+	p := rapid.SampledFrom(arrUpdatePaths).Draw(t, "appath")
+	switch rapid.IntRange(0, 8).Draw(t, "apop") {
+	case 0:
+		return bD(bE("$set", bD(bE(p, genConst(t)))))
+	case 1:
+		return bD(bE("$unset", bD(bE(p, ""))))
+	case 2:
+		return bD(bE("$inc", bD(bE(p, int32(rapid.IntRange(-5, 5).Draw(t, "apinc"))))))
+	case 3:
+		return bD(bE("$mul", bD(bE(p, int32(rapid.IntRange(-3, 3).Draw(t, "apmul"))))))
+	case 4:
+		return bD(bE("$min", bD(bE(p, genConst(t)))))
+	case 5:
+		return bD(bE("$max", bD(bE(p, genConst(t)))))
+	case 6:
+		return bD(bE("$push", bD(bE(p, int32(rapid.IntRange(0, 5).Draw(t, "appush"))))))
+	case 7: // $rename across array-traversing endpoints → BadValue (or a no-op when the source is absent)
+		src := rapid.SampledFrom([]string{"a", "a.0", "a.1", "b"}).Draw(t, "aprs")
+		dst := rapid.SampledFrom([]string{"b", "c", "a.0", "c.0"}).Draw(t, "aprd")
+		if src == dst {
+			dst = "zz"
+		}
+		return bD(bE("$rename", bD(bE(src, dst))))
+	default:
+		return bD(bE("$pop", bD(bE(p, rapid.SampledFrom([]int32{1, -1}).Draw(t, "appop")))))
+	}
+}
+
+// TestDiffUpdateArrayPathRapid: random field-operator updates over numeric/array-traversing paths must
+// agree with the oracle on the update outcome (n/nModified/writeErrors — non-array $push, non-numeric
+// $inc, $rename-through-an-array, and non-viable paths all error) and the resulting documents
+// (array order and null-padding exact).
+func TestDiffUpdateArrayPathRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrPathDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genArrPathUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
 // --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
 
 // indexCreateOutcome is the contract-relevant projection of a createIndexes reply.

@@ -1,6 +1,7 @@
 package update
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
@@ -126,9 +127,13 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		if derr != nil {
 			return modifier{}, derr
 		}
-		if dest == path { // rename_node.cpp: source and target must differ
+		if dest == path { // rename_node.cpp init: source and target must differ
 			return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
 				"The source and target field for $rename must differ: "+path)
+		}
+		if isPathPrefix(p, dp) || isPathPrefix(dp, p) { // …nor be on the same path (one a prefix of the other)
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+				"The source and target field for $rename must not be on the same path: %s", path)
 		}
 		return modifier{kind: modRename, path: p, destPath: dp}, nil
 	case "$inc", "$mul":
@@ -280,14 +285,30 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		}
 		return false, nil
 	case modRename:
-		cur, found := getPath(doc, m.path)
-		if !found {
-			return false, nil // $rename of a missing field is a no-op
+		cur, st := resolvePath(doc, m.path)
+		if st == pathNonViable { // a scalar blocks the source path → PathNotViable, even though absent
+			return false, nonViablePathErr(m.path)
 		}
-		unsetPath(doc, m.path)
+		if st == pathAbsent {
+			return false, nil // $rename of a (viably) missing field is a no-op
+		}
+		// rename_node.cpp: renaming through an array is prohibited (the renamed element may itself be an
+		// array, but no ancestor of either endpoint may be). Checked only once the source exists, so a
+		// missing source stays a no-op even when its path would traverse an array.
+		if traversesArray(doc, m.path) {
+			return false, mongoerr.Newf(mongoerr.CodeBadValue,
+				"The source field cannot be an array element, '%s'", strings.Join(m.path, "."))
+		}
+		if traversesArray(doc, m.destPath) {
+			return false, mongoerr.Newf(mongoerr.CodeBadValue,
+				"The destination field cannot be an array element, '%s'", strings.Join(m.destPath, "."))
+		}
+		// mongod applies the rename as set(dest) then unset(source); the order is observable when the
+		// destination path overlaps the source (e.g. {$rename:{a:"a.b"}} on {a:5} is PathNotViable).
 		if _, err := setPath(doc, m.destPath, cur); err != nil {
 			return false, err
 		}
+		unsetPath(doc, m.path)
 		return true, nil
 	case modInc:
 		// arithmetic_node.cpp: $inc on a missing field sets it to the increment; on an existing numeric
@@ -366,9 +387,12 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		}
 		return setPath(doc, m.path, newArr)
 	case modPop:
-		cur, found := getPath(doc, m.path)
-		if !found {
-			return false, nil // $pop of a missing field is a no-op
+		cur, st := resolvePath(doc, m.path)
+		if st == pathNonViable {
+			return false, nonViablePathErr(m.path)
+		}
+		if st == pathAbsent {
+			return false, nil // $pop of a (viably) missing field is a no-op
 		}
 		arr, ok := cur.(value.Array)
 		if !ok {
@@ -382,8 +406,11 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		}
 		return setPath(doc, m.path, append(value.Array{}, arr[:len(arr)-1]...)) // 1: remove last
 	case modPullAll:
-		cur, found := getPath(doc, m.path)
-		if !found {
+		cur, st := resolvePath(doc, m.path)
+		if st == pathNonViable {
+			return false, nonViablePathErr(m.path)
+		}
+		if st == pathAbsent {
 			return false, nil
 		}
 		arr, ok := cur.(value.Array)
@@ -416,8 +443,11 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 		}
 		return !value.Identical(res, cur), nil
 	case modPull:
-		cur, found := getPath(doc, m.path)
-		if !found {
+		cur, st := resolvePath(doc, m.path)
+		if st == pathNonViable {
+			return false, nonViablePathErr(m.path)
+		}
+		if st == pathAbsent {
 			return false, nil
 		}
 		arr, ok := cur.(value.Array)
@@ -624,61 +654,249 @@ func bitLong(v value.Value) int64 {
 // lastSeg is the final segment of a dotted path, for the field name in array-operator errors.
 func lastSeg(path []string) string { return path[len(path)-1] }
 
-// getPath returns the value at the dotted path through nested documents, and whether it was found.
-// (Array traversal is added with the array operators.)
-func getPath(doc *value.Document, path []string) (value.Value, bool) {
-	var cur value.Value = doc
-	for _, seg := range path {
-		d, ok := cur.(*value.Document)
-		if !ok {
-			return nil, false
-		}
-		v, found := d.Get(seg)
-		if !found {
-			return nil, false
-		}
-		cur = v
+// isPathPrefix reports whether a is a component-wise prefix of b (a ≤ b in length, and a's segments
+// match b's leading segments) — mongod's FieldRef::isPrefixOf, used to reject $rename whose source
+// and target lie on the same path. Component-wise (not string-wise): "a" is a prefix of "a.0" but
+// not of "ab".
+func isPathPrefix(a, b []string) bool {
+	if len(a) > len(b) {
+		return false
 	}
-	return cur, true
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
-// setPath writes v at the dotted path, creating intermediate documents. A non-document value blocking
-// the path is a PathNotViable error, as mongod's "cannot create field in element".
-func setPath(doc *value.Document, path []string, v value.Value) (bool, error) {
-	cur := doc
-	for i := 0; i < len(path)-1; i++ {
-		seg := path[i]
-		nv, found := cur.Get(seg)
-		if !found {
-			sub := value.NewDocument()
-			cur.Set(seg, sub)
-			cur = sub
-			continue
-		}
-		sub, ok := nv.(*value.Document)
-		if !ok {
-			return false, mongoerr.Newf(mongoerr.CodePathNotViable,
-				"Cannot create field '%s' in element {%s: ...}", path[i+1], seg)
-		}
-		cur = sub
+// maxArrayPadding is mongod's pathsupport::kMaxPaddingAllowed: an update may backfill an array with at
+// most this many null elements to reach a target index, else CannotBackfillArray.
+const maxArrayPadding = 1500000
+
+// resolveArrayIndex parses a path segment as a non-negative array index, mirroring mongod's
+// str::parseUnsignedBase10Integer: the first byte must be an ASCII digit and the whole segment must
+// parse as an unsigned 32-bit integer. A segment that is not such an index (e.g. "x", "-1", "1a",
+// "") is not an array index — against an array it is a non-viable path; against a document it is a
+// literal field name.
+func resolveArrayIndex(seg string) (int, bool) {
+	if seg == "" || seg[0] < '0' || seg[0] > '9' {
+		return 0, false
 	}
-	cur.Set(path[len(path)-1], v)
+	n, err := strconv.ParseUint(seg, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// pathStatus classifies the result of resolving an update path against a document, mirroring the
+// viable/non-viable distinction mongod's pathsupport::findLongestPrefix draws.
+type pathStatus int
+
+const (
+	pathFound     pathStatus = iota // the leaf exists; its value is returned
+	pathAbsent                      // the prefix is viable but the leaf is absent (a no-op for non-creating ops)
+	pathNonViable                   // a scalar blocks traversal, or a non-numeric segment indexes an array
+)
+
+// resolvePath walks the dotted path and classifies it: pathFound (with the leaf value), pathAbsent
+// (a document field that could be created, or an out-of-range array index — both no-ops for a
+// non-creating operator), or pathNonViable (a scalar with path remaining, or a non-numeric segment
+// against an array — neither could be created even if we wanted to).
+func resolvePath(doc *value.Document, path []string) (value.Value, pathStatus) {
+	var cur value.Value = doc
+	for _, seg := range path {
+		switch c := cur.(type) {
+		case *value.Document:
+			v, found := c.Get(seg)
+			if !found {
+				return nil, pathAbsent
+			}
+			cur = v
+		case value.Array:
+			idx, ok := resolveArrayIndex(seg)
+			if !ok {
+				return nil, pathNonViable
+			}
+			if idx >= len(c) {
+				return nil, pathAbsent
+			}
+			cur = c[idx]
+		default:
+			return nil, pathNonViable
+		}
+	}
+	return cur, pathFound
+}
+
+// getPath returns the value at the dotted path, and whether the leaf exists (a creating operator
+// distinguishes absent from non-viable via setPath, which errors on the latter; the non-creating
+// operators use resolvePath directly).
+func getPath(doc *value.Document, path []string) (value.Value, bool) {
+	v, st := resolvePath(doc, path)
+	return v, st == pathFound
+}
+
+// nonViablePathErr is the PathNotViable error a non-creating operator ($pop/$pull/$pullAll and the
+// $rename source) raises when its path is blocked by a scalar or indexes an array with a non-numeric
+// segment (modifier_node.cpp checkViability). The message text is non-contractual.
+func nonViablePathErr(path []string) error {
+	return mongoerr.Newf(mongoerr.CodePathNotViable,
+		"cannot use the path '%s' to traverse the document", strings.Join(path, "."))
+}
+
+// setPath writes v at the dotted path, creating intermediate documents and padding arrays as mongod's
+// pathsupport::setElementAtPath does. The root *Document is mutated in place; nested arrays are
+// rebuilt and written back into their parent.
+func setPath(doc *value.Document, path []string, v value.Value) (bool, error) {
+	if _, err := setValueAt(doc, path, v); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
-// unsetPath removes the field at the dotted path, returning whether it existed.
-func unsetPath(doc *value.Document, path []string) bool {
-	cur := doc
-	for i := 0; i < len(path)-1; i++ {
-		nv, found := cur.Get(path[i])
-		if !found {
-			return false
+// setValueAt sets v at path within container (a *Document or Array), returning the possibly-replaced
+// container so an Array parent can write back the new slice. Numeric segments index into arrays that
+// already exist; freshly created levels are always documents (so a numeric segment under a new level
+// becomes a field name), matching pathsupport::createPathAt.
+func setValueAt(container value.Value, path []string, v value.Value) (value.Value, error) {
+	seg := path[0]
+	last := len(path) == 1
+	switch c := container.(type) {
+	case *value.Document:
+		if last {
+			c.Set(seg, v)
+			return c, nil
 		}
-		sub, ok := nv.(*value.Document)
+		child, found := c.Get(seg)
+		if !found {
+			c.Set(seg, buildChain(path[1:], v))
+			return c, nil
+		}
+		switch child.(type) {
+		case *value.Document, value.Array:
+			nc, err := setValueAt(child, path[1:], v)
+			if err != nil {
+				return nil, err
+			}
+			c.Set(seg, nc)
+			return c, nil
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodePathNotViable,
+				"Cannot create field '%s' in element {%s: %s}", path[1], seg, child.Type().Name())
+		}
+	case value.Array:
+		idx, ok := resolveArrayIndex(seg)
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodePathNotViable,
+				"Cannot create field '%s' in element (an array)", seg)
+		}
+		if last {
+			if idx < len(c) {
+				c[idx] = v
+				return c, nil
+			}
+			return padAndAppend(c, idx, v)
+		}
+		if idx < len(c) {
+			switch c[idx].(type) {
+			case *value.Document, value.Array:
+				nc, err := setValueAt(c[idx], path[1:], v)
+				if err != nil {
+					return nil, err
+				}
+				c[idx] = nc
+				return c, nil
+			default:
+				return nil, mongoerr.Newf(mongoerr.CodePathNotViable,
+					"Cannot create field '%s' in element {%s: %s}", path[1], seg, c[idx].Type().Name())
+			}
+		}
+		return padAndAppend(c, idx, buildChain(path[1:], v))
+	default:
+		return nil, mongoerr.Newf(mongoerr.CodePathNotViable, "Cannot create field '%s' in a scalar element", seg)
+	}
+}
+
+// buildChain wraps v in a chain of fresh documents for the (all-new) path — every level is a document,
+// so a numeric segment here is a literal field name (createPathAt creates objects, never arrays).
+func buildChain(path []string, v value.Value) value.Value {
+	cur := v
+	for i := len(path) - 1; i >= 0; i-- {
+		d := value.NewDocument()
+		d.Set(path[i], cur)
+		cur = d
+	}
+	return cur
+}
+
+// padAndAppend grows arr with null elements up to idx, then sets v at idx (returning a new slice).
+// Backfilling more than maxArrayPadding elements is CannotBackfillArray (maybePadTo).
+func padAndAppend(arr value.Array, idx int, v value.Value) (value.Array, error) {
+	if idx-len(arr) > maxArrayPadding {
+		return nil, mongoerr.Newf(mongoerr.CodeCannotBackfillArray,
+			"can't backfill more than %d elements", maxArrayPadding)
+	}
+	out := make(value.Array, 0, idx+1)
+	out = append(out, arr...)
+	for len(out) < idx {
+		out = append(out, value.Null{})
+	}
+	return append(out, v), nil
+}
+
+// unsetPath removes the leaf at the dotted path, returning whether the document changed. On a document
+// the field is removed; on an array element it is set to null (unset_node.cpp's special case — the
+// array is not shortened, and the element existing makes it a normal modification). A path that does
+// not resolve to an existing leaf is a no-op.
+func unsetPath(doc *value.Document, path []string) bool {
+	var parent value.Value = doc
+	if len(path) > 1 {
+		p, ok := getPath(doc, path[:len(path)-1])
 		if !ok {
 			return false
 		}
-		cur = sub
+		parent = p
 	}
-	return cur.Remove(path[len(path)-1])
+	last := path[len(path)-1]
+	switch p := parent.(type) {
+	case *value.Document:
+		return p.Remove(last)
+	case value.Array:
+		idx, ok := resolveArrayIndex(last)
+		if !ok || idx >= len(p) {
+			return false
+		}
+		p[idx] = value.Null{}
+		return true
+	default:
+		return false
+	}
+}
+
+// traversesArray reports whether resolving path[:len-1] descends through an array — i.e. whether any
+// ancestor container of the leaf is an array. The leaf value itself may be an array; only traversal
+// *through* an array is what $rename prohibits. A path whose parent chain is not fully present returns
+// false (no existing array was traversed; createPathAt would build documents).
+func traversesArray(doc *value.Document, path []string) bool {
+	var cur value.Value = doc
+	for i := 0; i < len(path)-1; i++ {
+		switch c := cur.(type) {
+		case *value.Document:
+			v, ok := c.Get(path[i])
+			if !ok {
+				return false
+			}
+			if _, isArr := v.(value.Array); isArr {
+				return true
+			}
+			cur = v
+		case value.Array:
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
