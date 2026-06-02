@@ -65,6 +65,14 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseMap(rv, pc)
 	case "$filter":
 		return parseFilter(rv, pc)
+	case "$concatArrays":
+		return parseConcatArrays(rv, pc)
+	case "$in":
+		return parseIn(rv, pc)
+	case "$anyElementTrue":
+		return parseElementsTrue(false, "$anyElementTrue", rv, pc)
+	case "$allElementsTrue":
+		return parseElementsTrue(true, "$allElementsTrue", rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -744,14 +752,14 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"abs": true, "acos": true, "acosh": true, "allElementsTrue": true, "anyElementTrue": true,
+	"abs": true, "acos": true, "acosh": true,
 	"arrayToObject": true, "asin": true, "asinh": true, "atan": true, "atan2": true,
 	"atanh": true, "binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
-	"bsonSize": true, "ceil": true, "concat": true, "concatArrays": true, "convert": true, "cos": true,
+	"bsonSize": true, "ceil": true, "concat": true, "convert": true, "cos": true,
 	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"degreesToRadians": true, "exp": true, "expr": true,
-	"floor": true, "function": true, "getField": true, "hour": true, "in": true, "indexOfArray": true,
+	"floor": true, "function": true, "getField": true, "hour": true, "indexOfArray": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,

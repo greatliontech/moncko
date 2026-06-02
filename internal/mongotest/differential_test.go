@@ -2376,7 +2376,7 @@ func genFilterLimit(t *rapid.T) (any, bool) {
 func genMapFilterSpec(t *rapid.T) bson.D {
 	if rapid.IntRange(0, 7).Draw(t, "mfinvalid") == 0 {
 		return rapid.SampledFrom([]bson.D{
-			bD(bE("r", bD(bE("$map", int32(5))))),                                                   // 16878 not object
+			bD(bE("r", bD(bE("$map", int32(5))))),                                                    // 16878 not object
 			bD(bE("r", bD(bE("$map", bD(bE("in", "$$this")))))),                                      // 16880 missing input
 			bD(bE("r", bD(bE("$map", bD(bE("input", "$arr")))))),                                     // 16882 missing in
 			bD(bE("r", bD(bE("$map", bD(bE("input", "$arr"), bE("in", "$$this"), bE("z", 1)))))),     // 16879 unknown
@@ -2428,6 +2428,101 @@ func TestDiffMapFilterRapid(t *testing.T) {
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
 			bD(bE("$project", genMapFilterSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// --- $concatArrays / $in / $anyElementTrue / $allElementsTrue differential ---
+
+// genSetArrayDoc builds {_id, a, b} where a and b each span: missing, null, a non-array scalar, or an
+// array of curated scalars. The array fields feed the concatenation / membership / truthiness operators
+// and their null/non-array error paths; a/b vary independently so left-to-right short-circuit is tested.
+func genSetArrayDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b"} {
+		switch rapid.IntRange(0, 5).Draw(t, "k_"+f) {
+		case 0:
+			// missing
+		case 1:
+			d.Set(f, value.Null{})
+		case 2:
+			d.Set(f, value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "sc_"+f)))) // non-array
+		default:
+			nn := rapid.IntRange(0, 4).Draw(t, "n_"+f)
+			arr := make(value.Array, nn)
+			for i := range arr {
+				arr[i] = genGroupScalar(t)
+			}
+			d.Set(f, arr)
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genInVal draws the $in membership value: a small int (likely to tie with array elements), a general
+// constant, or a field path (which may itself be an array/scalar/null/missing).
+func genInVal(t *rapid.T) any {
+	switch rapid.IntRange(0, 3).Draw(t, "inval") {
+	case 0, 1:
+		return int32(rapid.IntRange(-3, 3).Draw(t, "inint"))
+	case 2:
+		return genConst(t)
+	default:
+		return "$b"
+	}
+}
+
+// genSetArraySpec builds a $project spec applying one of the array/set operators to $a (and $b). An
+// occasional invalid arity pins the 16020 parse error.
+func genSetArraySpec(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 7).Draw(t, "setinvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("r", bD(bE("$in", bson.A{int32(1)})))),                 // 16020 ($in arity 2)
+			bD(bE("r", bD(bE("$in", bson.A{int32(1), "$a", int32(2)})))), // 16020
+			bD(bE("r", bD(bE("$anyElementTrue", bson.A{"$a", "$b"})))),   // 16020 (arity 1)
+			bD(bE("r", bD(bE("$allElementsTrue", bson.A{})))),            // 16020 (arity 1)
+		}).Draw(t, "setbad")
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "setop") {
+	case 0:
+		return bD(bE("r", bD(bE("$concatArrays", bson.A{"$a", "$b"}))))
+	case 1:
+		return bD(bE("r", bD(bE("$concatArrays", bson.A{"$a", bson.A{int32(1), int32(2)}, "$b"}))))
+	case 2:
+		return bD(bE("r", bD(bE("$in", bson.A{genInVal(t), "$a"}))))
+	case 3:
+		return bD(bE("r", bD(bE("$anyElementTrue", "$a"))))
+	default:
+		return bD(bE("r", bD(bE("$allElementsTrue", "$a"))))
+	}
+}
+
+// TestDiffSetArrayRapid: a random $concatArrays/$in/$anyElementTrue/$allElementsTrue over random
+// array-or-not fields must agree with the oracle on the result (concatenation order, exact-equality
+// membership, element truthiness, null/short-circuit propagation) or on the argument-error code
+// (28664/40081/17040/17041/16020). A leading $sort fixes the stream for deterministic error codes.
+func TestDiffSetArrayRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genSetArrayDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genSetArraySpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))

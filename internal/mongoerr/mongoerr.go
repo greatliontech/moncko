@@ -183,6 +183,13 @@ const (
 	CodeArrayElemAtIdxType  Code = 28690 // $arrayElemAt second argument must be numeric
 	CodeArrayElemAtIdxInt   Code = 28691 // $arrayElemAt second argument must be a 32-bit integer
 
+	// array/set-membership expressions ($concatArrays/$in/$anyElementTrue/$allElementsTrue —
+	// expression.cpp). Classic codes verified identical on the SBE aggregate path (probe).
+	CodeConcatArraysNonArray Code = 28664 // $concatArrays only supports arrays
+	CodeInSecondArgNonArray  Code = 40081 // $in requires an array as a second argument
+	CodeAnyElementNonArray   Code = 17041 // $anyElementTrue's argument must be an array
+	CodeAllElementsNonArray  Code = 17040 // $allElementsTrue's argument must be an array
+
 	// $map / $filter (expression.cpp:ExpressionMap::parse / ExpressionFilter::parse + evaluate). Both
 	// force the classic engine (sbeCompatibility=notCompatible), so these classic codes hold in the
 	// aggregate path too; an invalid 'as' name rides validateVarName's CodeFailedToParse (9).
