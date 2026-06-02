@@ -190,6 +190,21 @@ const (
 	CodeAnyElementNonArray   Code = 17041 // $anyElementTrue's argument must be an array
 	CodeAllElementsNonArray  Code = 17040 // $allElementsTrue's argument must be an array
 
+	// set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset —
+	// expression.cpp). Classic codes verified identical on the SBE aggregate path (probe). $setEquals
+	// reports 5887502 when a CONSTANT operand is non-array (caught in optimize()) vs the runtime 17044.
+	CodeSetUnionNonArray        Code = 17043   // $setUnion operand not an array
+	CodeSetIntersectionNonArray Code = 17047   // $setIntersection operand not an array
+	CodeSetDifferenceArg1       Code = 17048   // $setDifference first operand not an array
+	CodeSetDifferenceArg2       Code = 17049   // $setDifference second operand not an array
+	CodeSetEqualsArity          Code = 17045   // $setEquals needs at least two arguments
+	CodeSetEqualsNonArray       Code = 17044   // $setEquals operand not an array (runtime)
+	CodeSetEqualsConstNonArray  Code = 5887502 // $setEquals constant operand not an array (optimize)
+	CodeSetIsSubsetArg1         Code = 17046   // $setIsSubset first operand not an array (runtime)
+	CodeSetIsSubsetArg2         Code = 17042   // $setIsSubset second operand not an array (runtime)
+	CodeSetIsSubsetConstRhs     Code = 17311   // $setIsSubset constant second operand not an array (optimize)
+	CodeSetIsSubsetCachedLhs    Code = 17310   // $setIsSubset first operand not an array, RHS-cached mode
+
 	// object expressions ($mergeObjects/$objectToArray/$arrayToObject — expression.cpp +
 	// accumulator_merge_objects.cpp). All classic codes; verified identical on the SBE aggregate path
 	// (probe). The $mergeObjects EXPRESSION form uses the classic 40400 (the SBE 5911200 above is only

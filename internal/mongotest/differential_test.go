@@ -2546,6 +2546,140 @@ func TestDiffRoundTruncRapid(t *testing.T) {
 	})
 }
 
+// --- set operators ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) differential ---
+
+// genSetScalarV draws a small scalar in a tiny cross-type domain (-2..2 as int32/int64/double, plus a
+// few strings/bools/null) so value-equal elements collide ACROSS number types — exercising the value
+// comparator's cross-type dedup (1 == 1.0 == NumberLong(1)) that mongod's ordered ValueSet uses, and
+// pinning which representation survives.
+func genSetScalarV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 6).Draw(t, "ssv") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-2, 2).Draw(t, "ssvi")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-2, 2).Draw(t, "ssvl")))
+	case 2:
+		return value.Double(float64(rapid.IntRange(-2, 2).Draw(t, "ssvd")))
+	case 3:
+		return value.Str(rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "ssvs"))
+	case 4:
+		return value.Bool(rapid.Bool().Draw(t, "ssvb"))
+	default:
+		return value.Null{}
+	}
+}
+
+// genSetFieldV draws a corpus field value: usually an array of small scalars, but sometimes a bare
+// scalar / null / absent field to exercise the non-array (17043/17044/17047/17048/17049/17046/17042) and
+// null-propagation paths.
+func genSetFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "sfv") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return genSetScalarV(t) // non-array scalar
+	case 2:
+		return value.Missing{} // field absent
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "sfn")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genSetScalarV(t)
+		}
+		return a
+	}
+}
+
+// genSetScalarB mirrors genSetScalarV in the BSON domain, for inline constant operands.
+func genSetScalarB(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "ssb") {
+	case 0:
+		return int32(rapid.IntRange(-2, 2).Draw(t, "ssbi"))
+	case 1:
+		return int64(rapid.IntRange(-2, 2).Draw(t, "ssbl"))
+	case 2:
+		return float64(rapid.IntRange(-2, 2).Draw(t, "ssbd"))
+	case 3:
+		return rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "ssbs")
+	case 4:
+		return rapid.Bool().Draw(t, "ssbb")
+	default:
+		return nil
+	}
+}
+
+// genSetOperand draws one operand for a set expression: a field path into the corpus (resolves to its
+// array/non-array/null/missing value at runtime — the runtime error and null paths) or an inline
+// constant (an array literal, or a bare scalar/null — the constant-operand paths, incl. $setEquals's
+// optimize-time 5887502).
+func genSetOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "sop") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "sfp")
+	case 4:
+		return genSetScalarB(t) // constant non-array
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "scn")
+		a := make(bson.A, n)
+		for i := range a {
+			a[i] = genSetScalarB(t)
+		}
+		return a // constant array
+	}
+}
+
+// TestDiffSetOpsRapid: the set expressions must agree with the oracle byte-for-byte on the result —
+// $setUnion/$setIntersection return a SORTED, value-deduped array (mongod's ordered ValueSet, dedup
+// keeping the first-inserted representation among value-equal cross-type elements), $setDifference an
+// lhs-ordered deduped array, $setEquals/$setIsSubset a bool — or on the same error/null. A leading $sort
+// makes a content-dependent error code deterministic.
+func TestDiffSetOpsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if v := genSetFieldV(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}).Draw(t, "setop")
+		var nops int
+		switch op {
+		case "$setDifference", "$setIsSubset":
+			nops = 2 // fixed arity
+		case "$setEquals":
+			nops = rapid.IntRange(2, 3).Draw(t, "nops") // >= 2
+		default:
+			nops = rapid.IntRange(1, 3).Draw(t, "nops") // variadic
+		}
+		operands := make(bson.A, nops)
+		for i := range operands {
+			operands[i] = genSetOperand(t)
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", bD(bE(op, operands)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
