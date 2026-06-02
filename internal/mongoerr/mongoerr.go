@@ -190,6 +190,25 @@ const (
 	CodeAnyElementNonArray   Code = 17041 // $anyElementTrue's argument must be an array
 	CodeAllElementsNonArray  Code = 17040 // $allElementsTrue's argument must be an array
 
+	// object expressions ($mergeObjects/$objectToArray/$arrayToObject — expression.cpp +
+	// accumulator_merge_objects.cpp). All classic codes; verified identical on the SBE aggregate path
+	// (probe). The $mergeObjects EXPRESSION form uses the classic 40400 (the SBE 5911200 above is only
+	// the $group accumulator path).
+	CodeMergeObjectsExprNonObj Code = 40400 // $mergeObjects (expression) requires object inputs
+	CodeObjectToArrayNonDoc    Code = 40390 // $objectToArray requires a document input
+
+	CodeArrayToObjectNonArray     Code = 40386   // $arrayToObject requires an array input
+	CodeArrayToObjectBadFormat    Code = 40398   // unrecognised input element type (neither array nor object)
+	CodeArrayToObjectInconsistArr Code = 40396   // array format detected, an element is not an array
+	CodeArrayToObjectArrSize      Code = 40397   // array-format element must be a size-2 array
+	CodeArrayToObjectArrKeyType   Code = 40395   // array-format key must be a string
+	CodeArrayToObjectArrKeyNul    Code = 4940400 // array-format key cannot contain an embedded null
+	CodeArrayToObjectInconsistObj Code = 40391   // object format detected, an element is not an object
+	CodeArrayToObjectObjKeyCount  Code = 40392   // object-format element must have exactly keys 'k' and 'v'
+	CodeArrayToObjectObjMissingKV Code = 40393   // object-format element missing 'k' or 'v'
+	CodeArrayToObjectObjKeyType   Code = 40394   // object-format 'k' value must be a string
+	CodeArrayToObjectObjKeyNul    Code = 4940401 // object-format key cannot contain an embedded null
+
 	// $map / $filter (expression.cpp:ExpressionMap::parse / ExpressionFilter::parse + evaluate). Both
 	// force the classic engine (sbeCompatibility=notCompatible), so these classic codes hold in the
 	// aggregate path too; an invalid 'as' name rides validateVarName's CodeFailedToParse (9).

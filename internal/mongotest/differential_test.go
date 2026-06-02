@@ -2529,6 +2529,134 @@ func TestDiffSetArrayRapid(t *testing.T) {
 	})
 }
 
+// --- $mergeObjects / $objectToArray / $arrayToObject differential ---
+
+// genObjDocField builds a value for an object-operator field: a document of distinct string keys →
+// curated scalars, null, or a non-document scalar (the 40390/40400 error path).
+func genObjDocField(t *rapid.T, label string) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, label) {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Int32(int32(rapid.IntRange(0, 5).Draw(t, label+"sc"))) // non-document
+	default:
+		d := value.NewDocument()
+		keys := rapid.SliceOfNDistinct(rapid.SampledFrom([]string{"a", "b", "c", "x", "y"}), 0, 4, rapid.ID[string]).Draw(t, label+"keys")
+		for _, k := range keys {
+			d.Set(k, genGroupScalar(t))
+		}
+		return d
+	}
+}
+
+// genObjectDoc builds {_id, o1?, o2?} where o1/o2 are document-or-not fields for the object operators.
+func genObjectDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	if rapid.IntRange(0, 4).Draw(t, "haso1") != 0 {
+		d.Set("o1", genObjDocField(t, "o1"))
+	}
+	if rapid.IntRange(0, 4).Draw(t, "haso2") != 0 {
+		d.Set("o2", genObjDocField(t, "o2"))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genPairElem builds one $arrayToObject element, biased to the given format (array [k,v] or object
+// {k,v}) but occasionally malformed to pin the per-format error codes (40395/40397/40396 for array;
+// 40394/40392/40391 for object; 40398 for a scalar element). The first element fixes the format, so a
+// malformed-as-other-format element trips the inconsistency code.
+func genPairElem(t *rapid.T, arrayFormat bool) any {
+	switch rapid.IntRange(0, 9).Draw(t, "pelem") {
+	case 0:
+		return int32(5) // scalar element → 40398 (first) or 40396/40391 (inconsistent)
+	case 1:
+		if arrayFormat {
+			return bson.A{int32(1), 2} // non-string key → 40395
+		}
+		return bD(bE("k", int32(1)), bE("v", 2)) // non-string key → 40394
+	case 2:
+		if arrayFormat {
+			return bson.A{"a", 1, 2} // size 3 → 40397
+		}
+		return bD(bE("k", "a"), bE("v", 1), bE("z", 2)) // 3 keys → 40392
+	case 3:
+		if arrayFormat {
+			return bD(bE("k", "a"), bE("v", 1)) // object where array expected → 40396
+		}
+		return bson.A{"a", 1} // array where object expected → 40391
+	default:
+		k := rapid.SampledFrom([]string{"a", "b", "c", "x"}).Draw(t, "pk")
+		v := genConst(t)
+		if arrayFormat {
+			return bson.A{k, v}
+		}
+		return bD(bE("k", k), bE("v", v))
+	}
+}
+
+func genPairArray(t *rapid.T, arrayFormat bool) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "npairs")
+	arr := make(bson.A, n)
+	for i := range arr {
+		arr[i] = genPairElem(t, arrayFormat)
+	}
+	return arr
+}
+
+// genObjectSpec builds a $project spec exercising the object operators, including object-literal inputs
+// with $$REMOVE (the missing-field-skipped path) and a $arrayToObject($objectToArray($o1)) round-trip.
+func genObjectSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 6).Draw(t, "objop") {
+	case 0:
+		return bD(bE("r", bD(bE("$objectToArray", "$o1"))))
+	case 1:
+		return bD(bE("r", bD(bE("$mergeObjects", bson.A{"$o1", "$o2"}))))
+	case 2:
+		return bD(bE("r", bD(bE("$arrayToObject", bD(bE("$objectToArray", "$o1")))))) // round-trip
+	case 3:
+		return bD(bE("r", bD(bE("$arrayToObject", bson.A{genPairArray(t, rapid.Bool().Draw(t, "afmt"))}))))
+	case 4:
+		// $objectToArray over an object literal with a $$REMOVE field (tombstone skipped)
+		return bD(bE("r", bD(bE("$objectToArray", bD(bE("a", "$$REMOVE"), bE("b", genConst(t)), bE("c", genConst(t)))))))
+	default:
+		// $mergeObjects over object literals with $$REMOVE (missing values do not overwrite)
+		return bD(bE("r", bD(bE("$mergeObjects", bson.A{
+			bD(bE("a", genConst(t)), bE("b", int32(1))),
+			bD(bE("b", "$$REMOVE"), bE("c", genConst(t))),
+		}))))
+	}
+}
+
+// TestDiffObjectRapid: a random $mergeObjects/$objectToArray/$arrayToObject over random document and
+// pair-array inputs must agree with the oracle on the result (merge last-wins + missing-skip, {k,v}
+// emission with tombstones skipped, key-value reconstruction with last-wins, round-trip) or on the
+// argument-error code (40390/40400/40386/40391-40398). A leading $sort fixes the stream.
+func TestDiffObjectRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genObjectDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genObjectSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $addFields / $set differential ---
 
 // genReshapeValue mirrors genInsertableValue but builds sub-documents with DISTINCT field names

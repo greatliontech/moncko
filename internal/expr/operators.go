@@ -73,6 +73,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseElementsTrue(false, "$anyElementTrue", rv, pc)
 	case "$allElementsTrue":
 		return parseElementsTrue(true, "$allElementsTrue", rv, pc)
+	case "$mergeObjects":
+		return parseMergeObjects(rv, pc)
+	case "$objectToArray":
+		return parseObjectToArray(rv, pc)
+	case "$arrayToObject":
+		return parseArrayToObject(rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -753,7 +759,7 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
 	"abs": true, "acos": true, "acosh": true,
-	"arrayToObject": true, "asin": true, "asinh": true, "atan": true, "atan2": true,
+	"asin": true, "asinh": true, "atan": true, "atan2": true,
 	"atanh": true, "binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
 	"bsonSize": true, "ceil": true, "concat": true, "convert": true, "cos": true,
 	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
@@ -763,7 +769,7 @@ var unimplementedExprOps = map[string]bool{
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
 	"meta": true, "millisecond": true, "minute": true, "month": true,
-	"objectToArray": true, "pow": true, "radiansToDegrees": true, "rand": true, "range": true,
+	"pow": true, "radiansToDegrees": true, "rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "regexMatch": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
 	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true, "sin": true, "sinh": true,
