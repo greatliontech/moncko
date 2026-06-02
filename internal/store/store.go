@@ -67,9 +67,10 @@ type collection struct {
 // performance (wire-command-store.md §6). The parity surface is the index metadata and the
 // create/list/drop replies + errors, not query plans.
 type storedIndex struct {
-	name string
-	key  bson.Raw
-	spec bson.Raw
+	name   string
+	key    bson.Raw
+	spec   bson.Raw
+	unique bool
 }
 
 // hasID reports whether the collection already holds a document whose _id equals id, by value
@@ -103,6 +104,9 @@ func (s *Store) Insert(ns string, docs []bson.Raw, ordered bool) (int, []WriteEr
 		doc, id, err := s.prepareDoc(raw)
 		if err == nil && coll.hasID(id) {
 			err = mongoerr.DuplicateKey(ns)
+		}
+		if err == nil {
+			err = coll.checkUnique(doc, -1) // secondary unique indexes (incl. prior docs in this batch)
 		}
 		if err != nil {
 			werrs = append(werrs, WriteError{Index: i, Err: err})
@@ -372,6 +376,9 @@ func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(
 				modified = !bytes.Equal(coll.docs[i].raw, replacementRaw)
 			}
 			if modified {
+				if ue := coll.checkUnique(raw, i); ue != nil { // the updated value must stay unique (excluding itself)
+					return res, ue
+				}
 				id, _ := doc.Get("_id")
 				coll.docs[i] = storedDoc{raw: raw, id: id}
 				res.Modified++
@@ -393,6 +400,9 @@ func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(
 		c := s.collForWrite(ns)
 		if c.hasID(id) {
 			return res, mongoerr.DuplicateKey(ns)
+		}
+		if ue := c.checkUnique(stored, -1); ue != nil {
+			return res, ue
 		}
 		c.docs = append(c.docs, storedDoc{raw: stored, id: id})
 		res.UpsertedID = id
@@ -449,6 +459,9 @@ func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less
 		if c.hasID(id) {
 			return res, mongoerr.DuplicateKey(ns)
 		}
+		if ue := c.checkUnique(stored, -1); ue != nil {
+			return res, ue
+		}
 		c.docs = append(c.docs, storedDoc{raw: stored, id: id})
 		res.UpsertedID = id
 		if returnNew {
@@ -474,6 +487,9 @@ func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less
 	newRaw, eerr := doc.ToRaw()
 	if eerr != nil {
 		return res, mongoerr.Internal("encode updated document: " + eerr.Error())
+	}
+	if ue := coll.checkUnique(newRaw, i); ue != nil {
+		return res, ue
 	}
 	id, _ := doc.Get("_id")
 	coll.docs[i] = storedDoc{raw: newRaw, id: id}
@@ -566,9 +582,10 @@ func (s *Store) collForRead(ns string) *collection {
 // IndexSpec is a validated, normalized index to create: its name, key pattern (for conflict/drop
 // matching), and the full spec document (with v) that listIndexes echoes.
 type IndexSpec struct {
-	Name string
-	Key  bson.Raw
-	Doc  bson.Raw
+	Name   string
+	Key    bson.Raw
+	Doc    bson.Raw
+	Unique bool
 }
 
 // idIndexDoc is the implicit default index every collection carries: {v:2, key:{_id:1}, name:"_id_"}.
@@ -617,7 +634,13 @@ func (s *Store) CreateIndexes(ns string, specs []IndexSpec) (before, after int, 
 				sp.Doc.String(), ex.spec.String())
 			return
 		}
-		coll.indexes = append(coll.indexes, storedIndex{name: sp.Name, key: sp.Key, spec: sp.Doc})
+		if sp.Unique { // a unique index cannot be built over a collection that already holds duplicate keys
+			if dup := coll.hasDupForKey(sp.Key, sp.Name); dup != nil {
+				cerr = dup
+				return
+			}
+		}
+		coll.indexes = append(coll.indexes, storedIndex{name: sp.Name, key: sp.Key, spec: sp.Doc, unique: sp.Unique})
 	}
 	after = 1 + len(coll.indexes)
 	return
@@ -703,6 +726,85 @@ func (c *collection) indexByKey(key bson.Raw) int {
 		}
 	}
 	return -1
+}
+
+// indexKeyTuple extracts a document's key values for an index's key pattern: one value.Value per key
+// field (by dotted path), with a missing field indexed as Null — the non-sparse unique-index rule
+// (two documents both missing the field share the {field: null} key and collide). An array value is
+// taken as a single key here; a true multikey (array) unique index is deferred
+// (docs/issues/unique-index-multikey.md).
+func indexKeyTuple(raw bson.Raw, keyPattern bson.Raw) []value.Value {
+	fields, _ := keyPattern.Elements()
+	tuple := make([]value.Value, len(fields))
+	for i, f := range fields {
+		rv, err := raw.LookupErr(strings.Split(f.Key(), ".")...)
+		if err != nil {
+			tuple[i] = value.Null{}
+			continue
+		}
+		v, derr := value.Decode(rv)
+		if derr != nil {
+			tuple[i] = value.Null{}
+		} else {
+			tuple[i] = v
+		}
+	}
+	return tuple
+}
+
+// equalKeyTuple reports whether two index key tuples are equal by the canonical value order (so 1, 1L
+// and 1.0 collide, as a unique index's key comparison does).
+func equalKeyTuple(a, b []value.Value) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if value.Compare(a[i], b[i]) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// checkUnique reports a DuplicateKey error if doc would violate any unique index, comparing against
+// every stored document except the one at exclude (-1 for a fresh insert; the updated document's own
+// slot for an in-place update, so a doc never conflicts with itself).
+func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandError {
+	for _, ix := range c.indexes {
+		if !ix.unique {
+			continue
+		}
+		key := indexKeyTuple(doc, ix.key)
+		for i := range c.docs {
+			if i == exclude {
+				continue
+			}
+			if equalKeyTuple(indexKeyTuple(c.docs[i].raw, ix.key), key) {
+				return dupKeyErr(ix.name)
+			}
+		}
+	}
+	return nil
+}
+
+// hasDupForKey reports a DuplicateKey error if any two stored documents share a key tuple for the given
+// key pattern — used to reject building a unique index over a collection that already holds duplicates.
+func (c *collection) hasDupForKey(keyPattern bson.Raw, name string) *mongoerr.CommandError {
+	for i := range c.docs {
+		ki := indexKeyTuple(c.docs[i].raw, keyPattern)
+		for j := i + 1; j < len(c.docs); j++ {
+			if equalKeyTuple(ki, indexKeyTuple(c.docs[j].raw, keyPattern)) {
+				return dupKeyErr(name)
+			}
+		}
+	}
+	return nil
+}
+
+// dupKeyErr builds the 11000 duplicate-key error for a named index (the code is the contract; the
+// message text is non-contractual).
+func dupKeyErr(indexName string) *mongoerr.CommandError {
+	return mongoerr.Newf(mongoerr.CodeDuplicateKey, "E11000 duplicate key error: index: %s", indexName)
 }
 
 // isIDKey reports whether a key pattern is exactly {_id: 1} (the default index's key).

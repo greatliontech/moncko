@@ -3057,3 +3057,97 @@ func TestDiffIndexes(t *testing.T) {
 	compareListIndexes(t, b, missing)
 	compareDropIndexes(t, b, missing, "*")
 }
+
+// --- unique indexes differential ---
+
+// uDoc / noUDoc / abDoc2 build small fixed corpus documents for the unique-index scenarios.
+func uDoc(id int, u any) bson.Raw {
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("u", u)))
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+func noUDoc(id int) bson.Raw {
+	raw, err := bson.Marshal(bD(bE("_id", int32(id))))
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+func abDoc2(id, a, b int) bson.Raw {
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", int32(a)), bE("b", int32(b))))
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func uniqueSpec(name string, key bson.D) bson.A {
+	return bson.A{bD(bE("key", key), bE("name", name), bE("unique", true))}
+}
+
+// compareInsertBoth seeds an insert on both backends and compares the outcome.
+func compareInsertBoth(t failer, b *backends, coll string, docs []bson.Raw) {
+	t.Helper()
+	compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, false), runInsert(t, b.moncko, coll, docs, false))
+}
+
+// TestDiffUniqueIndexes: unique-index enforcement parity (ENUMERATED, bounded DDL — index builds churn
+// the oracle's WiredTiger). A unique index rejects duplicate keys on insert / update / build (code
+// 11000), treats a missing field as a null key (two missing → dup) and collides values across numeric
+// types (1 == 1.0). The indexed fields hold scalars; a multikey (array) unique index is deferred
+// (docs/issues/unique-index-multikey.md). listIndexes echoes unique:true.
+func TestDiffUniqueIndexes(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	// Materialize the collection on both so createIndexes always reports createdCollectionAutomatically=false.
+	insertBoth(t, b, coll, []bson.Raw{uDoc(99, 999)})
+	reset := func() {
+		resetIndexes(t, b, coll)
+		clearColl(t, b, coll)
+	}
+	single := uniqueSpec("u_1", bD(bE("u", int32(1))))
+
+	// 1. insert with a duplicate scalar value → the duplicate is a 11000 write error.
+	reset()
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
+	compareListIndexes(t, b, coll) // echoes unique:true
+	compareInsertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2)), uDoc(2, int32(1))})
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+
+	// 2. cross-type collision: 1 (int) and 1.0 (double) are the same key.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	compareInsertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, float64(1.0))})
+
+	// 3. a missing field is indexed as null → two documents missing it collide.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	compareInsertBoth(t, b, coll, []bson.Raw{noUDoc(0), noUDoc(1)})
+
+	// 4. building a unique index over a collection that already holds duplicates fails (11000).
+	reset()
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(5)), uDoc(1, int32(5))})
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
+
+	// 5. a compound unique index keys on the (a, b) tuple.
+	reset()
+	compound := uniqueSpec("a_1_b_1", bD(bE("a", int32(1)), bE("b", int32(1))))
+	runCreateIndexes(t, b.oracle, coll, compound)
+	runCreateIndexes(t, b.moncko, coll, compound)
+	compareInsertBoth(t, b, coll, []bson.Raw{abDoc2(0, 1, 1), abDoc2(1, 1, 2), abDoc2(2, 1, 1)}) // doc2 dups doc0
+
+	// 6. an update that would create a duplicate is rejected (11000).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2))})
+	upd := bson.A{bD(bE("q", bD(bE("_id", int32(1)))), bE("u", bD(bE("$set", bD(bE("u", int32(1)))))), bE("multi", false), bE("upsert", false))}
+	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+}

@@ -65,6 +65,7 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 	var name string
 	haveKey, haveName := false, false
 	v := int32(2)
+	unique := false
 	for _, e := range elems {
 		switch e.Key() {
 		case "key":
@@ -87,6 +88,8 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 			} else if n, ok := e.Value().Int64OK(); ok {
 				v = int32(n)
 			}
+		case "unique":
+			unique = trueValue(e.Value()) // index_key_validate.cpp: unique is the element's trueValue
 		default:
 			return store.IndexSpec{}, mongoerr.Unimplemented("createIndexes option '" + e.Key() + "'")
 		}
@@ -100,15 +103,39 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 	if !haveName {
 		return store.IndexSpec{}, mongoerr.New(mongoerr.CodeFailedToParse, "The 'name' field is a required property of an index specification")
 	}
-	docRaw, err := bson.Marshal(bson.D{
+	spec := bson.D{
 		{Key: "v", Value: v},
 		{Key: "key", Value: keyDoc},
 		{Key: "name", Value: name},
-	})
+	}
+	if unique {
+		spec = append(spec, bson.E{Key: "unique", Value: true}) // listIndexes echoes unique only when set
+	}
+	docRaw, err := bson.Marshal(spec)
 	if err != nil {
 		return store.IndexSpec{}, mongoerr.Internal("encode index spec: " + err.Error())
 	}
-	return store.IndexSpec{Name: name, Key: keyDoc, Doc: bson.Raw(docRaw)}, nil
+	return store.IndexSpec{Name: name, Key: keyDoc, Doc: bson.Raw(docRaw), Unique: unique}, nil
+}
+
+// trueValue mirrors BSONElement::trueValue for the bool/numeric option values: false / numeric zero /
+// null / missing are false, everything else true.
+func trueValue(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeBoolean:
+		b, _ := rv.BooleanOK()
+		return b
+	case bson.TypeInt32:
+		return rv.Int32() != 0
+	case bson.TypeInt64:
+		return rv.Int64() != 0
+	case bson.TypeDouble:
+		return rv.Double() != 0
+	case bson.TypeNull, bson.TypeUndefined:
+		return false
+	default:
+		return true
+	}
 }
 
 // listIndexes returns the cursor of index spec documents for a collection (the _id_ index first). A
