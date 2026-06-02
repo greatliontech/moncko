@@ -1691,27 +1691,31 @@ func TestDiffDistinctRapid(t *testing.T) {
 
 // --- arithmetic ($add/$subtract/$multiply/$divide/$mod) differential ---
 //
-// A dedicated corpus + generator that EXCLUDES decimal and date operands: mongod's decimal128 and date
-// arithmetic are deferred in moncko (docs/issues/decimal-arithmetic.md, date-arithmetic.md), so keeping
-// them out of the generator keeps the differential on the implemented int/long/double surface — a
-// divergence is a real bug, not a known stub. Non-numeric (string/bool) and null operands ARE generated
-// to pin type-mismatch and null-propagation parity. The arithmetic result TYPE is not yet observable
-// (no $project), so this drives the arithmetic through $expr comparisons (value + error parity); the
-// result-type rendering is pinned by the value-layer unit tests until $project/$inc make it observable.
+// A dedicated corpus + generator spanning the full numeric surface: int32/int64/double (overflow and
+// Int->Long->Double promotion), decimal128 (incl. NaN/±Inf), and dates (date arithmetic in $add/
+// $subtract), plus non-numeric (string/bool) and null operands to pin type-mismatch and null-
+// propagation parity. The arithmetic result TYPE/representation is not yet observable (no $project), so
+// this drives the arithmetic through $expr comparisons (value + error parity); the int/long/double
+// result-type rendering and the decimal value are additionally pinned by the value-layer unit tests.
 
 // genArithScalar draws an arithmetic corpus field value: full-range int32/int64/double (rich overflow
-// and Int->Long->Double promotion), plus occasional non-numeric (string/bool) and null operands.
+// and Int->Long->Double promotion), decimal128 (incl. NaN/±Inf via decimalSamples) and dates (date
+// arithmetic), plus occasional non-numeric (string/bool) and null operands.
 func genArithScalar(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 9).Draw(t, "akind") {
+	switch rapid.IntRange(0, 12).Draw(t, "akind") {
 	case 0, 1, 2:
 		return value.Int32(rapid.Int32().Draw(t, "ai32"))
 	case 3, 4:
 		return value.Int64(rapid.Int64().Draw(t, "ai64"))
 	case 5, 6:
 		return value.Double(genFloat(t))
-	case 7:
+	case 7, 8:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "adec")
+	case 9:
+		return value.Datetime(rapid.Int64Range(-1<<40, 1<<40).Draw(t, "adate"))
+	case 10:
 		return value.Str(rapid.SampledFrom([]string{"x", "5", ""}).Draw(t, "astr"))
-	case 8:
+	case 11:
 		return value.Bool(rapid.Bool().Draw(t, "abool"))
 	default:
 		return value.Null{}
@@ -1733,10 +1737,11 @@ func genArithDoc(t *rapid.T, id int) bson.Raw {
 	return raw
 }
 
-// genArithConst draws a numeric constant operand (no decimal); 0 appears so $divide/$mod-by-zero is
-// exercised (constant-folded at optimize → parse-time error; both backends must agree).
+// genArithConst draws a numeric constant operand; 0 appears so $divide/$mod-by-zero is exercised
+// (constant-folded at optimize → parse-time error; both backends must agree), and decimal constants
+// drive constant-folded decimal arithmetic.
 func genArithConst(t *rapid.T) any {
-	switch rapid.IntRange(0, 4).Draw(t, "aconst") {
+	switch rapid.IntRange(0, 5).Draw(t, "aconst") {
 	case 0:
 		return rapid.Int32().Draw(t, "ci32")
 	case 1:
@@ -1745,6 +1750,9 @@ func genArithConst(t *rapid.T) any {
 		return genFloat(t)
 	case 3:
 		return int32(0)
+	case 4:
+		d := rapid.SampledFrom(decimalSamples).Draw(t, "cdec").(value.Decimal)
+		return bson.NewDecimal128(d.H, d.L)
 	default:
 		return rapid.SampledFrom([]int32{0, 1, 2, -1, 7}).Draw(t, "csmall")
 	}

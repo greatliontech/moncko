@@ -1,0 +1,113 @@
+package value
+
+import (
+	"math"
+	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// dec builds a Decimal value from a decimal128 literal string.
+func decLit(s string) Value {
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		panic("bad decimal literal " + s + ": " + err.Error())
+	}
+	h, l := d.GetBytes()
+	return Decimal{H: h, L: l}
+}
+
+// eqDec reports whether got is a Decimal whose value equals the decimal literal want (via the canonical
+// big.Rat comparison — the contract-relevant projection; the exact cohort/exponent is not compared).
+func eqDec(got Value, want string) bool {
+	if _, ok := got.(Decimal); !ok {
+		return false
+	}
+	return Compare(got, decLit(want)) == 0
+}
+
+func TestDecimalArith(t *testing.T) {
+	cases := []struct {
+		name string
+		got  Value
+		want string
+	}{
+		{"1.5+1.5", AddNumeric([]Value{decLit("1.5"), decLit("1.5")}), "3"},
+		{"0.1+0.2", AddNumeric([]Value{decLit("0.1"), decLit("0.2")}), "0.3"},
+		{"0.1+0.1 (the hang repro: value < 1)", AddNumeric([]Value{decLit("0.1"), decLit("0.1")}), "0.2"},
+		{"int+dec widens to decimal", AddNumeric([]Value{Int32(1), decLit("2.5")}), "3.5"},
+		{"double 0.1 coerces at 15 digits", AddNumeric([]Value{Double(0.1), decLit("1")}), "1.1"},
+		{"1-0.1", SubtractNumeric(decLit("1"), decLit("0.1")), "0.9"},
+		{"1.5*2", MultiplyNumeric([]Value{decLit("1.5"), decLit("2")}), "3"},
+		{"large product, exact within 34 digits", MultiplyNumeric([]Value{decLit("9007199254740992"), decLit("8")}), "72057594037927936"},
+		{"tiny divide does not hang", func() Value { v, _ := DivideNumeric(decLit("1"), decLit("1000000000000")); return v }(), "0.000000000001"},
+		{"1/4 exact", func() Value { v, _ := DivideNumeric(decLit("1"), decLit("4")); return v }(), "0.25"},
+		{"1/3 rounds to 34 sig digits", func() Value { v, _ := DivideNumeric(decLit("1"), decLit("3")); return v }(), "0.3333333333333333333333333333333333"},
+		{"10 mod 3", func() Value { v, _ := ModNumeric(decLit("10"), decLit("3")); return v }(), "1"},
+		{"10.5 mod 3", func() Value { v, _ := ModNumeric(decLit("10.5"), decLit("3")); return v }(), "1.5"},
+		{"-7 mod 3 keeps dividend sign", func() Value { v, _ := ModNumeric(decLit("-7"), decLit("3")); return v }(), "-1"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if !eqDec(c.got, c.want) {
+				t.Errorf("got %v, want decimal %s", c.got, c.want)
+			}
+		})
+	}
+}
+
+func TestDecimalArithSpecials(t *testing.T) {
+	isNaN := func(v Value) bool { d, ok := v.(Decimal); return ok && d.IsNaN() }
+	isInf := func(v Value, sign int) bool { d, ok := v.(Decimal); return ok && d.infSign() == sign }
+
+	if !isNaN(AddNumeric([]Value{decLit("NaN"), decLit("1")})) {
+		t.Errorf("NaN + 1 should be NaN")
+	}
+	if !isNaN(SubtractNumeric(decLit("Infinity"), decLit("Infinity"))) {
+		t.Errorf("Inf - Inf should be NaN")
+	}
+	if !isInf(AddNumeric([]Value{decLit("Infinity"), decLit("1")}), 1) {
+		t.Errorf("Inf + 1 should be +Inf")
+	}
+	if !isInf(MultiplyNumeric([]Value{decLit("-Infinity"), decLit("2")}), -1) {
+		t.Errorf("-Inf * 2 should be -Inf")
+	}
+	if !isNaN(MultiplyNumeric([]Value{decLit("Infinity"), decLit("0")})) {
+		t.Errorf("Inf * 0 should be NaN")
+	}
+	if _, zero := DivideNumeric(decLit("1"), decLit("0")); !zero {
+		t.Errorf("1 / 0.0dec should report divide-by-zero")
+	}
+	if _, zero := ModNumeric(decLit("5"), decLit("0")); !zero {
+		t.Errorf("5 mod 0dec should report mod-by-zero")
+	}
+}
+
+func TestNumberToMs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   Value
+		want int64
+		ok   bool
+	}{
+		{"int", Int32(5), 5, true},
+		{"long", Int64(-9), -9, true},
+		{"double 1.5 -> 2 (away from zero)", Double(1.5), 2, true},
+		{"double 2.5 -> 3 (away from zero)", Double(2.5), 3, true},
+		{"double -1.5 -> -2", Double(-1.5), -2, true},
+		{"decimal 1.5 -> 2 (half-even)", decLit("1.5"), 2, true},
+		{"decimal 2.5 -> 2 (half-even)", decLit("2.5"), 2, true},
+		{"decimal 0.5 -> 0 (half-even)", decLit("0.5"), 0, true},
+		{"decimal 3.5 -> 4 (half-even)", decLit("3.5"), 4, true},
+		{"decimal NaN -> not ok", decLit("NaN"), 0, false},
+		{"double Inf -> not ok", Double(math.Inf(1)), 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := NumberToMs(c.in)
+			if ok != c.ok || (ok && got != c.want) {
+				t.Errorf("NumberToMs(%v) = %d, %v; want %d, %v", c.in, got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

@@ -41,8 +41,10 @@ const (
 
 	// arithmetic ($mod — expression.cpp:ExpressionMod::apply; $divide uses CodeBadValue, and
 	// $add/$subtract/$multiply/$divide non-numeric use CodeTypeMismatch).
-	CodeModByZero     Code = 16610 // can't $mod by zero
-	CodeModNonNumeric Code = 16611 // $mod only supports numeric types
+	CodeModByZero        Code = 16610   // can't $mod by zero (int/long/double operands)
+	CodeModNonNumeric    Code = 16611   // $mod only supports numeric types
+	CodeDateOnlyOne      Code = 16612   // only one date allowed in an $add expression
+	CodeModByZeroDecimal Code = 5733415 // can't $mod by zero (a NumberDecimal operand is present)
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument

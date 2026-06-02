@@ -2,15 +2,13 @@ package value
 
 import "math"
 
-// Numeric arithmetic over the int32/int64/double types, matching mongod's aggregation arithmetic
+// Numeric arithmetic over the four numeric BSON types, matching mongod's aggregation arithmetic
 // (expression.cpp AddState / MultiplyState / ExpressionSubtract / ExpressionDivide / ExpressionMod):
-// the result type follows the widest operand (Int < Long < Double), int/long overflow promotes to
-// double, and an all-integer result is rendered int32-when-it-fits else int64 (Value::createIntOrLong).
-//
-// Decimal128 is intentionally NOT handled here: Go's bson.Decimal128 carries no arithmetic and matching
-// IEEE-754 decimal128 rounding is a separate effort (docs/issues/decimal-arithmetic.md). Callers must
-// guard decimal (and, for $add/$subtract, date) operands before calling these; numRank returns 0 for a
-// decimal so it would be mis-ranked here.
+// the result type follows the widest operand (Int < Long < Double < Decimal), int/long overflow
+// promotes to double, and an all-integer result is rendered int32-when-it-fits else int64
+// (Value::createIntOrLong). Decimal128 arithmetic (decimal_arith.go) computes the contract-relevant
+// value via math/big and a double operand is coerced to decimal at 15 significant digits, matching
+// mongod's coerceToDecimal; the variadic accumulators round per step as AddState/MultiplyState do.
 
 // IsNumeric reports whether v is one of the four numeric BSON types (int32/int64/double/decimal).
 func IsNumeric(v Value) bool {
@@ -21,8 +19,8 @@ func IsNumeric(v Value) bool {
 	return false
 }
 
-// numRank ranks the int/long/double widening lattice (Int=1 < Long=2 < Double=3). Decimal and
-// non-numerics return 0 — callers guard those out.
+// numRank ranks the numeric widening lattice (Int=1 < Long=2 < Double=3 < Decimal=4). Non-numerics
+// return 0 — callers guard those out.
 func numRank(v Value) int {
 	switch v.(type) {
 	case Int32:
@@ -31,8 +29,20 @@ func numRank(v Value) int {
 		return 2
 	case Double:
 		return 3
+	case Decimal:
+		return 4
 	}
 	return 0
+}
+
+// runningDecimal converts a partial int/long/double total to a Decimal when an operation promotes to
+// decimal: an integer total converts exactly, a double total at 15 significant digits — mongod's
+// AddState/MultiplyState decimal conversion (Decimal128(longTotal) / Decimal128(doubleTotal)).
+func runningDecimal(widest int, longTotal int64, doubleTotal float64) Value {
+	if widest == 3 {
+		return decValue(toDecNum(Double(doubleTotal)))
+	}
+	return decValue(toDecNum(Int64(longTotal)))
 }
 
 func toLong(v Value) int64 {
@@ -100,27 +110,36 @@ func mulOverflow(a, b int64) (int64, bool) {
 func AddNumeric(vals []Value) Value {
 	var longTotal int64
 	var doubleTotal float64
+	var decTotal Value
 	widest := 1
 	for _, v := range vals {
 		if r := numRank(v); r > widest {
-			if r == 3 {
+			switch r {
+			case 3:
 				doubleTotal = float64(longTotal) // Int/Long -> Double carries the running integer total over
+			case 4:
+				decTotal = runningDecimal(widest, longTotal, doubleTotal)
 			}
 			widest = r
 		}
-		if widest == 3 {
+		switch widest {
+		case 4:
+			decTotal = decBinAdd(decTotal, v) // rounds to decimal128 each step, like AddState's decimalTotal.add
+		case 3:
 			doubleTotal += toDouble(v)
-			continue
-		}
-		sum, of := addOverflow(longTotal, toLong(v))
-		if of {
-			widest = 3 // long overflow promotes to double
-			doubleTotal = float64(longTotal) + toDouble(v)
-		} else {
-			longTotal = sum
+		default:
+			sum, of := addOverflow(longTotal, toLong(v))
+			if of {
+				widest = 3 // long overflow promotes to double
+				doubleTotal = float64(longTotal) + toDouble(v)
+			} else {
+				longTotal = sum
+			}
 		}
 	}
 	switch widest {
+	case 4:
+		return decTotal
 	case 3:
 		return Double(doubleTotal)
 	case 2:
@@ -136,10 +155,18 @@ func AddNumeric(vals []Value) Value {
 func MultiplyNumeric(vals []Value) Value {
 	doubleProd := 1.0
 	var longProd int64 = 1
+	var decProd Value
 	widest := 1
 	for _, v := range vals {
 		if r := numRank(v); r > widest {
+			if r == 4 {
+				decProd = runningDecimal(widest, longProd, doubleProd)
+			}
 			widest = r
+		}
+		if widest == 4 {
+			decProd = decBinMul(decProd, v) // rounds to decimal128 each step
+			continue
 		}
 		d := toDouble(v)
 		doubleProd *= d
@@ -153,6 +180,8 @@ func MultiplyNumeric(vals []Value) Value {
 		}
 	}
 	switch widest {
+	case 4:
+		return decProd
 	case 3:
 		return Double(doubleProd)
 	case 2:
@@ -165,6 +194,9 @@ func MultiplyNumeric(vals []Value) Value {
 // SubtractNumeric computes a - b over int/long/double (the numeric arm of $subtract; date arithmetic is
 // the caller's concern). Int/long overflow promotes to double.
 func SubtractNumeric(a, b Value) Value {
+	if numRank(a) == 4 || numRank(b) == 4 {
+		return decBinSub(a, b)
+	}
 	switch max(numRank(a), numRank(b)) {
 	case 3:
 		return Double(toDouble(a) - toDouble(b))
@@ -182,6 +214,9 @@ func SubtractNumeric(a, b Value) Value {
 // DivideNumeric computes a / b over int/long/double — always a double (mongod $divide). The bool reports
 // division by zero (the caller raises "can't $divide by zero").
 func DivideNumeric(a, b Value) (Value, bool) {
+	if numRank(a) == 4 || numRank(b) == 4 {
+		return decBinDiv(a, b)
+	}
 	denom := toDouble(b)
 	if denom == 0 {
 		return nil, true
@@ -192,6 +227,9 @@ func DivideNumeric(a, b Value) (Value, bool) {
 // ModNumeric computes a mod b over int/long/double (mongod $mod: double via fmod, else long, else int).
 // The bool reports modulo by zero.
 func ModNumeric(a, b Value) (Value, bool) {
+	if numRank(a) == 4 || numRank(b) == 4 {
+		return decBinMod(a, b)
+	}
 	if toDouble(b) == 0 {
 		return nil, true
 	}
