@@ -149,6 +149,17 @@ const (
 	CodeBucketSpecObject       Code = 40201 // the $bucket argument must be an object
 	CodeBucketGroupByType      Code = 40202 // 'groupBy' must be a $-prefixed path or an expression
 
+	// $bucketAuto (document_source_bucket_auto.cpp). The data-dependent boundary computation; the
+	// optional 'granularity' (preferred-number rounding) is loud-unimplemented.
+	CodeBucketAutoGroupByType Code = 40239 // 'groupBy' must be a $-prefixed path or an expression
+	CodeBucketAutoSpecObject  Code = 40240 // the $bucketAuto argument must be an object
+	CodeBucketAutoBucketsNum  Code = 40241 // 'buckets' must be a numeric value
+	CodeBucketAutoBucketsInt  Code = 40242 // 'buckets' must be a 32-bit integer
+	CodeBucketAutoBucketsPos  Code = 40243 // 'buckets' must be greater than 0
+	CodeBucketAutoOutputObj   Code = 40244 // 'output' must be an object
+	CodeBucketAutoUnknownArg  Code = 40245 // unrecognized option to $bucketAuto
+	CodeBucketAutoMissing     Code = 40246 // $bucketAuto requires 'groupBy' and 'buckets'
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

@@ -3291,6 +3291,81 @@ func TestDiffBucketRapid(t *testing.T) {
 	})
 }
 
+// --- $bucketAuto differential. $bucketAuto sorts by groupBy and splits into ~even buckets, emitting
+// {_id: {min, max}, …output} per bucket in ascending order. groupBy values tie / null / are missing (a
+// tie never splits a bucket — equal values are absorbed together, so bucket membership is fixed by the
+// key); the output accumulators are order-INDEPENDENT ($sum/$avg/$min/$max/count), so the result is
+// deterministic even though the doc order within a tied key is not. ($push/$first/$last would need
+// distinct keys; granularity is loud-unimplemented — docs/issues/bucketauto-granularity.md.) Covers the
+// parse errors 40239-40246. ---
+
+func genBucketAutoDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 3).Draw(t, "bavk") {
+	case 0:
+		// v missing → grouped as null
+	case 1:
+		d = append(d, bE("v", nil)) // null
+	default:
+		d = append(d, bE("v", int32(rapid.IntRange(0, 6).Draw(t, "bav")))) // small range → ties
+	}
+	d = append(d, bE("w", int32(rapid.IntRange(0, 9).Draw(t, "baw"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genBucketAutoSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 5).Draw(t, "bainvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("$bucketAuto", int32(5))),                                                                 // not object → 40240
+			bD(bE("$bucketAuto", bD(bE("groupBy", "v"), bE("buckets", int32(2))))),                          // groupBy not $-path → 40239
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", "x")))),                              // buckets not numeric → 40241
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", 2.5)))),                              // buckets not integral → 40242
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(0))))),                         // buckets not >0 → 40243
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(-1))))),                        // buckets negative → 40243
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("output", int32(5))))), // output not object → 40244
+			bD(bE("$bucketAuto", bD(bE("buckets", int32(2))))),                                              // missing groupBy → 40246
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v")))),                                                  // missing buckets → 40246
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("bad", int32(1))))),    // unknown option → 40245
+		}).Draw(t, "babad")
+	}
+	inner := bD(bE("groupBy", "$v"), bE("buckets", int32(rapid.IntRange(1, 4).Draw(t, "babuckets"))))
+	switch rapid.IntRange(0, 3).Draw(t, "baout") {
+	case 1:
+		inner = append(inner, bE("output", bD(bE("total", bD(bE("$sum", "$w"))))))
+	case 2:
+		inner = append(inner, bE("output", bD(bE("mn", bD(bE("$min", "$w"))), bE("mx", bD(bE("$max", "$w"))))))
+	case 3:
+		inner = append(inner, bE("output", bD(bE("avg", bD(bE("$avg", "$w"))))))
+		// case 0: no output → a default count field
+	}
+	return bD(bE("$bucketAuto", inner))
+}
+
+// TestDiffBucketAutoRapid: a random $bucketAuto over a corpus must agree with the oracle on the
+// computed buckets ({_id:{min,max}} and the order-independent accumulators) and the parse-error codes.
+func TestDiffBucketAutoRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 9).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genBucketAutoDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{genBucketAutoSpec(t)}), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).

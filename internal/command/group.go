@@ -522,6 +522,48 @@ func validateAccN(v value.Value) (int, error) {
 	return 0, mongoerr.New(mongoerr.CodeNAccBadN, "parameter 'n' must be coercible to a positive 64-bit integer")
 }
 
+// feedAccs feeds one document (via ctx) to a group's accumulator instances: $count ignores its
+// argument, the $top/$bottom family needs the sortBy key plus the output value (mirroring mongod's
+// {output, sortFields0, …} argument object), and every other accumulator gets its evaluated argument.
+// It is shared by $group's stage and $bucketAuto's manual bucketing.
+func feedAccs(accs []groupAcc, insts []accumulator, ctx *expr.EvalCtx) error {
+	for i, a := range accs {
+		switch {
+		case a.kind == accCount:
+			_ = insts[i].add(value.Missing{})
+		case isTopBottom(a.kind):
+			key := make([]value.Value, len(a.sortBy))
+			for j, sp := range a.sortBy {
+				kv, err := sp.path.Eval(ctx)
+				if err != nil {
+					return err
+				}
+				if value.IsMissing(kv) {
+					kv = value.Null{} // a missing sort field sorts as null
+				}
+				key[j] = kv
+			}
+			out, err := a.arg.Eval(ctx) // a.arg is the output expression
+			if err != nil {
+				return err
+			}
+			if value.IsMissing(out) {
+				out = value.Null{} // a missing output upconverts to null
+			}
+			insts[i].(*topBottomNAcc).addKeyed(key, out)
+		default:
+			av, err := a.arg.Eval(ctx)
+			if err != nil {
+				return err
+			}
+			if err := insts[i].add(av); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // stage executes the $group over the input stream and emits one document per group in first-seen
 // order. Groups are matched by canonical value equality on the key.
 func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
@@ -562,41 +604,8 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 			gr = &group{key: key, accs: accs}
 			groups = append(groups, gr)
 		}
-		for i, a := range g.accs {
-			switch {
-			case a.kind == accCount:
-				_ = gr.accs[i].add(value.Missing{}) // count ignores its argument
-			case isTopBottom(a.kind):
-				// $top/$bottom need both the per-document sort key (the sortBy field paths) and the
-				// output value, mirroring mongod's {output, sortFields0, …} argument object.
-				key := make([]value.Value, len(a.sortBy))
-				for j, sp := range a.sortBy {
-					kv, err := sp.path.Eval(ctx)
-					if err != nil {
-						return nil, err
-					}
-					if value.IsMissing(kv) {
-						kv = value.Null{} // a missing sort field sorts as null
-					}
-					key[j] = kv
-				}
-				out, err := a.arg.Eval(ctx) // a.arg is the output expression
-				if err != nil {
-					return nil, err
-				}
-				if value.IsMissing(out) {
-					out = value.Null{} // a missing output upconverts to null
-				}
-				gr.accs[i].(*topBottomNAcc).addKeyed(key, out)
-			default:
-				av, err := a.arg.Eval(ctx)
-				if err != nil {
-					return nil, err
-				}
-				if err := gr.accs[i].add(av); err != nil {
-					return nil, err
-				}
-			}
+		if err := feedAccs(g.accs, gr.accs, ctx); err != nil {
+			return nil, err
 		}
 	}
 	out := make([]bson.Raw, 0, len(groups))

@@ -1,9 +1,11 @@
 package command
 
 import (
+	"math"
 	"sort"
 	"strings"
 
+	"github.com/greatliontech/moncko/internal/expr"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/store"
@@ -108,7 +110,7 @@ var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
-	"$bucket": true,
+	"$bucket": true, "$bucketAuto": true,
 }
 
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
@@ -239,6 +241,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseLookup(pc, spec)
 	case "$bucket":
 		return parseBucket(spec)
+	case "$bucketAuto":
+		return parseBucketAuto(spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -752,6 +756,206 @@ func bucketID(raw bson.Raw) value.Value {
 	return v
 }
 
+// parseBucketAuto compiles $bucketAuto (document_source_bucket_auto.cpp): it sorts the input by groupBy
+// and divides it into 'buckets' buckets of ≈ round(n/buckets) documents each (the last bucket takes the
+// remainder), emitting one document per bucket {_id: {min, max}, …output}. A bucket boundary never
+// splits equal groupBy values (they are absorbed into the earlier bucket); a bucket's max is the next
+// bucket's min (exclusive), or the actual max for the last bucket. Missing groupBy is treated as null
+// (as in $group). groupBy must be a $-path/expression (40239); buckets a positive (40243) integral
+// (40242) number (40241); output an object (40244); groupBy+buckets required (40246); unknown option
+// 40245; spec an object (40240). The 'granularity' option (preferred-number rounding) is
+// loud-unimplemented (docs/issues/bucketauto-granularity.md).
+func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
+	doc, ok := spec.DocumentOK()
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeBucketAutoSpecObject, "The argument to $bucketAuto must be an object, but found type: %s", spec.Type.String())
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	var groupBy expr.Expr
+	var buckets int
+	var haveGroupBy, haveBuckets bool
+	var accs []groupAcc
+	for _, e := range elems {
+		switch e.Key() {
+		case "groupBy":
+			rv := e.Value()
+			if !((rv.Type == bson.TypeString && strings.HasPrefix(rv.StringValue(), "$")) || isOperatorDoc(rv)) {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketAutoGroupByType, "The $bucketAuto 'groupBy' field must be defined as a $-prefixed path or an expression object, but found: %s", rv.String())
+			}
+			g, err := expr.Parse(rv)
+			if err != nil {
+				return nil, err
+			}
+			groupBy, haveGroupBy = g, true
+		case "buckets":
+			n, num, integral := bucketAutoBuckets(e.Value())
+			if !num {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketAutoBucketsNum, "The $bucketAuto 'buckets' field must be a numeric value, but found type: %s", e.Value().Type.String())
+			}
+			if !integral {
+				return nil, mongoerr.New(mongoerr.CodeBucketAutoBucketsInt, "The $bucketAuto 'buckets' field must be representable as a 32-bit integer")
+			}
+			buckets, haveBuckets = n, true
+		case "output":
+			od, ok := e.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeBucketAutoOutputObj, "The $bucketAuto 'output' field must be an object, but found type: %s", e.Value().Type.String())
+			}
+			oelems, _ := bson.Raw(od).Elements()
+			for _, oe := range oelems {
+				a, err := parseAccStatement(oe.Key(), oe.Value())
+				if err != nil {
+					return nil, err
+				}
+				accs = append(accs, a)
+			}
+		case "granularity":
+			return nil, mongoerr.Unimplemented("$bucketAuto 'granularity'")
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeBucketAutoUnknownArg, "Unrecognized option to $bucketAuto: %s", e.Key())
+		}
+	}
+	if !haveGroupBy || !haveBuckets {
+		return nil, mongoerr.New(mongoerr.CodeBucketAutoMissing, "$bucketAuto requires 'groupBy' and 'buckets' to be specified")
+	}
+	if buckets <= 0 {
+		return nil, mongoerr.Newf(mongoerr.CodeBucketAutoBucketsPos, "The $bucketAuto 'buckets' field must be greater than 0, but found: %d", buckets)
+	}
+	if len(accs) == 0 { // default output: {count: {$sum: 1}}
+		a, err := defaultCountAcc()
+		if err != nil {
+			return nil, err
+		}
+		accs = []groupAcc{a}
+	}
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		type pair struct {
+			key value.Value
+			doc *value.Document
+		}
+		pairs := make([]pair, 0, len(docs))
+		for _, raw := range docs {
+			d, derr := value.FromRaw(raw)
+			if derr != nil {
+				return nil, mongoerr.Internal("decode $bucketAuto input: " + derr.Error())
+			}
+			k, kerr := groupBy.Eval(&expr.EvalCtx{Root: d})
+			if kerr != nil {
+				return nil, kerr
+			}
+			if value.IsMissing(k) {
+				k = value.Null{} // missing groupBy is grouped as null (as in $group)
+			}
+			pairs = append(pairs, pair{k, d})
+		}
+		sort.SliceStable(pairs, func(i, j int) bool { return value.Compare(pairs[i].key, pairs[j].key) < 0 })
+		n := len(pairs)
+		out := make([]bson.Raw, 0, buckets)
+		if n == 0 {
+			return out, nil
+		}
+		approx := int(math.Round(float64(n) / float64(buckets)))
+		if approx < 1 {
+			approx = 1
+		}
+		for i, bucketNum := 0, 0; i < n; bucketNum++ {
+			isLast := bucketNum == buckets-1
+			bmin := pairs[i].key
+			end := i + approx
+			if isLast || end > n {
+				end = n
+			}
+			for end < n && value.Compare(pairs[end].key, pairs[end-1].key) == 0 {
+				end++ // never split equal groupBy values across a boundary
+			}
+			bmax := pairs[end-1].key // last bucket: inclusive actual max
+			if end < n {
+				bmax = pairs[end].key // otherwise the next bucket's (exclusive) min
+			}
+			bdocs := make([]*value.Document, end-i)
+			for j := i; j < end; j++ {
+				bdocs[j-i] = pairs[j].doc
+			}
+			res, aerr := runBucketAccs(accs, bdocs)
+			if aerr != nil {
+				return nil, aerr
+			}
+			outDoc := value.NewDocument()
+			idDoc := value.NewDocument()
+			idDoc.Set("min", bmin)
+			idDoc.Set("max", bmax)
+			outDoc.Set("_id", idDoc)
+			for k, v := range res.All() {
+				outDoc.Set(k, v)
+			}
+			rb, rerr := outDoc.ToRaw()
+			if rerr != nil {
+				return nil, mongoerr.Internal("encode $bucketAuto output: " + rerr.Error())
+			}
+			out = append(out, rb)
+			i = end
+		}
+		return out, nil
+	}, nil
+}
+
+// bucketAutoBuckets reads the 'buckets' argument: (value, isNumeric, isIntegral).
+func bucketAutoBuckets(rv bson.RawValue) (int, bool, bool) {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return int(rv.Int32()), true, true
+	case bson.TypeInt64:
+		return int(rv.Int64()), true, true
+	case bson.TypeDouble:
+		d := rv.Double()
+		if d != math.Trunc(d) || math.IsInf(d, 0) || math.IsNaN(d) {
+			return 0, true, false
+		}
+		return int(d), true, true
+	}
+	return 0, false, false
+}
+
+// defaultCountAcc builds the implicit $bucket(Auto) output accumulator {count: {$sum: 1}}.
+func defaultCountAcc() (groupAcc, error) {
+	wrap := value.NewDocument()
+	wrap.Set("count", bucketDoc("$sum", value.Int32(1)))
+	raw, err := wrap.ToRaw()
+	if err != nil {
+		return groupAcc{}, mongoerr.Internal("encode default count: " + err.Error())
+	}
+	return parseAccStatement("count", raw.Lookup("count"))
+}
+
+// runBucketAccs accumulates one $bucketAuto bucket's documents through the output accumulators (no
+// group key — the N/top-bottom 'n'/sortBy are constants, evaluated against an empty key) and returns
+// the result fields. A missing accumulator result outputs null (makeDocument's rule).
+func runBucketAccs(accs []groupAcc, docs []*value.Document) (*value.Document, error) {
+	keyCtx := &expr.EvalCtx{Root: value.NewDocument()}
+	insts := make([]accumulator, len(accs))
+	for i, a := range accs {
+		ac, err := a.makeAcc(keyCtx)
+		if err != nil {
+			return nil, err
+		}
+		insts[i] = ac
+	}
+	for _, d := range docs {
+		if err := feedAccs(accs, insts, &expr.EvalCtx{Root: d}); err != nil {
+			return nil, err
+		}
+	}
+	res := value.NewDocument()
+	for i, a := range accs {
+		r := insts[i].result()
+		if value.IsMissing(r) {
+			r = value.Null{}
+		}
+		res.Set(a.name, r)
+	}
+	return res, nil
+}
+
 // d2match filters docs by the matcher (decode-on-demand, returning the byte-faithful stored raw).
 func d2match(docs []bson.Raw, m query.MatchExpr) ([]bson.Raw, error) {
 	var out []bson.Raw
@@ -820,8 +1024,8 @@ func countField(rv bson.RawValue) (string, error) {
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
 	"$redact": true, "$sortByCount": true, "$sample": true,
-	"$bucketAuto": true, "$graphLookup": true,
-	"$documents": true, "$densify": true, "$fill": true,
+	"$graphLookup": true,
+	"$documents":   true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
