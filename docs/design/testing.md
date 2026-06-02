@@ -128,6 +128,14 @@ side (the POC's `conformance-reset-symmetric-drop` hazard); mind container resou
   deterministic clock/OID, natural order, sort tie-break, hello values the driver merely accepts,
   server-constructed field order). Burden of proof: the null hypothesis is *mongod defines it and
   moncko reproduces it across the whole input space*.
+- **Total-sort discipline (a hard rule, not a habit):** any differential case that compares result
+  *order* must impose a **total** sort — a unique tiebreak, e.g. a trailing `_id: 1` — and *especially*
+  must do so whenever the corpus carries an index. mongod does not guarantee order without a sort (it is
+  the query plan's order, scan *or* index order — see wire-command-store §6's "Result ordering &
+  indexes" invariant), so comparing moncko's insertion order against mongod's plan order would
+  manufacture a false divergence on something neither engine guarantees. An *explicit* sort (incl.
+  multikey min/max over array fields) **is** contractual and is compared order-sensitively; the tiebreak
+  only pins what the sort leaves equal. (The "sort tie-break" lib-choice above is this rule.)
 
 ## 10. Spec-first collapse-check
 `canonical = architecture §5 + the protocol-fidelity contract; contract = for the supported surface,

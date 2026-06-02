@@ -153,6 +153,20 @@ lands; the natural-order slice + `_id` index is the floor.)
   `_id`-equality fast path uses the index. (Index-aware planning is a later refinement, *defined*
   here as where it slots in.)
 
+**Result ordering & indexes (invariant).** An *unsorted* query returns the natural-order slice
+(insertion order). An *explicit* `sort` is the contract: `sortLess` (`internal/command/find.go`)
+reproduces mongod's SortKeyGenerator via `multikeySortKey` — an array-valued sort field contributes its
+MIN element (ascending) / MAX (descending), an empty array sorts as undefined (canonical rank 0, below
+null), and a missing field as null. mongod's *unsorted* order is **not** a contract: it is whatever the
+query plan produced — a collection scan *or* an index scan, chosen by a cost model and not even
+deterministic across runs. So moncko returning deterministic insertion order is a faithful lib choice,
+**not** a divergence — an index never changes *which* documents match, only the unspecified order. The
+"index-aware planning" refinement above is therefore *performance only*; it must never be pursued for
+result-order parity, because the result set is already index-independent and the unsorted order is
+unspecified. (This is the same reason a `hint` is validated then ignored — §4d.) Index *features* that DO
+change the result (unique-key rejection; the `min`/`max` index-bound scan) are honored or loud-failed,
+never silently ignored.
+
 **moncko-specific (architecture §1):** deterministic **clock** + **ObjectID** sources (reproducible
 runs), a `Reset` test hook, and the **command/transport fault hooks**.
 
