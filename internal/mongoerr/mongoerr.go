@@ -175,6 +175,14 @@ const (
 	CodeReplaceRootNonObject Code = 40228 // newRoot expression must evaluate to an object
 	CodeReplaceRootSpecType  Code = 40229 // $replaceRoot specification must be an object
 
+	// array-accessor expressions ($size/$arrayElemAt/$first/$last — expression.cpp). These classic
+	// codes are reported by BOTH the classic interpreter ($expr) AND the SBE aggregate path (verified
+	// by probe — unlike $switch, the array accessors share their codes across engines).
+	CodeSizeNonArray        Code = 17124 // the argument to $size must be an array
+	CodeArrayElemAtNonArray Code = 28689 // $arrayElemAt/$first/$last array argument must be an array
+	CodeArrayElemAtIdxType  Code = 28690 // $arrayElemAt second argument must be numeric
+	CodeArrayElemAtIdxInt   Code = 28691 // $arrayElemAt second argument must be a 32-bit integer
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

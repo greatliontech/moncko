@@ -2255,6 +2255,100 @@ func TestDiffAggregateRapid(t *testing.T) {
 	})
 }
 
+// --- array-accessor expression differential ($size/$arrayElemAt/$first/$last) ---
+
+// genArrayAccessorDoc builds {_id, arr} where arr spans every accessor branch: an array of curated
+// scalars (the common case — the accessors hit real elements), null or missing (the accessors return
+// null while $size errors 17124), or a non-array scalar (the accessors error 28689, $size 17124). The
+// per-doc outcome being content-dependent is the point: a leading $sort fixes processing order so the
+// first erroring doc's code is deterministic on both backends.
+func genArrayAccessorDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	switch rapid.IntRange(0, 6).Draw(t, "arrkind") {
+	case 0:
+		// arr missing
+	case 1:
+		d.Set("arr", value.Null{})
+	case 2:
+		d.Set("arr", value.Int32(int32(rapid.IntRange(-5, 5).Draw(t, "scalar")))) // non-array
+	default:
+		n := rapid.IntRange(0, 5).Draw(t, "alen")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genGroupScalar(t)
+		}
+		d.Set("arr", a)
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genArrayIndex draws an $arrayElemAt index: an integral int32/int64/double (in/out of range — out of
+// range yields missing, not an error), a fractional double or a >int32 long (28691), a non-numeric
+// string (28690), or null (the result is null).
+func genArrayIndex(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "idxkind") {
+	case 0:
+		return int32(rapid.IntRange(-6, 6).Draw(t, "iidx"))
+	case 1:
+		return int64(rapid.IntRange(-6, 6).Draw(t, "lidx"))
+	case 2:
+		return float64(rapid.IntRange(-6, 6).Draw(t, "didx")) // integral double
+	case 3:
+		return 0.5 // fractional → 28691
+	case 4:
+		return "x" // non-numeric → 28690
+	case 5:
+		return int64(5000000000) // > int32 → 28691
+	default:
+		return nil // null index → null result
+	}
+}
+
+// genArrayAccessorSpec builds a $project spec applying one accessor to $arr.
+func genArrayAccessorSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "acc") {
+	case 0:
+		return bD(bE("r", bD(bE("$size", "$arr"))))
+	case 1:
+		return bD(bE("r", bD(bE("$first", "$arr"))))
+	case 2:
+		return bD(bE("r", bD(bE("$last", "$arr"))))
+	default:
+		return bD(bE("r", bD(bE("$arrayElemAt", bson.A{"$arr", genArrayIndex(t)}))))
+	}
+}
+
+// TestDiffArrayAccessorRapid: a random $project applying $size/$arrayElemAt/$first/$last to a random
+// array-or-not field must agree with the oracle on the result documents (null/missing propagation,
+// negative indexing, out-of-range → missing) or, when a doc's value triggers an argument error, on the
+// command-error code (17124/28689/28690/28691). A leading $sort by _id fixes the stream so the first
+// erroring doc's code is deterministic.
+func TestDiffArrayAccessorRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrayAccessorDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genArrayAccessorSpec(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $addFields / $set differential ---
 
 // genReshapeValue mirrors genInsertableValue but builds sub-documents with DISTINCT field names

@@ -53,6 +53,14 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseBinaryArith("$divide", rv, pc, func(a []Expr) Expr { return &divideExpr{args: a} })
 	case "$mod":
 		return parseBinaryArith("$mod", rv, pc, func(a []Expr) Expr { return &modExpr{args: a} })
+	case "$size":
+		return parseSize(rv, pc)
+	case "$arrayElemAt":
+		return parseArrayElemAt(rv, pc)
+	case "$first":
+		return parseFirstLast("$first", rv, pc)
+	case "$last":
+		return parseFirstLast("$last", rv, pc)
 	}
 	if unimplementedExprOps[op[1:]] { // op[1:] strips the leading '$'
 		return nil, mongoerr.Unimplemented(op)
@@ -733,21 +741,21 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
 	"abs": true, "acos": true, "acosh": true, "allElementsTrue": true, "anyElementTrue": true,
-	"arrayElemAt": true, "arrayToObject": true, "asin": true, "asinh": true, "atan": true, "atan2": true,
+	"arrayToObject": true, "asin": true, "asinh": true, "atan": true, "atan2": true,
 	"atanh": true, "binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
 	"bsonSize": true, "ceil": true, "concat": true, "concatArrays": true, "convert": true, "cos": true,
 	"cosh": true, "dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
-	"degreesToRadians": true, "exp": true, "expr": true, "filter": true, "first": true,
+	"degreesToRadians": true, "exp": true, "expr": true, "filter": true,
 	"floor": true, "function": true, "getField": true, "hour": true, "in": true, "indexOfArray": true,
 	"indexOfBytes": true, "indexOfCP": true, "isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
-	"isoWeekYear": true, "last": true, "ln": true, "log": true, "log10": true, "ltrim": true,
+	"isoWeekYear": true, "ln": true, "log": true, "log10": true, "ltrim": true,
 	"map": true, "meta": true, "millisecond": true, "minute": true, "month": true,
 	"objectToArray": true, "pow": true, "radiansToDegrees": true, "rand": true, "range": true,
 	"reduce": true, "regexFind": true, "regexFindAll": true, "regexMatch": true, "replaceAll": true, "replaceOne": true,
 	"reverseArray": true, "round": true, "rtrim": true, "second": true, "setDifference": true, "setEquals": true,
 	"setField": true, "setIntersection": true, "setIsSubset": true, "setUnion": true, "sin": true, "sinh": true,
-	"size": true, "slice": true, "sortArray": true, "split": true, "sqrt": true, "strcasecmp": true,
+	"slice": true, "sortArray": true, "split": true, "sqrt": true, "strcasecmp": true,
 	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
 	"tan": true, "tanh": true, "toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true, "toUpper": true,

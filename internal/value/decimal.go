@@ -65,6 +65,29 @@ func (d Decimal) Int64Exact() (int64, bool) {
 	return r.Num().Int64(), true
 }
 
+// Int32Exact returns the decimal as an int32 only when it is finite, integral, and representable as
+// an int32 (mongo's Value::integral for NumberDecimal — toIntExact with no rounding flag).
+func (d Decimal) Int32Exact() (int32, bool) {
+	n, ok := d.Int64Exact()
+	if !ok || int64(int32(n)) != n {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+// toFloat returns the decimal as a float64 (mongo's Decimal128::toDouble), best-effort rounded for a
+// finite value; NaN/±Inf map to their float counterparts. Used by CoerceToDouble.
+func (d Decimal) toFloat() float64 {
+	if d.IsNaN() {
+		return math.NaN()
+	}
+	if s := d.infSign(); s != 0 {
+		return math.Inf(s)
+	}
+	f, _ := d.rat().Float64()
+	return f
+}
+
 // compareDecimals ports compare_numbers.h compareDecimals (v8.0): numeric order for finite/±Inf,
 // then NaN rules — a NaN sorts below every non-NaN, and NaN==NaN. (mongo calls Intel isGreater/
 // isLess first, which are false for NaN, then the NaN checks; finite/Inf is the exact value order.)
