@@ -5,3 +5,4 @@
 
 # rapid property-test failfiles (transient repro aids; real regressions become explicit tests)
 testdata/rapid/
+.claude
