@@ -343,6 +343,13 @@ const (
 	CodeRoundPrecRange    Code = 51083 // $round/$trunc precision must be in [-20, 100]
 	CodeCoerceToLong      Code = 16004 // can't coerce a non-numeric to long (a numeric precision is required)
 
+	// string expressions (expression.cpp). Classic codes, verified identical on the SBE aggregate path
+	// (probe). $concat is string-strict (nullish arg → null; non-string → 16702); $strLenBytes/$strLenCP
+	// require a string argument (a nullish value is not exempt — it errors).
+	CodeConcatNonString Code = 16702 // $concat given a non-string, non-nullish argument
+	CodeStrLenBytesType Code = 34473 // $strLenBytes argument is not a string
+	CodeStrLenCPType    Code = 34471 // $strLenCP argument is not a string
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

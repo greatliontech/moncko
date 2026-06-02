@@ -2680,6 +2680,87 @@ func TestDiffSetOpsRapid(t *testing.T) {
 	})
 }
 
+// --- string operators ($concat/$strLenBytes/$strLenCP) differential ---
+
+// genStrFieldV draws a string-op corpus value: ASCII / multibyte / empty strings (the success path and
+// the byte-vs-codepoint length distinction) plus a number / bool / null / missing (the type-error
+// 16702/34473/34471 and the $concat null-propagation paths).
+func genStrFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "sfv") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-5, 5).Draw(t, "sfi")))
+	case 3:
+		return value.Bool(rapid.Bool().Draw(t, "sfb"))
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "abc", "ABC", "héllo", "naïve", "日本語", "  x  "}).Draw(t, "sfs"))
+	}
+}
+
+// genStrOperand draws a $concat/$strLen operand: a corpus field path, an inline constant (string /
+// number / null — exercising the constant-fold paths at Optimize), or a $literal (a verbatim string).
+func genStrOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "sop") {
+	case 0, 1, 2:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "sfp")
+	case 3:
+		return rapid.SampledFrom([]any{"x", "", "héllo", int32(3), nil}).Draw(t, "sconst")
+	default:
+		return bD(bE("$literal", rapid.SampledFrom([]any{"lit", "$x"}).Draw(t, "slit")))
+	}
+}
+
+// TestDiffStringLenConcatRapid: $concat (nullish arg → null; non-string → 16702) and $strLenBytes/
+// $strLenCP (a non-string argument, nullish included, errors 34473/34471; byte vs code-point length)
+// over a string/number/null corpus must agree with the oracle byte-for-byte (value + error code).
+func TestDiffStringLenConcatRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if v := genStrFieldV(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$strLenBytes", "$strLenCP", "$concat"}).Draw(t, "strop")
+		var expr any
+		if op == "$concat" {
+			n := rapid.IntRange(0, 3).Draw(t, "nops")
+			operands := make(bson.A, n)
+			for i := range operands {
+				operands[i] = genStrOperand(t)
+			}
+			expr = bD(bE(op, operands))
+		} else {
+			expr = bD(bE(op, genStrOperand(t)))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

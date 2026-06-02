@@ -107,6 +107,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseArrayToObject(rv, pc)
 	case "$regexMatch":
 		return parseRegexMatch(rv, pc)
+	case "$concat":
+		return parseConcat(rv, pc)
+	case "$strLenBytes":
+		return parseStrLen("$strLenBytes", false, mongoerr.CodeStrLenBytesType)(rv, pc)
+	case "$strLenCP":
+		return parseStrLen("$strLenCP", true, mongoerr.CodeStrLenCPType)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -850,7 +856,7 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
 	"binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
-	"bsonSize": true, "concat": true, "convert": true,
+	"bsonSize": true, "convert": true,
 	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
@@ -863,7 +869,7 @@ var unimplementedExprOps = map[string]bool{
 	"rtrim": true, "second": true,
 	"setField": true,
 	"split":    true, "strcasecmp": true,
-	"strLenBytes": true, "strLenCP": true, "substr": true, "substrBytes": true, "substrCP": true,
+	"substr": true, "substrBytes": true, "substrCP": true,
 	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,
 	"toString": true, "toUpper": true,
