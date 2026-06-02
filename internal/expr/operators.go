@@ -145,6 +145,14 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseReplace("$replaceOne", false)(rv, pc)
 	case "$replaceAll":
 		return parseReplace("$replaceAll", true)(rv, pc)
+	case "$bitAnd":
+		return parseBitwise("$bitAnd", -1, func(a, b int64) int64 { return a & b })(rv, pc)
+	case "$bitOr":
+		return parseBitwise("$bitOr", 0, func(a, b int64) int64 { return a | b })(rv, pc)
+	case "$bitXor":
+		return parseBitwise("$bitXor", 0, func(a, b int64) int64 { return a ^ b })(rv, pc)
+	case "$bitNot":
+		return parseBitNot(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -887,8 +895,8 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"binarySize": true, "bitAnd": true, "bitNot": true, "bitOr": true, "bitXor": true,
-	"bsonSize": true, "convert": true,
+	"binarySize": true,
+	"bsonSize":   true, "convert": true,
 	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
