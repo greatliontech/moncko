@@ -1765,6 +1765,256 @@ func TestDiffDistinctRapid(t *testing.T) {
 	})
 }
 
+// --- driver-shape parity ($count via CountDocuments, ReplaceOne, Distinct, index helpers) ---
+
+// runCountDocuments drives the driver's CountDocuments helper — which is an aggregation
+// [{$match}, {$skip?}, {$limit?}, {$group:{_id:1, n:{$sum:1}}}] pipeline, NOT the count command — and
+// projects the count, or the command-error code on failure.
+func runCountDocuments(t failer, c *mongo.Client, coll string, filter bson.D, skip, limit int64) (failed bool, code int32, n int64) {
+	t.Helper()
+	guardOracle(t)
+	opt := options.Count()
+	if skip > 0 {
+		opt.SetSkip(skip)
+	}
+	if limit > 0 {
+		opt.SetLimit(limit)
+	}
+	n, err := c.Database("d").Collection(coll).CountDocuments(context.Background(), filter, opt)
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return true, ce.Code, 0
+		}
+		fatalOp(t, "countDocuments", err)
+	}
+	return false, 0, n
+}
+
+// TestDiffCountDocumentsRapid: the driver's CountDocuments (an aggregate $match→$group{_id:1,
+// n:{$sum:1}} shape, with optional $skip/$limit) must agree with the oracle on the count, or on the
+// command-error code for an invalid filter. This exercises the aggregate count path the driver emits,
+// distinct from the raw count command (TestDiffCountRapid).
+func TestDiffCountDocumentsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genExprDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		q := genFilter(t, 3)
+		skip := int64(rapid.IntRange(0, 4).Draw(t, "skip"))
+		limit := int64(rapid.IntRange(0, 6).Draw(t, "limit")) // 0 → no limit
+		of, oc, on := runCountDocuments(t, b.oracle, coll, q, skip, limit)
+		mf, mc, mn := runCountDocuments(t, b.moncko, coll, q, skip, limit)
+		if of != mf || (of && oc != mc) {
+			t.Fatalf("countDocuments success/code differs: filter=%v skip=%d limit=%d oracle=(failed=%v,code=%d) moncko=(failed=%v,code=%d)",
+				q, skip, limit, of, oc, mf, mc)
+		}
+		if !of && on != mn {
+			t.Errorf("countDocuments n differs: filter=%v skip=%d limit=%d oracle=%d moncko=%d", q, skip, limit, on, mn)
+		}
+	})
+}
+
+// replaceResult is the contract-relevant projection of a driver ReplaceOne reply.
+type replaceResult struct {
+	failed                      bool
+	code                        int32
+	matched, modified, upserted int64
+	upsertedID                  string
+}
+
+// driverReplaceOne drives the driver's ReplaceOne helper (a single-document replacement update — the
+// wire shape the driver emits for ReplaceOne, with optional upsert) and projects the UpdateResult.
+func driverReplaceOne(t failer, c *mongo.Client, coll string, filter, replacement bson.D, upsert bool) replaceResult {
+	t.Helper()
+	guardOracle(t)
+	opt := options.Replace()
+	if upsert {
+		opt.SetUpsert(true)
+	}
+	res, err := c.Database("d").Collection(coll).ReplaceOne(context.Background(), filter, replacement, opt)
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return replaceResult{failed: true, code: ce.Code}
+		}
+		var we mongo.WriteException
+		if errors.As(err, &we) && len(we.WriteErrors) > 0 {
+			return replaceResult{failed: true, code: int32(we.WriteErrors[0].Code)}
+		}
+		fatalOp(t, "replaceOne", err)
+	}
+	out := replaceResult{matched: res.MatchedCount, modified: res.ModifiedCount, upserted: res.UpsertedCount}
+	if res.UpsertedID != nil {
+		out.upsertedID = fmt.Sprintf("%v", res.UpsertedID)
+	}
+	return out
+}
+
+// driverDistinctSet drives the driver's Distinct helper and returns the value set (canonical-sorted).
+func driverDistinctSet(t failer, c *mongo.Client, coll, key string) []value.Value {
+	t.Helper()
+	guardOracle(t)
+	raw, err := c.Database("d").Collection(coll).Distinct(context.Background(), key, bD()).Raw()
+	if err != nil {
+		fatalOp(t, "distinct", err)
+	}
+	elems, _ := bson.Raw(raw).Elements()
+	out := make([]value.Value, 0, len(elems))
+	for _, e := range elems {
+		v, derr := value.Decode(e.Value())
+		if derr != nil {
+			t.Fatalf("decode distinct value: %v", derr)
+		}
+		out = append(out, v)
+	}
+	slices.SortStableFunc(out, value.Compare)
+	return out
+}
+
+// TestDiffDriverShapes confirms the exact command shapes the Go driver's high-level helpers emit —
+// ReplaceOne (replacement update), Distinct (over nested/array fields), and the index helpers
+// (CreateOne incl. unique / List / DropOne) — produce identical results on moncko and the oracle.
+// The underlying semantics are also covered by the raw-command differentials; this pins the driver
+// encodings end-to-end. The index subtest reuses one collection (DDL churn — testing.md §7).
+func TestDiffDriverShapes(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+
+	t.Run("ReplaceOne", func(t *testing.T) {
+		coll := seedBoth(t, b, []bson.Raw{
+			abDoc(1, value.Int32(10), value.Str("x")),
+			abDoc(2, value.Int32(20), value.Str("y")),
+		})
+		defer dropColl(b, coll)
+		cases := []struct {
+			name        string
+			filter, rep bson.D
+			upsert      bool
+		}{
+			{"match", bD(bE("_id", int32(1))), bD(bE("a", int32(99))), false},
+			{"nomatch", bD(bE("_id", int32(77))), bD(bE("a", int32(1))), false},
+			{"upsert-insert", bD(bE("_id", int32(5))), bD(bE("a", int32(7))), true},
+			{"upsert-match", bD(bE("_id", int32(2))), bD(bE("a", int32(8))), true},
+		}
+		for _, c := range cases {
+			o := driverReplaceOne(t, b.oracle, coll, c.filter, c.rep, c.upsert)
+			m := driverReplaceOne(t, b.moncko, coll, c.filter, c.rep, c.upsert)
+			if o != m {
+				t.Errorf("%s: ReplaceOne result differs: oracle=%+v moncko=%+v", c.name, o, m)
+			}
+		}
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	})
+
+	t.Run("Distinct", func(t *testing.T) {
+		mk := func(id int, a value.Value, arr value.Array) bson.Raw {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(id)))
+			d.Set("a", a)
+			d.Set("arr", arr)
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			return raw
+		}
+		sub := func(x int32) *value.Document { d := value.NewDocument(); d.Set("x", value.Int32(x)); return d }
+		coll := seedBoth(t, b, []bson.Raw{
+			mk(1, sub(1), value.Array{value.Int32(1), value.Int32(2)}),
+			mk(2, sub(2), value.Array{value.Int32(2), value.Int32(3)}),
+			mk(3, sub(1), value.Array{value.Int32(1)}),
+		})
+		defer dropColl(b, coll)
+		for _, key := range []string{"a", "a.x", "arr", "_id"} {
+			ov, mv := driverDistinctSet(t, b.oracle, coll, key), driverDistinctSet(t, b.moncko, coll, key)
+			if len(ov) != len(mv) {
+				t.Errorf("Distinct key=%q count differs: oracle=%v moncko=%v", key, ov, mv)
+				continue
+			}
+			for i := range ov {
+				if value.Compare(ov[i], mv[i]) != 0 {
+					t.Errorf("Distinct key=%q value %d differs: oracle=%v moncko=%v", key, i, ov[i], mv[i])
+				}
+			}
+		}
+	})
+
+	t.Run("Indexes", func(t *testing.T) {
+		coll := freshColl()
+		insertBoth(t, b, coll, []bson.Raw{abDoc(1, value.Int32(1), value.Int32(2))})
+		defer dropColl(b, coll)
+		models := []mongo.IndexModel{
+			{Keys: bson.D{{Key: "a", Value: 1}}},
+			{Keys: bson.D{{Key: "a", Value: 1}, {Key: "b", Value: -1}}},
+			{Keys: bson.D{{Key: "u", Value: 1}}, Options: options.Index().SetUnique(true)},
+		}
+		// CreateOne: the generated index names must match.
+		for _, mdl := range models {
+			on, oerr := b.oracle.Database("d").Collection(coll).Indexes().CreateOne(ctx, mdl)
+			mn, merr := b.moncko.Database("d").Collection(coll).Indexes().CreateOne(ctx, mdl)
+			if (oerr == nil) != (merr == nil) {
+				t.Fatalf("CreateOne %v: error parity differs: oracle=%v moncko=%v", mdl.Keys, oerr, merr)
+			}
+			if on != mn {
+				t.Errorf("CreateOne %v: name differs: oracle=%q moncko=%q", mdl.Keys, on, mn)
+			}
+		}
+		// List: the index spec set (name → spec) must match.
+		listSpecs := func(c *mongo.Client) map[string]bson.Raw {
+			cur, err := c.Database("d").Collection(coll).Indexes().List(ctx)
+			if err != nil {
+				fatalOp(t, "listIndexes", err)
+			}
+			var specs []bson.Raw
+			if err := cur.All(ctx, &specs); err != nil {
+				fatalOp(t, "listIndexes cursor", err)
+			}
+			m := make(map[string]bson.Raw, len(specs))
+			for _, s := range specs {
+				name, _ := s.Lookup("name").StringValueOK()
+				m[name] = s
+			}
+			return m
+		}
+		om, mm := listSpecs(b.oracle), listSpecs(b.moncko)
+		if len(om) != len(mm) {
+			t.Errorf("List: index count differs: oracle=%d moncko=%d", len(om), len(mm))
+		}
+		for name, os := range om {
+			ms, ok := mm[name]
+			if !ok {
+				t.Errorf("List: index %q on oracle, absent on moncko", name)
+				continue
+			}
+			if !docLogicalEqual(os, ms) {
+				t.Errorf("List: spec %q differs:\n oracle: %s\n moncko: %s", name, os.String(), ms.String())
+			}
+		}
+		// DropOne: dropping by name must succeed on both.
+		for _, name := range []string{"a_1", "u_1"} {
+			oerr := b.oracle.Database("d").Collection(coll).Indexes().DropOne(ctx, name)
+			merr := b.moncko.Database("d").Collection(coll).Indexes().DropOne(ctx, name)
+			if (oerr == nil) != (merr == nil) {
+				t.Errorf("DropOne %q: error parity differs: oracle=%v moncko=%v", name, oerr, merr)
+			}
+		}
+		if len(listSpecs(b.oracle)) != len(listSpecs(b.moncko)) {
+			t.Errorf("post-drop index count differs")
+		}
+	})
+}
+
 // --- arithmetic ($add/$subtract/$multiply/$divide/$mod) differential ---
 //
 // A dedicated corpus + generator spanning the full numeric surface: int32/int64/double (overflow and
