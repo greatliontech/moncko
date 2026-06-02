@@ -11,6 +11,10 @@ import (
 // d128 reconstructs the driver's Decimal128 from the raw bits, for its decode/classify helpers.
 func (d Decimal) d128() bson.Decimal128 { return bson.NewDecimal128(d.H, d.L) }
 
+// String returns the canonical Decimal128 string (mongod's Decimal128::toString), preserving the stored
+// cohort/exponent — e.g. "5.00" stays "5.00", not "5".
+func (d Decimal) String() string { return d.d128().String() }
+
 // IsNaN reports whether the decimal is a NaN.
 func (d Decimal) IsNaN() bool { return d.d128().IsNaN() }
 

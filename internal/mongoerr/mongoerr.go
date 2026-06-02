@@ -346,9 +346,10 @@ const (
 	// string expressions (expression.cpp). Classic codes, verified identical on the SBE aggregate path
 	// (probe). $concat is string-strict (nullish arg → null; non-string → 16702); $strLenBytes/$strLenCP
 	// require a string argument (a nullish value is not exempt — it errors).
-	CodeConcatNonString Code = 16702 // $concat given a non-string, non-nullish argument
-	CodeStrLenBytesType Code = 34473 // $strLenBytes argument is not a string
-	CodeStrLenCPType    Code = 34471 // $strLenCP argument is not a string
+	CodeConcatNonString    Code = 16702 // $concat given a non-string, non-nullish argument
+	CodeStrLenBytesType    Code = 34473 // $strLenBytes argument is not a string
+	CodeStrLenCPType       Code = 34471 // $strLenCP argument is not a string
+	CodeCoerceToStringType Code = 16007 // Value::coerceToString — a type with no string coercion ($toLower/$toUpper/$strcasecmp/$substr*)
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument

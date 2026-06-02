@@ -2761,6 +2761,77 @@ func TestDiffStringLenConcatRapid(t *testing.T) {
 	})
 }
 
+// genCaseFieldV draws a corpus value for the coercing case operators: strings (mixed case + multibyte,
+// to pin ASCII-only folding), the full numeric span (int/long/double incl. the %g-precision-6 corners
+// and random doubles, decimal), null/missing (→ ""), and a bool (→ the 16007 no-coercion error). Dates
+// and timestamps are excluded — their string coercion rides with the date subsystem.
+func genCaseFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 12).Draw(t, "cfv") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Bool(rapid.Bool().Draw(t, "cfb")) // → 16007 (no string coercion)
+	case 3:
+		return value.Int32(int32(rapid.IntRange(-1000, 1000).Draw(t, "cfi")))
+	case 4:
+		return value.Int64(rapid.Int64().Draw(t, "cfl"))
+	case 5, 6:
+		return value.Double(rapid.SampledFrom([]float64{0, 5.0, 5.5, -2.5, 0.1, 1.0 / 3.0, 1e20, 1e-7, 123456789012345.0, math.Copysign(0, -1), -0.000123456789, 99999.9}).Draw(t, "cfd"))
+	case 7:
+		return value.Double(genFloat(t)) // random double → stress %g rounding
+	case 8:
+		return dmDec(rapid.SampledFrom([]string{"5.00", "1.5", "-3.14", "0", "10", "100.000", "0.001"}).Draw(t, "cfdec"))
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "ABC", "Héllo", "NAÏVE", "Mixed123", "日本ABC", "  Trim  ", "z9"}).Draw(t, "cfs"))
+	}
+}
+
+// TestDiffStringCaseRapid: $toLower/$toUpper (coerce the argument to a string — numbers via %g, decimal
+// via its canonical string, null/missing → "" — then ASCII-fold case; a non-coercible type errors 16007)
+// and $strcasecmp (coerce both, ASCII-uppercase, compare → -1/0/1) over a string/number/decimal/null
+// corpus must agree with the oracle byte-for-byte (value + error code).
+func TestDiffStringCaseRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b", "c"} {
+				if v := genCaseFieldV(t); !value.IsMissing(v) {
+					d.Set(f, v)
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$toLower", "$toUpper", "$strcasecmp"}).Draw(t, "caseop")
+		var expr any
+		if op == "$strcasecmp" {
+			expr = bD(bE(op, bson.A{genStrOperand(t), genStrOperand(t)}))
+		} else {
+			expr = bD(bE(op, genStrOperand(t)))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

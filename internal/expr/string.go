@@ -1,6 +1,8 @@
 package expr
 
 import (
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
@@ -104,4 +106,153 @@ func parseStrLen(op string, cp bool, code mongoerr.Code) func(bson.RawValue, *pa
 		}
 		return &strLenExpr{op: op, cp: cp, code: code, args: args}, nil
 	}
+}
+
+// coerceToString mirrors Value::coerceToString (value.cpp): string/symbol/code → the raw string;
+// int/long → base-10; double → C printf %g (default precision 6, lossy — matching str::stream<<double,
+// builder.h SBNUM "%g"); decimal → its canonical Decimal128 string; null/missing/undefined → "". Any
+// other type errors 16007. Date and Timestamp DO coerce in mongod (ISO / pretty), but that formatting is
+// part of the date subsystem and is loud-unimplemented here until it lands (never a silent wrong string).
+func coerceToString(v value.Value) (string, error) {
+	switch x := v.(type) {
+	case value.Str:
+		return string(x), nil
+	case value.Symbol:
+		return string(x), nil
+	case value.JavaScript:
+		return string(x), nil
+	case value.Int32:
+		return strconv.FormatInt(int64(x), 10), nil
+	case value.Int64:
+		return strconv.FormatInt(int64(x), 10), nil
+	case value.Double:
+		return formatDoubleG(float64(x)), nil
+	case value.Decimal:
+		return x.String(), nil
+	case value.Null, value.Missing, value.Undefined:
+		return "", nil
+	case value.Datetime, value.Timestamp:
+		return "", mongoerr.Unimplemented("coercing a date/timestamp to string (rides with the date subsystem)")
+	default:
+		return "", mongoerr.Newf(mongoerr.CodeCoerceToStringType, "can't convert from BSON type %s to String", typeName(v))
+	}
+}
+
+// formatDoubleG reproduces C's snprintf("%g", x) (default precision 6) — mongod's StringBuilder
+// operator<<(double). Go's 'g' with precision 6 is byte-identical for finite values; NaN/±Inf print as
+// C does ("nan"/"inf"/"-inf"), where Go's default would give "NaN"/"+Inf"/"-Inf".
+func formatDoubleG(x float64) string {
+	switch {
+	case math.IsNaN(x):
+		return "nan"
+	case math.IsInf(x, 1):
+		return "inf"
+	case math.IsInf(x, -1):
+		return "-inf"
+	}
+	return strconv.FormatFloat(x, 'g', 6, 64)
+}
+
+// asciiLower / asciiUpper fold case the way boost::to_lower / boost::to_upper do under mongod's C locale:
+// only A-Z / a-z transform. Every byte ≥ 0x80 (all multibyte UTF-8) is left untouched, so "HÉLLO"
+// lowercases to "hÉllo".
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+func asciiUpper(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'a' && b[i] <= 'z' {
+			b[i] -= 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// caseExpr is $toLower (upper=false) or $toUpper (upper=true) — ExpressionToLower/ToUpper: coerce the
+// single argument to a string, then ASCII-fold its case.
+type caseExpr struct {
+	op    string
+	upper bool
+	args  []Expr
+}
+
+func (*caseExpr) isExpr() {}
+
+func (e *caseExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	v, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := coerceToString(v)
+	if err != nil {
+		return nil, err
+	}
+	if e.upper {
+		return value.Str(asciiUpper(s)), nil
+	}
+	return value.Str(asciiLower(s)), nil
+}
+
+func (e *caseExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func parseCase(op string, upper bool) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		args, err := parseArgs(rv, pc)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) != 1 {
+			return nil, arityErr(op, 1, len(args))
+		}
+		return &caseExpr{op: op, upper: upper, args: args}, nil
+	}
+}
+
+// strcasecmpExpr is $strcasecmp (ExpressionStrcasecmp): coerce both arguments to strings, ASCII-uppercase
+// both, and compare — returning -1, 0, or 1. Both arguments are evaluated before either is coerced.
+type strcasecmpExpr struct {
+	args []Expr
+}
+
+func (*strcasecmpExpr) isExpr() {}
+
+func (e *strcasecmpExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	a, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sa, err := coerceToString(a)
+	if err != nil {
+		return nil, err
+	}
+	sb, err := coerceToString(b)
+	if err != nil {
+		return nil, err
+	}
+	return value.Int32(int32(strings.Compare(asciiUpper(sa), asciiUpper(sb)))), nil
+}
+
+func (e *strcasecmpExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+func parseStrcasecmp(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 2 {
+		return nil, arityErr("$strcasecmp", 2, len(args))
+	}
+	return &strcasecmpExpr{args: args}, nil
 }

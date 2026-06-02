@@ -113,6 +113,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseStrLen("$strLenBytes", false, mongoerr.CodeStrLenBytesType)(rv, pc)
 	case "$strLenCP":
 		return parseStrLen("$strLenCP", true, mongoerr.CodeStrLenCPType)(rv, pc)
+	case "$toLower":
+		return parseCase("$toLower", false)(rv, pc)
+	case "$toUpper":
+		return parseCase("$toUpper", true)(rv, pc)
+	case "$strcasecmp":
+		return parseStrcasecmp(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -868,11 +874,11 @@ var unimplementedExprOps = map[string]bool{
 	"regexFind": true, "regexFindAll": true, "replaceAll": true, "replaceOne": true,
 	"rtrim": true, "second": true,
 	"setField": true,
-	"split":    true, "strcasecmp": true,
-	"substr": true, "substrBytes": true, "substrCP": true,
+	"split":    true,
+	"substr":   true, "substrBytes": true, "substrCP": true,
 	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
-	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toLower": true, "toObjectId": true,
-	"toString": true, "toUpper": true,
-	"toUUID": true, "trim": true, "tsIncrement": true, "tsSecond": true, "type": true,
+	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
+	"toString": true,
+	"toUUID":   true, "trim": true, "tsIncrement": true, "tsSecond": true, "type": true,
 	"unsetField": true, "week": true, "year": true,
 }
