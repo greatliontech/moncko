@@ -1,6 +1,7 @@
 package update
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -47,6 +48,13 @@ type bitOp struct {
 	operand value.Value // Int32 or Int64
 }
 
+// pushSortKey is one $push $sort key: the dotted path within each element to sort by (empty = sort the
+// whole element by value), and the direction.
+type pushSortKey struct {
+	path []string
+	desc bool
+}
+
 // modifier is one field modification: an operator, the dotted path it targets, and its argument
 // ($rename also carries a destination path; the array operators carry an element list / a $pop direction;
 // $bit carries an op list; $pull carries a match mode and, for the query modes, a compiled matcher).
@@ -61,6 +69,9 @@ type modifier struct {
 	pullMode   pullMode        // $pull match mode
 	matcher    query.MatchExpr // $pull matcher (pullWrapped / pullObject modes)
 	typeIsDate bool            // $currentDate: true → Date, false → Timestamp
+	pushPos    *int64          // $push $position (nil = append at the end)
+	pushSlice  *int64          // $push $slice (nil = no trimming)
+	pushSort   []pushSortKey   // $push $sort keys (nil = no sort)
 }
 
 // operatorUpdate is a set of field modifications applied in document order, with the array filters the
@@ -167,9 +178,9 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		}
 		return modifier{kind: kind, path: p, arg: v}, nil
 	case "$push":
-		return parsePushLike(modPush, p, arg)
+		return parsePush(p, arg)
 	case "$addToSet":
-		return parsePushLike(modAddToSet, p, arg)
+		return parseAddToSet(p, arg)
 	case "$pop":
 		n, ok := numArg(arg)
 		if !ok || (n != 1 && n != -1) {
@@ -206,34 +217,117 @@ func decode(rv bson.RawValue) value.Value {
 	return v
 }
 
-// parsePushLike compiles $push / $addToSet: a bare value is one element; a {$each: [...]} document is
-// the element list (mongod's PushNode/AddToSetNode). The $push positional/sizing modifiers
-// ($slice/$sort/$position) are loud-unimplemented.
-func parsePushLike(kind modKind, p []string, arg bson.RawValue) (modifier, error) {
-	if doc, ok := arg.DocumentOK(); ok {
-		if each, err := bson.Raw(doc).LookupErr("$each"); err == nil {
-			arr, isArr := each.ArrayOK()
+// parsePush compiles $push (push_node.cpp init): when the argument is an object containing a $each
+// clause (anywhere), the element list comes from $each and the optional $slice/$sort/$position clauses
+// modify the result — any other clause is BadValue; otherwise the whole argument is a single element.
+func parsePush(p []string, arg bson.RawValue) (modifier, error) {
+	doc, ok := arg.DocumentOK()
+	if !ok {
+		return modifier{kind: modPush, path: p, vals: []value.Value{decode(arg)}}, nil
+	}
+	if _, err := bson.Raw(doc).LookupErr("$each"); err != nil {
+		return modifier{kind: modPush, path: p, vals: []value.Value{decode(arg)}}, nil // no $each → single element
+	}
+	m := modifier{kind: modPush, path: p}
+	seen := map[string]bool{}
+	elems, _ := bson.Raw(doc).Elements()
+	for _, e := range elems {
+		k := e.Key()
+		if seen[k] {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "Only one %s is supported.", k)
+		}
+		seen[k] = true
+		switch k {
+		case "$each":
+			arr, isArr := e.Value().ArrayOK()
 			if !isArr {
-				code := mongoerr.CodeBadValue
-				if kind == modAddToSet {
-					code = mongoerr.CodeTypeMismatch
-				}
-				return modifier{}, mongoerr.New(code, "The argument to $each must be an array")
-			}
-			elems, _ := bson.Raw(doc).Elements()
-			for _, e := range elems {
-				if e.Key() != "$each" {
-					return modifier{}, mongoerr.Unimplemented("$push modifier " + e.Key())
-				}
+				return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+					"The argument to $each in $push must be an array but it was of type: %s", e.Value().Type.String())
 			}
 			vals, derr := decodeArrayElems(bson.Raw(arr))
 			if derr != nil {
 				return modifier{}, derr
 			}
-			return modifier{kind: kind, path: p, vals: vals}, nil
+			m.vals = vals
+		case "$slice":
+			n, ok := numArg(e.Value())
+			if !ok {
+				return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+					"The value for $slice must be an integer value but was given type: %s", e.Value().Type.String())
+			}
+			m.pushSlice = &n
+		case "$position":
+			n, ok := numArg(e.Value())
+			if !ok {
+				return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+					"The value for $position must be an integer value, not of type: %s", e.Value().Type.String())
+			}
+			m.pushPos = &n
+		case "$sort":
+			keys, serr := parsePushSort(e.Value())
+			if serr != nil {
+				return modifier{}, serr
+			}
+			m.pushSort = keys
+		default:
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "Unrecognized clause in $push: %s", k)
 		}
 	}
-	return modifier{kind: kind, path: p, vals: []value.Value{decode(arg)}}, nil
+	return m, nil
+}
+
+// parsePushSort compiles a $push $sort clause: 1/-1 sorts the whole element by value; an object
+// {field: 1/-1, …} sorts embedded fields. Any other form is BadValue (push_node.cpp).
+func parsePushSort(rv bson.RawValue) ([]pushSortKey, error) {
+	if obj, ok := rv.DocumentOK(); ok {
+		elems, err := bson.Raw(obj).Elements()
+		if err != nil || len(elems) == 0 {
+			return nil, mongoerr.New(mongoerr.CodeBadValue,
+				"The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields")
+		}
+		keys := make([]pushSortKey, 0, len(elems))
+		for _, e := range elems {
+			dir, ok := numArg(e.Value())
+			if !ok || (dir != 1 && dir != -1) {
+				return nil, mongoerr.New(mongoerr.CodeBadValue,
+					"The $sort element value must be either 1 or -1")
+			}
+			keys = append(keys, pushSortKey{path: strings.Split(e.Key(), "."), desc: dir == -1})
+		}
+		return keys, nil
+	}
+	if n, ok := numArg(rv); ok && (n == 1 || n == -1) {
+		return []pushSortKey{{path: nil, desc: n == -1}}, nil // whole-element sort
+	}
+	if rv.Type == bson.TypeInt32 || rv.Type == bson.TypeInt64 || rv.Type == bson.TypeDouble {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "The $sort element value must be either 1 or -1")
+	}
+	return nil, mongoerr.New(mongoerr.CodeBadValue,
+		"The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields")
+}
+
+// parseAddToSet compiles $addToSet (addtoset_node.cpp init): when the argument is an object whose
+// FIRST field is $each, the element list comes from $each (an array, else TypeMismatch) and no other
+// field may follow it (BadValue); otherwise the whole argument is a single element.
+func parseAddToSet(p []string, arg bson.RawValue) (modifier, error) {
+	if doc, ok := arg.DocumentOK(); ok {
+		if elems, _ := bson.Raw(doc).Elements(); len(elems) > 0 && elems[0].Key() == "$each" {
+			arr, isArr := elems[0].Value().ArrayOK()
+			if !isArr {
+				return modifier{}, mongoerr.Newf(mongoerr.CodeTypeMismatch,
+					"The argument to $each in $addToSet must be an array but it was of type %s", elems[0].Value().Type.String())
+			}
+			if len(elems) > 1 {
+				return modifier{}, mongoerr.New(mongoerr.CodeBadValue, "Found unexpected fields after $each in $addToSet")
+			}
+			vals, derr := decodeArrayElems(bson.Raw(arr))
+			if derr != nil {
+				return modifier{}, derr
+			}
+			return modifier{kind: modAddToSet, path: p, vals: vals}, nil
+		}
+	}
+	return modifier{kind: modAddToSet, path: p, vals: []value.Value{decode(arg)}}, nil
 }
 
 // numArg reads a numeric argument as an integer (int/long, or an integral double), for $pop.
@@ -440,17 +534,42 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		return !value.Identical(res, cur), nil
 	case modPush:
 		cur, found := getPath(doc, path)
+		var base value.Array
+		if found {
+			arr, ok := cur.(value.Array)
+			if !ok {
+				return false, mongoerr.Newf(mongoerr.CodeBadValue, "The field '%s' must be an array but is of type %s", lastSeg(path), cur.Type().Name())
+			}
+			base = arr
+		}
+		// push_node.cpp performPush: insert the $each values at $position, then $sort the whole array,
+		// then $slice it. nModified follows the operator's structural effect, NOT a byte comparison
+		// (verified against mongo:8.0): a non-empty $each is a modification (even when $slice trims it
+		// straight back), a $sort over a non-empty array is a modification (even with no reorder), and a
+		// $slice is a modification only when it actually trims. A $sort/$slice over an empty array, or a
+		// $slice that does not trim, is a no-op.
+		out := pushInsert(base, m.vals, m.pushPos)
+		changed := len(m.vals) > 0
+		if m.pushSort != nil {
+			if len(out) > 0 {
+				changed = true
+			}
+			pushSortArray(out, m.pushSort)
+		}
+		if m.pushSlice != nil {
+			before := len(out)
+			out = pushSlice(out, *m.pushSlice)
+			if len(out) != before {
+				changed = true
+			}
+		}
 		if !found {
-			return setPath(doc, path, append(value.Array{}, m.vals...)) // create [vals...] (empty array if $each:[])
+			return setPath(doc, path, out) // create the field (an empty array when $each:[] and no clauses)
 		}
-		arr, ok := cur.(value.Array)
-		if !ok {
-			return false, mongoerr.Newf(mongoerr.CodeBadValue, "The field '%s' must be an array but is of type %s", lastSeg(path), cur.Type().Name())
+		if !changed {
+			return false, nil
 		}
-		if len(m.vals) == 0 {
-			return false, nil // $push {$each: []} is a no-op
-		}
-		return setPath(doc, path, append(append(value.Array{}, arr...), m.vals...))
+		return setPath(doc, path, out)
 	case modAddToSet:
 		cur, found := getPath(doc, path)
 		var base value.Array
@@ -739,6 +858,87 @@ func bitLong(v value.Value) int64 {
 		return int64(x)
 	}
 	return 0
+}
+
+// pushInsert returns base with vals inserted contiguously at the $push $position (push_node.cpp
+// insertElementsWithPosition): nil or a position past the end appends; a positive position p inserts
+// at index p; a negative position counts from the end (-1 inserts before the last element); a position
+// at or beyond the start (≤ -len) inserts at the front. An empty vals list leaves base unchanged.
+func pushInsert(base value.Array, vals []value.Value, pos *int64) value.Array {
+	out := append(value.Array{}, base...)
+	if len(vals) == 0 {
+		return out
+	}
+	size := int64(len(base))
+	var idx int64
+	switch {
+	case pos == nil || *pos >= size:
+		idx = size
+	case *pos >= 0:
+		idx = *pos
+	case *pos > -size:
+		idx = size + *pos
+	default:
+		idx = 0
+	}
+	res := make(value.Array, 0, len(base)+len(vals))
+	res = append(res, base[:idx]...)
+	res = append(res, vals...)
+	res = append(res, base[idx:]...)
+	return res
+}
+
+// pushSortArray sorts arr in place by the $push $sort keys (stable), comparing each element's field
+// value (or the whole element when the key path is empty) under the canonical value order.
+func pushSortArray(arr value.Array, keys []pushSortKey) {
+	sort.SliceStable(arr, func(i, j int) bool {
+		for _, k := range keys {
+			c := value.Compare(elemField(arr[i], k.path), elemField(arr[j], k.path))
+			if c == 0 {
+				continue
+			}
+			if k.desc {
+				return c > 0
+			}
+			return c < 0
+		}
+		return false
+	})
+}
+
+// elemField returns the value at the dotted path within an array element (a document descent; Missing
+// when absent or non-document), or the element itself for an empty path (whole-element $sort).
+func elemField(e value.Value, path []string) value.Value {
+	cur := e
+	for _, seg := range path {
+		d, ok := cur.(*value.Document)
+		if !ok {
+			return value.Missing{}
+		}
+		v, found := d.Get(seg)
+		if !found {
+			return value.Missing{}
+		}
+		cur = v
+	}
+	return cur
+}
+
+// pushSlice trims arr to abs(n) elements (push_node.cpp): a non-negative n keeps the first abs(n), a
+// negative n keeps the last abs(n); n == 0 empties the array. An array already within the limit is
+// returned unchanged.
+func pushSlice(arr value.Array, n int64) value.Array {
+	abs := n
+	if abs < 0 {
+		abs = -abs
+	}
+	if int64(len(arr)) <= abs {
+		return arr
+	}
+	if n >= 0 {
+		return append(value.Array{}, arr[:abs]...)
+	}
+	return append(value.Array{}, arr[int64(len(arr))-abs:]...)
 }
 
 // lastSeg is the final segment of a dotted path, for the field name in array-operator errors.

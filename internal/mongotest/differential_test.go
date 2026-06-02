@@ -3127,6 +3127,96 @@ func TestDiffUpdateArrayFilterRapid(t *testing.T) {
 	})
 }
 
+// --- $push modifiers ($each / $position / $slice / $sort): insert the $each values at $position,
+// then $sort the whole array, then $slice it (push_node.cpp). The corpus carries a scalar array
+// "arr" (sometimes a non-array, to hit "must be an array") and a document array "ds" (for $sort by
+// field). The generator spans the valid combinations and the parse errors. ---
+
+func genPushModDoc(t *rapid.T, id int) bson.Raw {
+	na := rapid.IntRange(0, 4).Draw(t, "pmna")
+	arr := make(bson.A, na)
+	for i := range arr {
+		arr[i] = int32(rapid.IntRange(0, 9).Draw(t, "pma"))
+	}
+	nd := rapid.IntRange(0, 4).Draw(t, "pmnd")
+	ds := make(bson.A, nd)
+	for i := range ds {
+		ds[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdv"))))
+	}
+	var arrField any = arr
+	if rapid.IntRange(0, 6).Draw(t, "pmscalar") == 0 {
+		arrField = int32(7) // a non-array → $push on "arr" is "must be an array"
+	}
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("arr", arrField), bE("ds", ds)))
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genEachInts(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 3).Draw(t, "pmen")
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = int32(rapid.IntRange(0, 9).Draw(t, "pmev"))
+	}
+	return a
+}
+
+func genPushModUpdate(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 9).Draw(t, "pmop") {
+	case 0: // bare $push (a single element, no $each)
+		return bD(bE("$push", bD(bE("arr", int32(rapid.IntRange(0, 9).Draw(t, "pmbare"))))))
+	case 1: // $each only
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)))))))
+	case 2: // $each + $position (including negative and out-of-range)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$position", int32(rapid.IntRange(-4, 5).Draw(t, "pmpos"))))))))
+	case 3: // $each + $slice (including negative and zero)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$slice", int32(rapid.IntRange(-4, 4).Draw(t, "pmsl"))))))))
+	case 4: // $each + $sort (whole-element 1/-1)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$sort", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmsort")))))))
+	case 5: // $each + $sort + $slice (a capped sorted array)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$sort", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmsort5")),
+			bE("$slice", int32(rapid.IntRange(-4, 4).Draw(t, "pmsl5"))))))))
+	case 6: // document array: $each docs + $sort by field + $slice
+		ne := rapid.IntRange(0, 3).Draw(t, "pmden")
+		each := make(bson.A, ne)
+		for i := range each {
+			each[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdev"))))
+		}
+		return bD(bE("$push", bD(bE("ds", bD(bE("$each", each),
+			bE("$sort", bD(bE("v", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmdsort")))),
+			bE("$slice", int32(rapid.IntRange(-5, 5).Draw(t, "pmdsl"))))))))
+	case 7: // invalid: an unrecognized clause
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)), bE("$nope", int32(1)))))))
+	case 8: // invalid: $sort value other than 1/-1
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)), bE("$sort", int32(2)))))))
+	default: // invalid: $each is not an array
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", int32(5)))))))
+	}
+}
+
+// TestDiffUpdatePushModRapid: random $push with $each/$position/$slice/$sort must agree with the oracle
+// on the update outcome (parse errors and nModified) and the resulting documents (insert position,
+// sort order, and slice trimming exact).
+func TestDiffUpdatePushModRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPushModDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPushModUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
 // --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
 
 // indexCreateOutcome is the contract-relevant projection of a createIndexes reply.
