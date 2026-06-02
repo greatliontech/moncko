@@ -39,6 +39,11 @@ const (
 	// $ifNull (expression.cpp:ExpressionIfNull::validateChildren).
 	CodeIfNullTooFewArgs Code = 1257300 // $ifNull needs at least two arguments
 
+	// arithmetic ($mod — expression.cpp:ExpressionMod::apply; $divide uses CodeBadValue, and
+	// $add/$subtract/$multiply/$divide non-numeric use CodeTypeMismatch).
+	CodeModByZero     Code = 16610 // can't $mod by zero
+	CodeModNonNumeric Code = 16611 // $mod only supports numeric types
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'

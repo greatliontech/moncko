@@ -9,3 +9,5 @@ cite an issue doc — only kept-current artifacts.
 | Issue | Lands | Summary |
 |---|---|---|
 | [store-lock-granularity](store-lock-granularity.md) | when profiling shows store-lock contention | Revisit per-collection locking; today one global RWMutex (correctness-first — lock granularity is perf, not parity) |
+| [decimal-arithmetic](decimal-arithmetic.md) | when a Decimal128 arithmetic impl is available | $add/$subtract/$multiply/$divide/$mod ($inc/$mul) over Decimal128; deferred (no stdlib decimal128 arithmetic) — decimal operands loud-fail, excluded from the generator |
+| [date-arithmetic](date-arithmetic.md) | when $add/$subtract date semantics are implemented | Date arms of $add/$subtract (date±ms, Date−Date); deferred — date operands loud-fail on that path, excluded from the generator |

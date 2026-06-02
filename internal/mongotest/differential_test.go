@@ -1688,3 +1688,119 @@ func TestDiffDistinctRapid(t *testing.T) {
 		}
 	})
 }
+
+// --- arithmetic ($add/$subtract/$multiply/$divide/$mod) differential ---
+//
+// A dedicated corpus + generator that EXCLUDES decimal and date operands: mongod's decimal128 and date
+// arithmetic are deferred in moncko (docs/issues/decimal-arithmetic.md, date-arithmetic.md), so keeping
+// them out of the generator keeps the differential on the implemented int/long/double surface — a
+// divergence is a real bug, not a known stub. Non-numeric (string/bool) and null operands ARE generated
+// to pin type-mismatch and null-propagation parity. The arithmetic result TYPE is not yet observable
+// (no $project), so this drives the arithmetic through $expr comparisons (value + error parity); the
+// result-type rendering is pinned by the value-layer unit tests until $project/$inc make it observable.
+
+// genArithScalar draws an arithmetic corpus field value: full-range int32/int64/double (rich overflow
+// and Int->Long->Double promotion), plus occasional non-numeric (string/bool) and null operands.
+func genArithScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "akind") {
+	case 0, 1, 2:
+		return value.Int32(rapid.Int32().Draw(t, "ai32"))
+	case 3, 4:
+		return value.Int64(rapid.Int64().Draw(t, "ai64"))
+	case 5, 6:
+		return value.Double(genFloat(t))
+	case 7:
+		return value.Str(rapid.SampledFrom([]string{"x", "5", ""}).Draw(t, "astr"))
+	case 8:
+		return value.Bool(rapid.Bool().Draw(t, "abool"))
+	default:
+		return value.Null{}
+	}
+}
+
+func genArithDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b", "c"} {
+		if rapid.IntRange(0, 9).Draw(t, "ap_"+f) != 0 { // ~90% present, exercises missing-operand null too
+			d.Set(f, genArithScalar(t))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genArithConst draws a numeric constant operand (no decimal); 0 appears so $divide/$mod-by-zero is
+// exercised (constant-folded at optimize → parse-time error; both backends must agree).
+func genArithConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "aconst") {
+	case 0:
+		return rapid.Int32().Draw(t, "ci32")
+	case 1:
+		return int64(rapid.Int64().Draw(t, "ci64"))
+	case 2:
+		return genFloat(t)
+	case 3:
+		return int32(0)
+	default:
+		return rapid.SampledFrom([]int32{0, 1, 2, -1, 7}).Draw(t, "csmall")
+	}
+}
+
+func genArithArr(t *rapid.T, depth, lo, hi int) bson.A {
+	n := rapid.IntRange(lo, hi).Draw(t, "an")
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = genArith(t, depth)
+	}
+	return a
+}
+
+// genArith generates a structurally-valid arithmetic expression over EXACTLY the implemented operators
+// ($add/$multiply variadic; $subtract/$divide/$mod binary), with leaves of field paths ($a/$b/$c) or
+// numeric constants. It can error at eval (divide/mod by zero, a non-numeric field) — that error parity
+// is part of the contract.
+func genArith(t *rapid.T, depth int) any {
+	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "aleaf") == 0 {
+		if rapid.Bool().Draw(t, "afield") {
+			return rapid.SampledFrom([]string{"$a", "$b", "$c"}).Draw(t, "afp")
+		}
+		return genArithConst(t)
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "aop") {
+	case 0:
+		return bD(bE("$add", genArithArr(t, depth-1, 1, 3)))
+	case 1:
+		return bD(bE("$multiply", genArithArr(t, depth-1, 1, 3)))
+	case 2:
+		return bD(bE("$subtract", genArithArr(t, depth-1, 2, 2)))
+	case 3:
+		return bD(bE("$divide", genArithArr(t, depth-1, 2, 2)))
+	default:
+		return bD(bE("$mod", genArithArr(t, depth-1, 2, 2)))
+	}
+}
+
+// TestDiffArithmeticRapid: random arithmetic expressions compared via $expr over a random numeric corpus
+// must select identical documents on moncko and the oracle (value parity), and when an operand makes the
+// arithmetic raise (divide/mod by zero → BadValue/16610, non-numeric → TypeMismatch/16611) both backends
+// must fail with the same code (error parity). rapid shrinks any divergence to a minimal corpus + expr.
+func TestDiffArithmeticRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArithDoc(t, i)
+		}
+		cmp := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte"}).Draw(t, "cmp")
+		filter := exprD(bD(bE(cmp, bson.A{genArith(t, 3), genArith(t, 3)})))
+		seedAndCompareIn(t, b, coll, docs, filter, byID)
+	})
+}
