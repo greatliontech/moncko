@@ -1905,3 +1905,120 @@ func TestDiffUpdateArithRapid(t *testing.T) {
 		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
 	})
 }
+
+// --- findAndModify differential ---
+
+// famOutcome is the contract-relevant projection of a findAndModify reply: the lastErrorObject fields
+// (n, updatedExisting, upserted) and the returned document `value`, or a command-error code.
+type famOutcome struct {
+	failed          bool
+	code            int32
+	n               int32
+	updatedExisting bson.RawValue
+	upserted        bson.RawValue
+	value           bson.RawValue
+}
+
+func runFindAndModify(t failer, c *mongo.Client, cmd bson.D) famOutcome {
+	t.Helper()
+	res, code, ok := runCmd(t, c, cmd)
+	if !ok {
+		return famOutcome{failed: true, code: code}
+	}
+	leo, _ := res.Lookup("lastErrorObject").DocumentOK()
+	out := famOutcome{}
+	out.n, _ = bson.Raw(leo).Lookup("n").Int32OK()
+	out.updatedExisting = bson.Raw(leo).Lookup("updatedExisting")
+	out.upserted = bson.Raw(leo).Lookup("upserted")
+	out.value = res.Lookup("value")
+	return out
+}
+
+func rawValueEqual(a, b bson.RawValue) bool { return a.Type == b.Type && bytes.Equal(a.Value, b.Value) }
+
+func compareFAM(t failer, oracle, moncko famOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("findAndModify success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("findAndModify error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if oracle.n != moncko.n {
+		t.Errorf("findAndModify n differs: oracle=%d moncko=%d", oracle.n, moncko.n)
+	}
+	if !rawValueEqual(oracle.updatedExisting, moncko.updatedExisting) {
+		t.Errorf("findAndModify updatedExisting differs: oracle=(type %d) moncko=(type %d)", oracle.updatedExisting.Type, moncko.updatedExisting.Type)
+	}
+	if !rawValueEqual(oracle.upserted, moncko.upserted) {
+		t.Errorf("findAndModify upserted differs: oracle=(type %d %v) moncko=(type %d %v)", oracle.upserted.Type, oracle.upserted, moncko.upserted.Type, moncko.upserted)
+	}
+	// value is the returned pre-/post-image: a server-constructed document on an update (field order is
+	// a non-contract → logical compare), or null/absent (compared by raw value).
+	od, ok1 := oracle.value.DocumentOK()
+	md, ok2 := moncko.value.DocumentOK()
+	if ok1 && ok2 {
+		if !docLogicalEqual(bson.Raw(od), bson.Raw(md)) {
+			t.Errorf("findAndModify value differs:\n oracle: %s\n moncko: %s", bson.Raw(od).String(), bson.Raw(md).String())
+		}
+	} else if !rawValueEqual(oracle.value, moncko.value) {
+		t.Errorf("findAndModify value type differs: oracle=(type %d) moncko=(type %d)", oracle.value.Type, moncko.value.Type)
+	}
+}
+
+// famSort draws a sort over _id (a unique scalar): the order is total — the sort-first document
+// findAndModify acts on is deterministic (no tie-break lib choice) — and the sort field is never an
+// array, so it stays off the multikey sort-by-min/max-element gap (docs/issues/sort-array-multikey.md).
+// It still exercises that findAndModify honors the sort field + direction (vs natural order).
+func famSort(t *rapid.T) bson.D {
+	if rapid.Bool().Draw(t, "famdesc") {
+		return bD(bE("_id", -1))
+	}
+	return bD(bE("_id", 1))
+}
+
+// TestDiffFindAndModifyRapid: random findAndModify (remove, or update with new/upsert, over a sort with
+// a total order) on a random corpus must agree with the oracle on the reply (lastErrorObject n/
+// updatedExisting/upserted + the returned value document) AND on the resulting collection. Reuses
+// genFilter (matcher error parity rides through) and genUpdate (the operator/replacement surface).
+func TestDiffFindAndModifyRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+
+		cmd := bD(bE("findAndModify", coll))
+		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+			cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
+			cmd = append(cmd, bE("update", genUpdate(t)), bE("upsert", true))
+		} else {
+			cmd = append(cmd, bE("query", genFilter(t, 3)))
+			if rapid.Bool().Draw(t, "remove") {
+				cmd = append(cmd, bE("remove", true))
+			} else {
+				cmd = append(cmd, bE("update", genUpdate(t)))
+			}
+		}
+		if rapid.Bool().Draw(t, "sort") {
+			cmd = append(cmd, bE("sort", famSort(t)))
+		}
+		if rapid.Bool().Draw(t, "new") {
+			cmd = append(cmd, bE("new", true))
+		}
+		compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
+		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	})
+}

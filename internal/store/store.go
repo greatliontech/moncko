@@ -386,6 +386,91 @@ func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(
 	return res, nil
 }
 
+// FindModifyResult is the outcome of FindAndModify: the affected document (the pre- or post-image, nil
+// if there was none), whether a document matched, and — on an upsert insert — the new _id.
+type FindModifyResult struct {
+	Value      bson.Raw
+	Matched    int
+	UpsertedID value.Value
+}
+
+// FindAndModify atomically finds the documents matching pred, orders them by less (the command's sort;
+// nil = natural order), and acts on the FIRST: with remove it deletes and returns it; otherwise it
+// applies apply (an operator or replacement update) and returns the pre- or post-image per returnNew.
+// With no match and upsert it inserts mkInsert's document. The whole find-order-modify runs under the
+// write lock, so it is a single atomic step (mongod's findAndModify contract).
+func (s *Store) FindAndModify(ns string, pred func(bson.Raw) (bool, error), less func(a, b bson.Raw) bool, remove bool, apply func(*value.Document) (bool, error), returnNew, upsert bool, mkInsert func() (bson.Raw, error)) (FindModifyResult, *mongoerr.CommandError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res := FindModifyResult{}
+	coll := s.collForRead(ns)
+	var matches []int
+	if coll != nil {
+		for i := range coll.docs {
+			ok, err := pred(coll.docs[i].raw)
+			if err != nil {
+				return res, asErr(err)
+			}
+			if ok {
+				matches = append(matches, i)
+			}
+		}
+	}
+	if less != nil {
+		sort.SliceStable(matches, func(a, b int) bool { return less(coll.docs[matches[a]].raw, coll.docs[matches[b]].raw) })
+	}
+	if len(matches) == 0 {
+		if remove || !upsert {
+			return res, nil
+		}
+		raw, err := mkInsert()
+		if err != nil {
+			return res, asErr(err)
+		}
+		stored, id, perr := s.prepareDoc(raw)
+		if perr != nil {
+			return res, perr
+		}
+		c := s.collForWrite(ns)
+		if c.hasID(id) {
+			return res, mongoerr.DuplicateKey(ns)
+		}
+		c.docs = append(c.docs, storedDoc{raw: stored, id: id})
+		res.UpsertedID = id
+		if returnNew {
+			res.Value = stored
+		}
+		return res, nil
+	}
+	i := matches[0]
+	pre := coll.docs[i].raw
+	res.Matched = 1
+	if remove {
+		res.Value = pre
+		coll.docs = append(coll.docs[:i], coll.docs[i+1:]...)
+		return res, nil
+	}
+	doc, derr := value.FromRaw(pre)
+	if derr != nil {
+		return res, mongoerr.Internal("decode stored document: " + derr.Error())
+	}
+	if _, aerr := apply(doc); aerr != nil {
+		return res, asErr(aerr)
+	}
+	newRaw, eerr := doc.ToRaw()
+	if eerr != nil {
+		return res, mongoerr.Internal("encode updated document: " + eerr.Error())
+	}
+	id, _ := doc.Get("_id")
+	coll.docs[i] = storedDoc{raw: newRaw, id: id}
+	if returnNew {
+		res.Value = newRaw
+	} else {
+		res.Value = pre
+	}
+	return res, nil
+}
+
 // asErr coerces a closure error to a *mongoerr.CommandError (matcher/update errors already are).
 func asErr(err error) *mongoerr.CommandError {
 	if ce, ok := err.(*mongoerr.CommandError); ok {

@@ -90,33 +90,29 @@ func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D
 	}
 }
 
-// sortDocs stably sorts docs in place by the sort spec ({field: ±1, …}); ties keep insertion order
-// (sort tie-break is a documented lib choice). Comparison is value.Compare; an absent sort field is
-// Missing (ordered per the canonical rank).
-func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
+// sortLess compiles a sort spec ({field: ±1, …}) into a less-comparator over raw documents. Comparison
+// is value.Compare; an absent sort field is Missing (ordered per the canonical rank); ties keep
+// insertion order via the caller's stable sort (sort tie-break is a documented lib choice).
+func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, error) {
 	type key struct {
 		path []string
 		desc bool
 	}
 	elems, err := sortSpec.Elements()
 	if err != nil {
-		return mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
 	}
 	keys := make([]key, 0, len(elems))
 	for _, e := range elems {
 		dir := intVal(sortSpec, e.Key())
 		if dir != 1 && dir != -1 {
-			return mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
 		}
 		keys = append(keys, key{path: strings.Split(e.Key(), "."), desc: dir == -1})
 	}
-
-	var sortErr error
-	sort.SliceStable(docs, func(i, j int) bool {
+	return func(a, b bson.Raw) bool {
 		for _, k := range keys {
-			ai := fieldValue(docs[i], k.path)
-			aj := fieldValue(docs[j], k.path)
-			c := value.Compare(ai, aj)
+			c := value.Compare(fieldValue(a, k.path), fieldValue(b, k.path))
 			if c == 0 {
 				continue
 			}
@@ -126,8 +122,17 @@ func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
 			return c < 0
 		}
 		return false
-	})
-	return sortErr
+	}, nil
+}
+
+// sortDocs stably sorts docs in place by the sort spec.
+func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
+	less, err := sortLess(sortSpec)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(docs, func(i, j int) bool { return less(docs[i], docs[j]) })
+	return nil
 }
 
 // fieldValue decodes the value at the dotted path in raw, or Missing if absent/undecodable.

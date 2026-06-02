@@ -62,8 +62,11 @@ var commandFields = map[string]fieldSet{
 	"listdatabases":    newFieldSet("nameOnly", "authorizedDatabases", "filter"),
 	"count":            newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId"),
 	"distinct":         newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics"),
-	"ping":             newFieldSet(),
-	"endsessions":      newFieldSet("endSessions"),
+	"findandmodify": newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
+		"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
+		"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID"),
+	"ping":        newFieldSet(),
+	"endsessions": newFieldSet("endSessions"),
 }
 
 // validateFields enforces mongod's strict per-command field parsing: a top-level field that is not the

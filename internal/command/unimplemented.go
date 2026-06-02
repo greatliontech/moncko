@@ -20,10 +20,6 @@ func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
 
-func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
-	return nil, mongoerr.CommandNotSupported(req.Command)
-}
-
 func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
 	return nil, mongoerr.CommandNotSupported(req.Command)
 }
