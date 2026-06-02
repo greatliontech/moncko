@@ -9,6 +9,7 @@ package query
 
 import (
 	"math"
+	"strconv"
 
 	"github.com/greatliontech/moncko/internal/value"
 )
@@ -17,9 +18,46 @@ import (
 // this package (isMatchExpr) so the operator set is closed (architecture §3.2).
 type MatchExpr interface {
 	// Matches reports whether doc satisfies the expression. The error carries runtime failures
-	// (only $expr can produce one; the core operators never do).
-	Matches(doc *value.Document) (bool, error)
+	// (only $expr can produce one; the core operators never do). rec, when non-nil, records the
+	// positional-$ array offset (mongo's MatchDetails elemMatchKey) during the match; callers that
+	// don't need it pass nil and use the bool result alone.
+	Matches(doc *value.Document, rec *posRecorder) (bool, error)
 	isMatchExpr()
+}
+
+// posRecorder captures the positional-$ array offset during a match run — the index of the first
+// array element a leaf predicate matched (mongo's MatchDetails::elemMatchKey, expression_path.h). The
+// last leaf to record wins (so within an AND a later array predicate overrides an earlier one), an
+// $or/$nor subtree never records (mongo passes nullptr details to their children), and a failing AND
+// child resets it.
+type posRecorder struct {
+	key   string
+	found bool
+}
+
+func (r *posRecorder) record(idx int) { r.key, r.found = strconv.Itoa(idx), true }
+func (r *posRecorder) reset()         { r.key, r.found = "", false }
+
+// FirstArrayMatch runs m against doc recording the positional-$ array offset, and returns it as a
+// string (mongo re-runs the query with requestElemMatchKey in update_stage.cpp to resolve '$'). found
+// is false when the match did not bind to any array element (e.g. it matched the array as a whole or a
+// scalar field); the update layer turns that into the "positional operator did not find a match" error.
+// doc is expected to already match m (callers run this only for a matched document).
+func FirstArrayMatch(m MatchExpr, doc *value.Document) (key string, found bool, err error) {
+	rec := &posRecorder{}
+	ok, err := m.Matches(doc, rec)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	return rec.key, rec.found, nil
+}
+
+// candidate is a leaf value a predicate is tested against, with the array offset it carries for the
+// positional $ (the index in the outermost array traversed to reach it, or -1 if it came from a plain
+// field or the array-as-a-whole at top level).
+type candidate struct {
+	v   value.Value
+	idx int
 }
 
 // cmpOp is a comparison kind.
@@ -40,13 +78,18 @@ const (
 // value plus — when leafTraverse is set — each element of a leaf array. leafTraverse is false for
 // operators that act on the array as a whole ($size, $elemMatch). An absent leaf yields a single
 // Missing.
-func candidates(root *value.Document, path []string, leafTraverse bool) []value.Value {
-	var out []value.Value
-	collect(root, path, leafTraverse, &out)
+func candidates(root *value.Document, path []string, leafTraverse bool) []candidate {
+	var out []candidate
+	collect(root, path, leafTraverse, -1, &out)
 	return out
 }
 
-func collect(v value.Value, path []string, leafTraverse bool, out *[]value.Value) {
+// collect appends the leaf candidates for path under v, in mongo's ElementIterator order: a traversed
+// leaf array yields its ELEMENTS FIRST (each carrying the outermost-array offset) and the array as a
+// whole LAST (path.cpp). off is the offset of the outermost array traversed so far (-1 = none yet);
+// once set by the first implicit array traversal it propagates unchanged, which is the offset the
+// positional $ resolves to (mongo's "use our array offset if we have one, otherwise the subcursor's").
+func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]candidate) {
 	switch x := v.(type) {
 	case *value.Document:
 		fv, ok := x.Get(path[0])
@@ -54,12 +97,14 @@ func collect(v value.Value, path []string, leafTraverse bool, out *[]value.Value
 			fv = value.Missing{}
 		}
 		if len(path) == 1 { // leaf
-			*out = append(*out, fv)
-			if leafTraverse {
-				if arr, isArr := fv.(value.Array); isArr {
-					*out = append(*out, arr...)
+			if arr, isArr := fv.(value.Array); isArr && leafTraverse {
+				for i, e := range arr {
+					*out = append(*out, candidate{e, offsetFor(off, i)})
 				}
+				*out = append(*out, candidate{fv, off}) // the array as a whole, after its elements
+				return
 			}
+			*out = append(*out, candidate{fv, off})
 			return
 		}
 		// Descend. A missing or scalar intermediate means the dotted path cannot continue here; mongo's
@@ -67,18 +112,27 @@ func collect(v value.Value, path []string, leafTraverse bool, out *[]value.Value
 		// match a document whose a is absent or non-traversable), not zero candidates.
 		switch fv.(type) {
 		case *value.Document, value.Array:
-			collect(fv, path[1:], leafTraverse, out)
+			collect(fv, path[1:], leafTraverse, off, out)
 		default:
-			*out = append(*out, value.Missing{})
+			*out = append(*out, candidate{value.Missing{}, off})
 		}
 	case value.Array:
-		// non-leaf array: map the remaining path over each element
-		for _, e := range x {
-			collect(e, path, leafTraverse, out)
+		// non-leaf array: map the remaining path over each element, recording the outermost offset
+		for i, e := range x {
+			collect(e, path, leafTraverse, offsetFor(off, i), out)
 		}
 	default:
 		// scalar / Missing with path remaining (reached only via array-element traversal): no candidate
 	}
+}
+
+// offsetFor returns the inherited outermost-array offset if one is already set, else this array's index
+// (the outermost implicit array traversal owns the positional-$ offset).
+func offsetFor(inherited, i int) int {
+	if inherited >= 0 {
+		return inherited
+	}
+	return i
 }
 
 // --- leaf base ---
@@ -92,9 +146,12 @@ type pathLeaf struct {
 
 func (pathLeaf) isMatchExpr() {}
 
-func (l pathLeaf) matchPath(doc *value.Document, pred func(value.Value) bool) bool {
+func (l pathLeaf) matchPath(doc *value.Document, pred func(value.Value) bool, rec *posRecorder) bool {
 	for _, c := range candidates(doc, l.path, l.leafTraverse) {
-		if pred(c) {
+		if pred(c.v) {
+			if rec != nil && c.idx >= 0 { // record the offset of the first matching array element
+				rec.record(c.idx)
+			}
 			return true
 		}
 	}
@@ -111,8 +168,8 @@ type comparison struct {
 
 func (c *comparison) matchesElem(e value.Value) bool { return compareMatch(c.op, e, c.rhs) }
 
-func (c *comparison) Matches(doc *value.Document) (bool, error) {
-	return c.matchPath(doc, c.matchesElem), nil
+func (c *comparison) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return c.matchPath(doc, c.matchesElem, rec), nil
 }
 
 // compareMatch is mongo's ComparisonMatchExpression::matchesSingleElement: type-bracketed, with the
@@ -186,8 +243,10 @@ func (n *inNode) matchesElem(e value.Value) bool {
 	return false
 }
 
-func (n *inNode) Matches(doc *value.Document) (bool, error) {
-	return n.matchPath(doc, n.matchesElem) != n.negate, nil
+func (n *inNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	// $nin negates the membership test: when it matches (no member found) nothing was recorded, and
+	// when a member is found the node returns false so an enclosing AND resets any recording.
+	return n.matchPath(doc, n.matchesElem, rec) != n.negate, nil
 }
 
 // --- $exists ---
@@ -197,15 +256,16 @@ type existsNode struct {
 	want bool
 }
 
-func (n *existsNode) Matches(doc *value.Document) (bool, error) {
-	present := false
+func (n *existsNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	for _, c := range candidates(doc, n.path, n.leafTraverse) {
-		if _, missing := c.(value.Missing); !missing {
-			present = true
-			break
+		if _, missing := c.v.(value.Missing); !missing {
+			if rec != nil && n.want && c.idx >= 0 { // $exists:true binds to the first present array element
+				rec.record(c.idx)
+			}
+			return n.want, nil
 		}
 	}
-	return present == n.want, nil
+	return !n.want, nil
 }
 
 // --- logical ---
@@ -225,20 +285,29 @@ const (
 
 func (*logical) isMatchExpr() {}
 
-func (l *logical) Matches(doc *value.Document) (bool, error) {
+func (l *logical) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	switch l.kind {
 	case kindAnd:
+		// $and threads the recorder so an array predicate sets the positional offset; a failing child
+		// resets it (mongo's AndMatchExpression::resetOutput).
 		for _, c := range l.children {
-			ok, err := c.Matches(doc)
-			if err != nil || !ok {
+			ok, err := c.Matches(doc, rec)
+			if err != nil {
 				return false, err
+			}
+			if !ok {
+				if rec != nil {
+					rec.reset()
+				}
+				return false, nil
 			}
 		}
 		return true, nil
 	case kindOr, kindNor:
+		// $or/$nor never record a positional offset (mongo passes nullptr details to their children).
 		any := false
 		for _, c := range l.children {
-			ok, err := c.Matches(doc)
+			ok, err := c.Matches(doc, nil)
 			if err != nil {
 				return false, err
 			}
@@ -263,8 +332,10 @@ type notNode struct {
 
 func (*notNode) isMatchExpr() {}
 
-func (n *notNode) Matches(doc *value.Document) (bool, error) {
-	ok, err := n.child.Matches(doc)
+func (n *notNode) Matches(doc *value.Document, _ *posRecorder) (bool, error) {
+	// A $not / $ne match means the child did NOT match, so it never contributes a positional offset
+	// (mongo passes nullptr details to the child).
+	ok, err := n.child.Matches(doc, nil)
 	if err != nil {
 		return false, err
 	}

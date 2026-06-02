@@ -3349,6 +3349,101 @@ func TestDiffUpdateArrayPathRapid(t *testing.T) {
 	})
 }
 
+// --- first-match positional $ update operator: a $ segment resolves to the index of the first array
+// element the query matched (mongo's elemMatchKey, recomputed per matched document). The corpus draws
+// a per-check array "mode" (scalar elements or {x} sub-docs) so the query and update target the same
+// shape; it covers matching predicates ($eq/$gt/$lt/$in/$elemMatch — the bound element is updated), a
+// query that selects the document without binding to an array element (positional fails, BadValue),
+// and the parse errors (a $ in the first position / two $ in one path → BadValue). ---
+
+func genDollarDoc(t *rapid.T, id, mode int) bson.Raw {
+	d := bD(bE("_id", int32(id)), bE("k", int32(rapid.IntRange(0, 5).Draw(t, "dk"))))
+	switch rapid.IntRange(0, 5).Draw(t, "ddshape") {
+	case 0: // arr absent
+	case 1: // arr a non-array scalar
+		d = append(d, bE("arr", int32(rapid.IntRange(0, 9).Draw(t, "dnsc"))))
+	default:
+		n := rapid.IntRange(0, 5).Draw(t, "darn")
+		a := make(bson.A, n)
+		for i := range a {
+			if mode == 0 {
+				a[i] = int32(rapid.IntRange(0, 9).Draw(t, "dsv"))
+			} else {
+				a[i] = bD(bE("x", int32(rapid.IntRange(0, 9).Draw(t, "ddx"))))
+			}
+		}
+		d = append(d, bE("arr", a))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genDollarCase returns a (filter, update, multi) for the positional-$ surface, compatible with the
+// drawn array mode (0 = scalar elements, 1 = {x} sub-docs).
+func genDollarCase(t *rapid.T, mode int) (bson.D, bson.D, bool) {
+	multi := rapid.Bool().Draw(t, "dmulti")
+	switch rapid.IntRange(0, 9).Draw(t, "dcase") {
+	case 0: // $ in the first position → BadValue (parse)
+		return bD(), bD(bE("$set", bD(bE("$", int32(1))))), multi
+	case 1: // two $ in one path → BadValue (parse)
+		return bD(), bD(bE("$set", bD(bE("arr.$.y.$", int32(1))))), multi
+	case 2: // selects the document without binding to an array element → positional fails (BadValue)
+		return bD(bE("k", bD(bE("$gte", int32(0))))), bD(bE("$set", bD(bE("arr.$", int32(7))))), false
+	}
+	v := int32(rapid.IntRange(0, 9).Draw(t, "dv"))
+	if mode == 0 { // scalar array
+		filter := rapid.SampledFrom([]bson.D{
+			bD(bE("arr", bD(bE("$gte", v)))),
+			bD(bE("arr", bD(bE("$lt", v)))),
+			bD(bE("arr", v)),
+			bD(bE("arr", bD(bE("$in", bson.A{v, v + 1})))),
+			bD(bE("arr", bD(bE("$elemMatch", bD(bE("$gte", v), bE("$lte", v+3)))))),
+		}).Draw(t, "dsfilter")
+		upd := rapid.SampledFrom([]bson.D{
+			bD(bE("$set", bD(bE("arr.$", int32(rapid.IntRange(0, 9).Draw(t, "dsset")))))),
+			bD(bE("$inc", bD(bE("arr.$", int32(rapid.IntRange(-3, 3).Draw(t, "dsinc")))))),
+			bD(bE("$mul", bD(bE("arr.$", int32(rapid.IntRange(0, 3).Draw(t, "dsmul")))))),
+			bD(bE("$unset", bD(bE("arr.$", "")))),
+		}).Draw(t, "dsupd")
+		return filter, upd, multi
+	}
+	// doc array {x}
+	filter := rapid.SampledFrom([]bson.D{
+		bD(bE("arr.x", bD(bE("$gte", v)))),
+		bD(bE("arr.x", v)),
+		bD(bE("arr", bD(bE("$elemMatch", bD(bE("x", bD(bE("$gte", v)))))))),
+	}).Draw(t, "ddfilter")
+	upd := rapid.SampledFrom([]bson.D{
+		bD(bE("$set", bD(bE("arr.$.x", int32(rapid.IntRange(0, 9).Draw(t, "ddset")))))),
+		bD(bE("$inc", bD(bE("arr.$.x", int32(rapid.IntRange(-3, 3).Draw(t, "ddinc")))))),
+		bD(bE("$set", bD(bE("arr.$.y", int32(rapid.IntRange(0, 9).Draw(t, "ddsety")))))), // a new sub-field
+		bD(bE("$unset", bD(bE("arr.$.x", "")))),
+	}).Draw(t, "ddupd")
+	return filter, upd, multi
+}
+
+// TestDiffUpdatePositionalRapid: random positional-$ updates must agree with the oracle on the outcome
+// (the bound element's value, n/nModified, the BadValue for a missing array match or a malformed $
+// path) and the resulting documents.
+func TestDiffUpdatePositionalRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		mode := rapid.IntRange(0, 1).Draw(t, "dmode")
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genDollarDoc(t, i, mode)
+		}
+		filter, u, multi := genDollarCase(t, mode)
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, false)
+	})
+}
+
 // --- all-positional $[] update operator: a $[] segment fans the operator out over every element of
 // the array it addresses, which must already exist and be an array (else BadValue); an empty array is
 // a no-op. The corpus puts an array of scalars / sub-docs / nested arrays, a non-array scalar, or

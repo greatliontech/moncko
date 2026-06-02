@@ -126,14 +126,20 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 		if derr != nil {
 			return false, mongoerr.Internal("decode stored document: " + derr.Error())
 		}
-		return m.Matches(doc)
+		return m.Matches(doc, nil)
 	}
 	apply := func(doc *value.Document) (bool, error) {
-		return upd.Apply(doc, false) // returns the authoritative "modified" flag (per-operator semantics)
+		matchedField, perr := positionalField(upd, m, doc)
+		if perr != nil {
+			return false, perr
+		}
+		return upd.Apply(doc, false, matchedField) // returns the authoritative "modified" flag (per-operator semantics)
 	}
 	mkInsert := func() (bson.Raw, error) {
+		// An upsert insert has no matched document, so a positional $ cannot resolve (matchedField "")
+		// — Apply turns that into the "positional operator did not find the match" error, as mongod does.
 		seed := equalitySeed(st.q)
-		if _, e := upd.Apply(seed, true); e != nil {
+		if _, e := upd.Apply(seed, true, ""); e != nil {
 			return nil, e
 		}
 		return seed.ToRaw()
@@ -150,6 +156,18 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 		}
 	}
 	return d.store.Update(ns, pred, apply, st.multi, st.upsert, mkInsert, replacementRaw)
+}
+
+// positionalField resolves the array index a positional $ in upd refers to, by re-running the filter m
+// over the matched document and reading the recorded match offset (mongo re-matches with
+// requestElemMatchKey in update_stage.cpp). It returns "" for a non-positional update or when the match
+// did not bind to an array element — Apply turns the latter into the positional-no-match error.
+func positionalField(upd update.Update, m query.MatchExpr, doc *value.Document) (string, error) {
+	if !upd.IsPositional() {
+		return "", nil
+	}
+	key, _, err := query.FirstArrayMatch(m, doc)
+	return key, err
 }
 
 // equalitySeed builds the document an upsert insert starts from: the filter's top-level equality

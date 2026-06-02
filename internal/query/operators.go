@@ -30,8 +30,8 @@ func (s *sizeNode) matchesElem(e value.Value) bool {
 	return ok && len(arr) == s.n
 }
 
-func (s *sizeNode) Matches(doc *value.Document) (bool, error) {
-	return s.matchPath(doc, s.matchesElem), nil
+func (s *sizeNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return s.matchPath(doc, s.matchesElem, rec), nil
 }
 
 func parseSize(path string, rv bson.RawValue) (MatchExpr, error) {
@@ -54,8 +54,8 @@ func (m *modNode) matchesElem(e value.Value) bool {
 	return ok && v%m.divisor == m.remainder
 }
 
-func (m *modNode) Matches(doc *value.Document) (bool, error) {
-	return m.matchPath(doc, m.matchesElem), nil
+func (m *modNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return m.matchPath(doc, m.matchesElem, rec), nil
 }
 
 func parseMod(path string, rv bson.RawValue) (MatchExpr, error) {
@@ -94,8 +94,8 @@ func (n *typeNode) matchesElem(e value.Value) bool {
 	return n.matchNumber && t.IsNumeric()
 }
 
-func (n *typeNode) Matches(doc *value.Document) (bool, error) {
-	return n.matchPath(doc, n.matchesElem), nil
+func (n *typeNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return n.matchPath(doc, n.matchesElem, rec), nil
 }
 
 func parseType(path string, rv bson.RawValue) (MatchExpr, error) {
@@ -176,8 +176,8 @@ func (b *bitsNode) matchesElem(e value.Value) bool {
 	return false
 }
 
-func (b *bitsNode) Matches(doc *value.Document) (bool, error) {
-	return b.matchPath(doc, b.matchesElem), nil
+func (b *bitsNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return b.matchPath(doc, b.matchesElem, rec), nil
 }
 
 func parseBits(mode bitsMode) pathParser {
@@ -222,8 +222,8 @@ func (n *regexNode) matchesElem(e value.Value) bool {
 	return ok && n.re.MatchString(string(s))
 }
 
-func (n *regexNode) Matches(doc *value.Document) (bool, error) {
-	return n.matchPath(doc, n.matchesElem), nil
+func (n *regexNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
+	return n.matchPath(doc, n.matchesElem, rec), nil
 }
 
 // parseRegex compiles a $regex (string + $options, or a regex literal) into an RE2 matcher. A pattern
@@ -286,12 +286,15 @@ type allNode struct {
 	values []value.Value
 }
 
-func (a *allNode) Matches(doc *value.Document) (bool, error) {
+func (a *allNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	if len(a.values) == 0 {
 		return false, nil // {$all: []} matches nothing
 	}
 	for _, want := range a.values {
-		if !a.matchPath(doc, func(e value.Value) bool { return compareMatch(opEQ, e, want) }) {
+		if !a.matchPath(doc, func(e value.Value) bool { return compareMatch(opEQ, e, want) }, rec) {
+			if rec != nil { // a failed conjunct resets the positional offset (as in $and)
+				rec.reset()
+			}
 			return false, nil
 		}
 	}
@@ -328,13 +331,13 @@ type elemMatchObject struct {
 	sub MatchExpr
 }
 
-func (n *elemMatchObject) Matches(doc *value.Document) (bool, error) {
+func (n *elemMatchObject) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	for _, c := range candidates(doc, n.path, false) {
-		arr, ok := c.(value.Array)
+		arr, ok := c.v.(value.Array)
 		if !ok {
 			continue
 		}
-		for _, e := range arr {
+		for i, e := range arr {
 			// mongo evaluates the sub-filter against every element that is itself an object or array
 			// (BSONElement::isABSONObj); a scalar element is skipped. An array element is viewed as a
 			// document with numeric-string keys (BSONElement::Obj()), so a non-numeric sub-path resolves
@@ -348,11 +351,14 @@ func (n *elemMatchObject) Matches(doc *value.Document) (bool, error) {
 			default:
 				continue
 			}
-			m, err := n.sub.Matches(root)
+			m, err := n.sub.Matches(root, nil) // the sub-filter's own offsets do not escape $elemMatch
 			if err != nil {
 				return false, err
 			}
 			if m {
+				if rec != nil { // $elemMatch records the matching element's index (expression_array.cpp)
+					rec.record(i)
+				}
 				return true, nil
 			}
 		}
@@ -375,13 +381,13 @@ type elemMatchValue struct {
 	preds []func(value.Value) bool
 }
 
-func (n *elemMatchValue) Matches(doc *value.Document) (bool, error) {
+func (n *elemMatchValue) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	for _, c := range candidates(doc, n.path, false) {
-		arr, ok := c.(value.Array)
+		arr, ok := c.v.(value.Array)
 		if !ok {
 			continue
 		}
-		for _, e := range arr {
+		for i, e := range arr {
 			all := true
 			for _, p := range n.preds {
 				if !p(e) {
@@ -390,6 +396,9 @@ func (n *elemMatchValue) Matches(doc *value.Document) (bool, error) {
 				}
 			}
 			if all {
+				if rec != nil { // $elemMatch records the matching element's index
+					rec.record(i)
+				}
 				return true, nil
 			}
 		}

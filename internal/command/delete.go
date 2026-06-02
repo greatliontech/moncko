@@ -125,7 +125,7 @@ func (d *Dispatcher) applyDelete(ns string, stmt deleteStmt) (int, *mongoerr.Com
 		if derr != nil {
 			return false, mongoerr.Internal("decode stored document: " + derr.Error())
 		}
-		return m.Matches(doc)
+		return m.Matches(doc, nil)
 	}
 	removed, perr := d.store.Delete(ns, pred, stmt.deleteAll)
 	if perr != nil {

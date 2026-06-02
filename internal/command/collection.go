@@ -165,7 +165,7 @@ func matchEntry(m query.MatchExpr, entry bson.D) (bool, error) {
 	if err != nil {
 		return false, mongoerr.Internal("decode listing entry: " + err.Error())
 	}
-	return m.Matches(doc)
+	return m.Matches(doc, nil)
 }
 
 // cursorBatchReply builds a single-batch (exhausted, id 0) cursor reply over computed documents.

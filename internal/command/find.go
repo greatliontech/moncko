@@ -75,7 +75,7 @@ func (d *Dispatcher) match(ns string, m query.MatchExpr) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		ok, err := m.Matches(doc)
+		ok, err := m.Matches(doc, nil)
 		if err != nil {
 			return nil, err
 		}

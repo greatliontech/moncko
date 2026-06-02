@@ -321,7 +321,7 @@ type exprMatch struct{ e expr.Expr }
 
 func (*exprMatch) isMatchExpr() {}
 
-func (m *exprMatch) Matches(doc *value.Document) (bool, error) {
+func (m *exprMatch) Matches(doc *value.Document, _ *posRecorder) (bool, error) {
 	v, err := m.e.Eval(&expr.EvalCtx{Root: doc})
 	if err != nil {
 		return false, err

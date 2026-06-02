@@ -75,20 +75,23 @@ type modifier struct {
 }
 
 // operatorUpdate is a set of field modifications applied in document order, with the array filters the
-// modifiers' $[<id>] placeholders resolve against.
+// modifiers' $[<id>] placeholders resolve against. positional is set when any modifier path contains a
+// first-match $, so the caller supplies the matched array index (matchedField) to Apply.
 type operatorUpdate struct {
 	mods        []modifier
 	hasOnInsert bool
+	positional  bool
 	filters     arrayFilterSet
 }
 
-func (*operatorUpdate) isUpdate()           {}
-func (*operatorUpdate) IsReplacement() bool { return false }
+func (*operatorUpdate) isUpdate()            {}
+func (*operatorUpdate) IsReplacement() bool  { return false }
+func (u *operatorUpdate) IsPositional() bool { return u.positional }
 
-func (u *operatorUpdate) Apply(doc *value.Document, isInsert bool) (bool, error) {
+func (u *operatorUpdate) Apply(doc *value.Document, isInsert bool, matchedField string) (bool, error) {
 	changed := false
 	for _, m := range u.mods {
-		c, err := applyMod(doc, m, u.filters, isInsert)
+		c, err := applyMod(doc, m, u.filters, isInsert, matchedField)
 		if err != nil {
 			return changed, err
 		}
@@ -120,15 +123,14 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	if err != nil {
 		return modifier{}, err
 	}
-	// Positional placeholders. $[] (all-positional) and $[<id>] (array-filter) are applied via fan-out
-	// at apply time (the $[<id>] / first-position validation is in parseOperators, which has the filter
-	// set); the first-match $ is not yet implemented — loud, never a wrong result. $rename rejects every
-	// dynamic form ("may not be dynamic"), handled in its own case.
+	// Positional placeholders. $[] (all-positional) and $[<id>] (array-filter) fan out at apply time
+	// (their first-position / declared-filter validation is in parseOperators, which has the filter
+	// set); the first-match $ resolves at apply time to the query's matched array index. $rename rejects
+	// every dynamic form ("may not be dynamic") in its own case, so the $ validation here is for the
+	// other operators: at most one $, never in the first position (update_object_node.cpp).
 	if op != "$rename" {
-		for _, seg := range p {
-			if seg == "$" {
-				return modifier{}, mongoerr.Unimplemented("the positional $ update operator")
-			}
+		if err := validateDollarPositional(p); err != nil {
+			return modifier{}, err
 		}
 	}
 	switch op {
@@ -372,10 +374,53 @@ func containsValue(arr value.Array, v value.Value) bool {
 	return false
 }
 
-// applyMod applies one modifier, recursing through any positional ($[] / $[<id>]) segments to fan the
-// operator out over array elements, else applying directly at the modifier's path.
-func applyMod(doc *value.Document, m modifier, filters arrayFilterSet, isInsert bool) (bool, error) {
-	return applyModRec(doc, m, m.path, filters, isInsert)
+// applyMod applies one modifier. It first resolves a first-match positional $ to the concrete index
+// the query matched (matchedField, mongo's elemMatchKey) — an empty matchedField means the query had
+// no array match, which is the "positional operator did not find the match" error. It then recurses
+// through any all-positional/array-filter ($[] / $[<id>]) segments to fan the operator out, else
+// applies directly at the (now $-free) path.
+func applyMod(doc *value.Document, m modifier, filters arrayFilterSet, isInsert bool, matchedField string) (bool, error) {
+	path := m.path
+	if i := positionalDollar(path); i >= 0 {
+		if matchedField == "" {
+			return false, mongoerr.New(mongoerr.CodeBadValue,
+				"The positional operator did not find the match needed from the query.")
+		}
+		path = append(append(append([]string(nil), path[:i]...), matchedField), path[i+1:]...)
+	}
+	return applyModRec(doc, m, path, filters, isInsert)
+}
+
+// positionalDollar returns the index of the first-match positional $ segment in p, or -1. Parse
+// guarantees at most one (validateDollarPositional).
+func positionalDollar(p []string) int {
+	for i, s := range p {
+		if s == "$" {
+			return i
+		}
+	}
+	return -1
+}
+
+// validateDollarPositional enforces mongod's first-match positional rules on an update path
+// (update_object_node.cpp): at most one $ element, and never in the first position. Both are BadValue.
+func validateDollarPositional(p []string) error {
+	count, first := 0, -1
+	for i, s := range p {
+		if s == "$" {
+			count++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if count > 1 {
+		return mongoerr.Newf(mongoerr.CodeBadValue, "Too many positional (i.e. '$') elements found in path '%s'", strings.Join(p, "."))
+	}
+	if first == 0 {
+		return mongoerr.Newf(mongoerr.CodeBadValue, "Cannot have positional (i.e. '$') element in the first position in path '%s'", strings.Join(p, "."))
+	}
+	return nil
 }
 
 // applyModRec walks path left to right; at the first positional placeholder it resolves the array it
@@ -421,7 +466,7 @@ func applyModRec(doc *value.Document, m modifier, path []string, filters arrayFi
 		if matcher != nil {
 			d := value.NewDocument()
 			d.Set(id, arr[i]) // bind the element to the placeholder, then test the filter (cf. $pull)
-			match, merr := matcher.Matches(d)
+			match, merr := matcher.Matches(d, nil)
 			if merr != nil {
 				return changed, merr
 			}
@@ -789,13 +834,13 @@ func pullMatches(m modifier, elem value.Value) (bool, error) {
 	case pullWrapped:
 		d := value.NewDocument()
 		d.Set("x", elem)
-		return m.matcher.Matches(d)
+		return m.matcher.Matches(d, nil)
 	case pullObject:
 		ed, ok := elem.(*value.Document)
 		if !ok {
 			return false, nil // a non-operator query cannot match a non-document element
 		}
-		return m.matcher.Matches(ed)
+		return m.matcher.Matches(ed, nil)
 	default: // pullEqual
 		return value.Equal(m.arg, elem), nil
 	}

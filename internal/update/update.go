@@ -18,10 +18,17 @@ import (
 // true when the document is being created by an upsert (so $setOnInsert applies). The interface is
 // sealed to this package.
 type Update interface {
-	Apply(doc *value.Document, isInsert bool) (bool, error)
+	// Apply modifies doc in place and reports whether it changed. isInsert is true for an upsert
+	// insert ($setOnInsert applies). matchedField is the query's matched array index (mongo's
+	// elemMatchKey) used to resolve a positional $ — empty when there was no array match, which makes a
+	// positional update fail; it is ignored by updates with no positional $.
+	Apply(doc *value.Document, isInsert bool, matchedField string) (bool, error)
 	// IsReplacement reports whether this is a replacement-style update (a literal document) rather than
 	// an operator update — mongod forbids multi:true for replacement-style updates.
 	IsReplacement() bool
+	// IsPositional reports whether any modifier path contains a positional $, so the caller must supply
+	// the matched array index (recomputed per matched document) to Apply.
+	IsPositional() bool
 	isUpdate()
 }
 
@@ -115,6 +122,9 @@ func parseOperators(elems []bson.RawElement, filters arrayFilterSet) (Update, er
 			if m.kind == modSetOnInsert {
 				u.hasOnInsert = true
 			}
+			if positionalDollar(m.path) >= 0 {
+				u.positional = true // a first-match $ needs the query's matched array index at apply time
+			}
 		}
 	}
 	if len(u.mods) == 0 {
@@ -159,13 +169,14 @@ type replacement struct{ doc *value.Document }
 
 func (*replacement) isUpdate()           {}
 func (*replacement) IsReplacement() bool { return true }
+func (*replacement) IsPositional() bool  { return false }
 
 // Apply replaces every field except _id with the replacement document's fields (mongod preserves the
 // existing _id; the replacement may not specify a different _id, but moncko's command layer guards
 // that). It reports whether the whole document actually changed (the empty-replacement path uses this;
 // a non-empty replacement's nModified follows mongod's binaryEqual(original, replacement) rule applied
 // in the store).
-func (r *replacement) Apply(doc *value.Document, _ bool) (bool, error) {
+func (r *replacement) Apply(doc *value.Document, _ bool, _ string) (bool, error) {
 	before, _ := doc.ToRaw()
 	id, hasID := doc.Get("_id")
 	*doc = *value.NewDocument()

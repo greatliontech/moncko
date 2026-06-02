@@ -47,7 +47,7 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		if derr != nil {
 			return false, mongoerr.Internal("decode stored document: " + derr.Error())
 		}
-		return m.Matches(doc)
+		return m.Matches(doc, nil)
 	}
 	var less func(a, b bson.Raw) bool
 	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
@@ -66,10 +66,17 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		if perr != nil {
 			return nil, perr
 		}
-		apply = func(doc *value.Document) (bool, error) { return upd.Apply(doc, false) }
+		apply = func(doc *value.Document) (bool, error) {
+			matchedField, mferr := positionalField(upd, m, doc)
+			if mferr != nil {
+				return false, mferr
+			}
+			return upd.Apply(doc, false, matchedField)
+		}
 		mkInsert = func() (bson.Raw, error) {
+			// An upsert insert has no matched document, so a positional $ cannot resolve (matchedField "").
 			seed := equalitySeed(qRaw)
-			if _, e := upd.Apply(seed, true); e != nil {
+			if _, e := upd.Apply(seed, true, ""); e != nil {
 				return nil, e
 			}
 			return seed.ToRaw()
