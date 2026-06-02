@@ -2618,6 +2618,99 @@ func TestDiffGroupNRapid(t *testing.T) {
 	})
 }
 
+// --- $top/$bottom/$topN/$bottomN differential. $top/$topN keep the first n in sortBy order,
+// $bottom/$bottomN the last n; a missing sort field sorts as null and a missing output upconverts to
+// null. Every sortBy ENDS WITH the unique _id, so the sort order is total: a sort-key tie on s/t is
+// broken deterministically and the boundary selection + output order are fully defined. (When the sort
+// key genuinely ties, mongod's tie order is non-contractual — SBE differs from the classic multimap's
+// FIFO — so the corpus avoids that, the same way the $min/$max and N-accumulator corpora do.) ---
+
+func genTopBottomDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "tbg"))))
+	switch rapid.IntRange(0, 4).Draw(t, "tbsk") {
+	case 0:
+		// s missing → sorts as null
+	case 1:
+		d.Set("s", value.Null{})
+	default:
+		d.Set("s", value.Int32(int32(rapid.IntRange(0, 4).Draw(t, "tbs")))) // small range → ties
+	}
+	if rapid.IntRange(0, 3).Draw(t, "tbtk") != 0 {
+		d.Set("t", value.Int32(int32(rapid.IntRange(0, 4).Draw(t, "tbt")))) // second sort field
+	}
+	if rapid.IntRange(0, 4).Draw(t, "tbok") != 0 {
+		d.Set("o", value.Int32(int32(rapid.IntRange(0, 20).Draw(t, "tbo")))) // output payload, sometimes missing
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genTopBottomSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 6).Draw(t, "tbinvalid") == 0 {
+		sb := bD(bE("s", 1))
+		return rapid.SampledFrom([]any{
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", int32(5))))),                                                                           // spec not object → 5788001
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("output", "$_id"), bE("sortBy", sb)))))),                                         // N missing n → 5788003
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("sortBy", sb)))))),                                            // missing output → 5788004
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id")))))),                                        // missing sortBy → 5788005
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", sb), bE("bad", int32(1))))))), // unknown arg → 5788002
+			bD(bE("_id", "$g"), bE("r", bD(bE("$top", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", sb)))))),                       // single + n → 5788002
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(0)), bE("output", "$_id"), bE("sortBy", sb)))))),                      // n=0 → 7548606
+			bD(bE("_id", "$g"), bE("r", bD(bE("$bottomN", bD(bE("n", 2.5), bE("output", "$_id"), bE("sortBy", sb)))))),                        // fractional n → 7548606
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", bD(bE("s", int32(0))))))))),   // bad direction 0 → 15975
+			bD(bE("_id", "$g"), bE("r", bD(bE("$topN", bD(bE("n", int32(2)), bE("output", "$_id"), bE("sortBy", bD(bE("s", int32(2))))))))),   // bad direction 2 → 15975
+		}).Draw(t, "tbbad")
+	}
+	op := rapid.SampledFrom([]string{"$top", "$bottom", "$topN", "$bottomN"}).Draw(t, "tbop")
+	single := op == "$top" || op == "$bottom"
+	// Each sortBy ends with the unique _id → a total order (no observable ties; see the section note).
+	sortBy := rapid.SampledFrom([]bson.D{
+		bD(bE("s", 1), bE("_id", 1)), bD(bE("s", -1), bE("_id", 1)),
+		bD(bE("s", 1), bE("t", -1), bE("_id", 1)), bD(bE("t", 1), bE("s", -1), bE("_id", -1)),
+		bD(bE("_id", 1)), bD(bE("_id", -1)),
+	}).Draw(t, "tbsort")
+	output := rapid.SampledFrom([]any{"$_id", "$o", "$$ROOT"}).Draw(t, "tbout")
+	inner := bson.D{bE("output", output), bE("sortBy", sortBy)}
+	if !single {
+		inner = append(inner, bE("n", int32(rapid.IntRange(1, 4).Draw(t, "tbn"))))
+	}
+	var id any = "$g"
+	if rapid.Bool().Draw(t, "tbsingleid") {
+		id = nil // a single group
+	}
+	return bD(bE("_id", id), bE("r", bD(bE(op, inner))))
+}
+
+// TestDiffGroupTopBottomRapid: random $top/$bottom/$topN/$bottomN over a curated corpus must agree with
+// the oracle on the boundary output values (value-exact, array-order-sensitive — compareResultsLogical)
+// and on the parse/sort-pattern/n-value error codes.
+func TestDiffGroupTopBottomRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 10).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genTopBottomDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // input order is immaterial (total sort order); exercises $sort→$group
+			bD(bE("$group", genTopBottomSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).

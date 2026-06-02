@@ -103,6 +103,19 @@ const (
 	CodeNAccFirstLastSpec Code = 5787801 // $firstN/$lastN specification must be an object
 	CodeNAccBadN          Code = 7548606 // 'n' must be coercible to a positive 64-bit integer (SBE, constant n)
 
+	// $top/$bottom/$topN/$bottomN (accumulator_multi.cpp accumulatorNParseArgs, needSortBy=true). The
+	// single variants ($top/$bottom) take an implicit n=1 and reject an explicit 'n' field (it lands in
+	// the unknown-argument branch, 5788002). 'n' VALUE validation shares the N-accumulator SBE path
+	// (CodeNAccBadN). The sortBy object is parsed as a SortPattern (sort_pattern.cpp), 15974/15975.
+	CodeTopBottomSpec        Code = 5788001 // specification must be an object
+	CodeTopBottomUnknownArg  Code = 5788002 // unknown argument to $top/$bottom/$topN/$bottomN
+	CodeTopBottomMissingN    Code = 5788003 // missing value for 'n' (N variants)
+	CodeTopBottomMissingOut  Code = 5788004 // missing value for 'output'
+	CodeTopBottomMissingSort Code = 5788005 // missing value for 'sortBy'
+	CodeSortKeyNotNumber     Code = 15974   // illegal key in sort specification (direction not a number)
+	CodeSortKeyBadDirection  Code = 15975   // sort key ordering must be 1 (ascending) or -1 (descending)
+	CodeSortKeyDuplicate     Code = 7472500 // sort key must not contain duplicate keys
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

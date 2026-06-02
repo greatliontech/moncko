@@ -24,10 +24,18 @@ type groupExec struct {
 }
 
 type groupAcc struct {
-	name  string
-	kind  accumKind
-	arg   expr.Expr // the accumulator argument (the per-document expression); nil for $count
-	nExpr expr.Expr // the per-group 'n' expression for the N-accumulators; nil otherwise
+	name   string
+	kind   accumKind
+	arg    expr.Expr     // the accumulator argument (per-document expr; the OUTPUT expr for $top/$bottom); nil for $count
+	nExpr  expr.Expr     // the per-group 'n' expression for the N/top-bottom-N accumulators; nil otherwise
+	sortBy []sortKeyPart // the $top/$bottom/$topN/$bottomN sort pattern; nil otherwise
+}
+
+// sortKeyPart is one component of a $top/$bottom sortBy: a field-path expression (mongod builds
+// "$<field>" and evaluates it against the input document) with an ascending/descending direction.
+type sortKeyPart struct {
+	path expr.Expr
+	asc  bool
 }
 
 type accumKind int
@@ -47,11 +55,21 @@ const (
 	accMaxN
 	accFirstN
 	accLastN
+	accTop
+	accBottom
+	accTopN
+	accBottomN
 )
 
 // isNAcc reports whether a kind is an N-accumulator (an {input, n} object spec).
 func isNAcc(k accumKind) bool {
 	return k == accMinN || k == accMaxN || k == accFirstN || k == accLastN
+}
+
+// isTopBottom reports whether a kind is a $top/$bottom/$topN/$bottomN accumulator (a {output, sortBy
+// [, n]} object spec, sorting the group's documents and emitting the boundary output values).
+func isTopBottom(k accumKind) bool {
+	return k == accTop || k == accBottom || k == accTopN || k == accBottomN
 }
 
 // accKinds maps an implemented accumulator name to its kind. knownAccs additionally names the real
@@ -62,6 +80,7 @@ var accKinds = map[string]accumKind{
 	"$first": accFirst, "$last": accLast, "$push": accPush, "$count": accCount,
 	"$addToSet": accAddToSet, "$mergeObjects": accMergeObjects,
 	"$minN": accMinN, "$maxN": accMaxN, "$firstN": accFirstN, "$lastN": accLastN,
+	"$top": accTop, "$bottom": accBottom, "$topN": accTopN, "$bottomN": accBottomN,
 }
 
 // knownAccs names the real v8.0 accumulators moncko recognises but has not implemented (loud-failed as
@@ -70,7 +89,6 @@ var accKinds = map[string]accumKind{
 // only in a later release), so as group operators they are unknown (15952), like any other non-operator.
 var knownAccs = map[string]bool{
 	"$stdDevPop": true, "$stdDevSamp": true,
-	"$top": true, "$topN": true, "$bottom": true, "$bottomN": true,
 	"$median": true, "$percentile": true, "$accumulator": true,
 }
 
@@ -153,8 +171,15 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 	}
 	accName := sel[0].Key()
 	argRV := sel[0].Value()
-	if k, ok := accKinds[accName]; ok && isNAcc(k) {
-		return parseNAcc(field, k, accName, argRV) // {input, n} object form, parsed before the array-unary check
+	if k, ok := accKinds[accName]; ok {
+		// The {object}-spec accumulators are parsed before the array-unary check: an array spec is
+		// "specification must be an object" for them, not "is a unary operator".
+		if isNAcc(k) {
+			return parseNAcc(field, k, accName, argRV) // {input, n} object form
+		}
+		if isTopBottom(k) {
+			return parseTopBottom(field, k, accName, argRV) // {output, sortBy[, n]} object form
+		}
 	}
 	if argRV.Type == bson.TypeArray {
 		return groupAcc{}, mongoerr.Newf(mongoerr.CodeAccUnary, "The %s accumulator is a unary operator", accName)
@@ -224,29 +249,160 @@ func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue
 	return groupAcc{name: field, kind: kind, arg: arg, nExpr: nExpr}, nil
 }
 
+// parseTopBottom parses a $top/$bottom/$topN/$bottomN statement {output, sortBy[, n]}
+// (accumulator_multi.cpp accumulatorNParseArgs, needSortBy=true). The single variants ($top/$bottom)
+// take an implicit n=1 and do NOT accept an explicit 'n' field — it falls into the unknown-argument
+// branch (5788002). The output expression is stored as arg; sortBy compiles to field-path sort parts;
+// for the N variants 'n' is the per-group count expression. Missing-field codes (5788003/4/5) are
+// checked after the field loop, so an unknown field (5788002) seen during the loop outranks them.
+func parseTopBottom(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+	single := kind == accTop || kind == accBottom
+	obj, ok := argRV.DocumentOK()
+	if !ok {
+		return groupAcc{}, mongoerr.Newf(mongoerr.CodeTopBottomSpec, "specification must be an object; found %s: %s", accName, argRV.String())
+	}
+	elems, _ := bson.Raw(obj).Elements()
+	var outputRV, sortByRV, nRV bson.RawValue
+	var haveOut, haveSort, haveN bool
+	for _, e := range elems {
+		switch {
+		case e.Key() == "n" && !single:
+			nRV, haveN = e.Value(), true
+		case e.Key() == "output":
+			outputRV, haveOut = e.Value(), true
+		case e.Key() == "sortBy":
+			sortByRV, haveSort = e.Value(), true
+		default:
+			return groupAcc{}, mongoerr.Newf(mongoerr.CodeTopBottomUnknownArg, "Unknown argument to %s '%s'", accName, e.Key())
+		}
+	}
+	if !single && !haveN {
+		return groupAcc{}, mongoerr.New(mongoerr.CodeTopBottomMissingN, "Missing value for 'n'")
+	}
+	if !haveOut {
+		return groupAcc{}, mongoerr.New(mongoerr.CodeTopBottomMissingOut, "Missing value for 'output'")
+	}
+	if !haveSort {
+		return groupAcc{}, mongoerr.New(mongoerr.CodeTopBottomMissingSort, "Missing value for 'sortBy'")
+	}
+	sortBy, err := parseSortBy(sortByRV)
+	if err != nil {
+		return groupAcc{}, err
+	}
+	out, err := expr.Parse(outputRV)
+	if err != nil {
+		return groupAcc{}, err
+	}
+	acc := groupAcc{name: field, kind: kind, arg: out, sortBy: sortBy}
+	if !single {
+		nExpr, err := expr.Parse(nRV)
+		if err != nil {
+			return groupAcc{}, err
+		}
+		acc.nExpr = nExpr
+	}
+	return acc, nil
+}
+
+// parseSortBy compiles a $top/$bottom sortBy object into field-path sort parts (sort_pattern.cpp):
+// each field maps to a numeric direction (safeNumberLong; must be 1 ascending or -1 descending, else
+// 15975; a non-number is 15974) and a "$<field>" path expression resolved against the input document.
+// A duplicate field is 7472500. $meta sort keys are not supported here.
+func parseSortBy(rv bson.RawValue) ([]sortKeyPart, error) {
+	doc, ok := rv.DocumentOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "sortBy must be an object")
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	parts := make([]sortKeyPart, 0, len(elems))
+	seen := make(map[string]bool, len(elems))
+	for _, e := range elems {
+		ev := e.Value()
+		var dir int64
+		switch ev.Type {
+		case bson.TypeInt32:
+			dir = int64(ev.Int32())
+		case bson.TypeInt64:
+			dir = ev.Int64()
+		case bson.TypeDouble:
+			dir = int64(ev.Double()) // safeNumberLong: truncate toward zero
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeSortKeyNotNumber, "Illegal key in $sort specification: %s", e.String())
+		}
+		if dir != 1 && dir != -1 {
+			return nil, mongoerr.New(mongoerr.CodeSortKeyBadDirection, "$sort key ordering must be 1 (for ascending) or -1 (for descending)")
+		}
+		if seen[e.Key()] {
+			return nil, mongoerr.Newf(mongoerr.CodeSortKeyDuplicate, "$sort key must not contain duplicate keys (duplicate: '%s')", e.Key())
+		}
+		seen[e.Key()] = true
+		pe, err := fieldPathExpr(e.Key())
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, sortKeyPart{path: pe, asc: dir == 1})
+	}
+	return parts, nil
+}
+
+// fieldPathExpr builds the "$<field>" field-path expression used as a $top/$bottom sort key, matching
+// mongod's construction of the sortFields argument (accumulator_multi.cpp parseTopBottomN).
+func fieldPathExpr(field string) (expr.Expr, error) {
+	tp, data, err := bson.MarshalValue("$" + field)
+	if err != nil {
+		return nil, mongoerr.Internal("encode sort field path: " + err.Error())
+	}
+	return expr.Parse(bson.RawValue{Type: tp, Value: data})
+}
+
 // makeAcc builds a fresh accumulator for a new group. For the N-accumulators the per-group 'n' is
 // evaluated against the group key and validated (numeric, integral, > 0) before constructing.
 func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
-	if !isNAcc(a.kind) {
+	switch {
+	case isNAcc(a.kind):
+		nv, err := a.nExpr.Eval(keyCtx)
+		if err != nil {
+			return nil, err
+		}
+		n, err := validateAccN(nv)
+		if err != nil {
+			return nil, err
+		}
+		switch a.kind {
+		case accMinN:
+			return &minMaxNAcc{n: n, sense: 1}, nil
+		case accMaxN:
+			return &minMaxNAcc{n: n, sense: -1}, nil
+		case accFirstN:
+			return &firstLastNAcc{n: n}, nil
+		default: // accLastN
+			return &firstLastNAcc{n: n, last: true}, nil
+		}
+	case isTopBottom(a.kind):
+		single := a.kind == accTop || a.kind == accBottom
+		n := 1 // $top/$bottom take an implicit n=1
+		if !single {
+			nv, err := a.nExpr.Eval(keyCtx)
+			if err != nil {
+				return nil, err
+			}
+			nn, err := validateAccN(nv)
+			if err != nil {
+				return nil, err
+			}
+			n = nn
+		}
+		sense := 1 // $top/$topN keep the smallest sort keys
+		if a.kind == accBottom || a.kind == accBottomN {
+			sense = -1 // $bottom/$bottomN keep the largest
+		}
+		asc := make([]bool, len(a.sortBy))
+		for i, sp := range a.sortBy {
+			asc[i] = sp.asc
+		}
+		return &topBottomNAcc{n: n, sense: sense, asc: asc, single: single}, nil
+	default:
 		return newAccumulator(a.kind), nil
-	}
-	nv, err := a.nExpr.Eval(keyCtx)
-	if err != nil {
-		return nil, err
-	}
-	n, err := validateAccN(nv)
-	if err != nil {
-		return nil, err
-	}
-	switch a.kind {
-	case accMinN:
-		return &minMaxNAcc{n: n, sense: 1}, nil
-	case accMaxN:
-		return &minMaxNAcc{n: n, sense: -1}, nil
-	case accFirstN:
-		return &firstLastNAcc{n: n}, nil
-	default: // accLastN
-		return &firstLastNAcc{n: n, last: true}, nil
 	}
 }
 
@@ -305,16 +461,39 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 			groups = append(groups, gr)
 		}
 		for i, a := range g.accs {
-			if a.kind == accCount {
+			switch {
+			case a.kind == accCount:
 				_ = gr.accs[i].add(value.Missing{}) // count ignores its argument
-				continue
-			}
-			av, err := a.arg.Eval(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if err := gr.accs[i].add(av); err != nil {
-				return nil, err
+			case isTopBottom(a.kind):
+				// $top/$bottom need both the per-document sort key (the sortBy field paths) and the
+				// output value, mirroring mongod's {output, sortFields0, …} argument object.
+				key := make([]value.Value, len(a.sortBy))
+				for j, sp := range a.sortBy {
+					kv, err := sp.path.Eval(ctx)
+					if err != nil {
+						return nil, err
+					}
+					if value.IsMissing(kv) {
+						kv = value.Null{} // a missing sort field sorts as null
+					}
+					key[j] = kv
+				}
+				out, err := a.arg.Eval(ctx) // a.arg is the output expression
+				if err != nil {
+					return nil, err
+				}
+				if value.IsMissing(out) {
+					out = value.Null{} // a missing output upconverts to null
+				}
+				gr.accs[i].(*topBottomNAcc).addKeyed(key, out)
+			default:
+				av, err := a.arg.Eval(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if err := gr.accs[i].add(av); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -625,3 +804,98 @@ func (a *firstLastNAcc) add(v value.Value) error {
 }
 
 func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.vals...) }
+
+// topBottomNAcc implements $top/$bottom/$topN/$bottomN (accumulator_multi.cpp AccumulatorTopBottomN).
+// It keeps the n elements with the smallest ($top, sense=+1) or largest ($bottom, sense=-1) sort keys
+// under the sortBy order. mongod backs this with a bounded std::multimap keyed by the sort key: at
+// capacity a strictly-better newcomer evicts the current worst (for $top the largest-key element,
+// std::prev(end); for $bottom the smallest-key element, begin), and a tie at the boundary keeps the
+// first-seen element. The eviction is order-dependent, so this is a faithful simulation rather than a
+// single sort: `kept` is held sorted by (sortKey asc, insertion-seq asc) — exactly the multimap's
+// iteration order — so getValue reads off directly (both senses iterate begin→end, i.e. ascending
+// sort-key order). The single variants ($top/$bottom) use n=1 and emit the lone output value (null if
+// the group was empty); the N variants emit the array.
+type topBottomNAcc struct {
+	n      int
+	sense  int    // +1 = top (keep smallest keys), -1 = bottom (keep largest)
+	asc    []bool // per sort-field direction (ascending vs descending)
+	single bool   // $top/$bottom (scalar result) vs $topN/$bottomN (array result)
+	kept   []topBottomEntry
+	seq    int64
+}
+
+type topBottomEntry struct {
+	key []value.Value
+	out value.Value
+	seq int64
+}
+
+// add is unused: stage() routes $top/$bottom through addKeyed (which carries the sort key). It exists
+// only to satisfy the accumulator interface.
+func (a *topBottomNAcc) add(value.Value) error { return nil }
+
+// cmpKey orders two sort keys under the sortBy directions: ascending uses the canonical value order,
+// descending negates it. Returns <0 if x sorts before y, 0 on a tie.
+func (a *topBottomNAcc) cmpKey(x, y []value.Value) int {
+	for i := range x {
+		c := value.Compare(x[i], y[i])
+		if !a.asc[i] {
+			c = -c
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+// insertSorted places e before the first kept element with a strictly-greater sort key, so equal keys
+// stay in insertion order (FIFO) — matching std::multimap::insert.
+func (a *topBottomNAcc) insertSorted(e topBottomEntry) {
+	idx := len(a.kept)
+	for i := range a.kept {
+		if a.cmpKey(a.kept[i].key, e.key) > 0 {
+			idx = i
+			break
+		}
+	}
+	a.kept = append(a.kept, topBottomEntry{})
+	copy(a.kept[idx+1:], a.kept[idx:])
+	a.kept[idx] = e
+}
+
+func (a *topBottomNAcc) addKeyed(key []value.Value, out value.Value) {
+	e := topBottomEntry{key: key, out: out, seq: a.seq}
+	a.seq++
+	if len(a.kept) < a.n {
+		a.insertSorted(e)
+		return
+	}
+	if a.sense > 0 { // $top: evict the largest-key kept element if the newcomer is strictly smaller
+		worst := a.kept[len(a.kept)-1]
+		if a.cmpKey(worst.key, e.key) > 0 {
+			a.kept = a.kept[:len(a.kept)-1]
+			a.insertSorted(e)
+		}
+	} else { // $bottom: evict the smallest-key kept element if the newcomer is strictly larger
+		worst := a.kept[0]
+		if a.cmpKey(e.key, worst.key) > 0 {
+			a.kept = a.kept[1:]
+			a.insertSorted(e)
+		}
+	}
+}
+
+func (a *topBottomNAcc) result() value.Value {
+	if a.single {
+		if len(a.kept) == 0 {
+			return value.Null{}
+		}
+		return a.kept[0].out
+	}
+	out := value.Array{}
+	for _, e := range a.kept {
+		out = append(out, e.out)
+	}
+	return out
+}
