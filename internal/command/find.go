@@ -125,7 +125,7 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, error) {
 	}
 	return func(a, b bson.Raw) bool {
 		for _, k := range keys {
-			c := value.Compare(fieldValue(a, k.path), fieldValue(b, k.path))
+			c := value.Compare(multikeySortKey(a, k.path, k.desc), multikeySortKey(b, k.path, k.desc))
 			if c == 0 {
 				continue
 			}
@@ -138,6 +138,69 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, error) {
 	}, nil
 }
 
+// multikeySortKey computes a document's sort key for one field path, with mongod's SortKeyGenerator
+// (index-key) rules: a missing field is null; an array-valued field contributes its MINIMUM element for
+// an ascending sort and its MAXIMUM for a descending one (the multikey rule); an empty array is undefined
+// (canonical rank 0 — below null), represented here by value.Missing. A dotted path descends documents
+// and expands arrays (collecting a candidate per element). (Two array-valued sort fields in one document
+// are "parallel arrays", which mongod rejects — deferred, docs/issues/sort-parallel-arrays.md.)
+func multikeySortKey(raw bson.Raw, path []string, desc bool) value.Value {
+	rv, err := raw.LookupErr(path[0])
+	if err != nil {
+		return value.Null{} // missing field → null (mongod extractKeyPart)
+	}
+	v, derr := value.Decode(rv)
+	if derr != nil {
+		return value.Null{}
+	}
+	cands := sortKeyCandidates(v, path[1:])
+	best := cands[0]
+	for _, c := range cands[1:] {
+		cmp := value.Compare(c, best)
+		if (!desc && cmp < 0) || (desc && cmp > 0) {
+			best = c
+		}
+	}
+	return best
+}
+
+// sortKeyCandidates returns the multikey-expanded candidate key values at the remaining path within v
+// (always non-empty). A leaf array yields one candidate per element (an empty leaf array → undefined, as
+// value.Missing); an array mid-path expands each element under the same remaining path; a missing field
+// or a path through a non-document yields null.
+func sortKeyCandidates(v value.Value, path []string) []value.Value {
+	if len(path) == 0 {
+		if arr, ok := v.(value.Array); ok {
+			if len(arr) == 0 {
+				return []value.Value{value.Missing{}} // empty array → undefined (rank 0)
+			}
+			out := make([]value.Value, len(arr))
+			copy(out, arr)
+			return out
+		}
+		return []value.Value{v}
+	}
+	switch x := v.(type) {
+	case *value.Document:
+		fv, found := x.Get(path[0])
+		if !found {
+			return []value.Value{value.Null{}}
+		}
+		return sortKeyCandidates(fv, path[1:])
+	case value.Array:
+		if len(x) == 0 {
+			return []value.Value{value.Null{}} // empty array mid-path → no sub-keys → null
+		}
+		var out []value.Value
+		for _, e := range x {
+			out = append(out, sortKeyCandidates(e, path)...)
+		}
+		return out
+	default:
+		return []value.Value{value.Null{}} // path descends through a scalar → field absent → null
+	}
+}
+
 // sortDocs stably sorts docs in place by the sort spec.
 func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
 	less, err := sortLess(sortSpec)
@@ -146,19 +209,6 @@ func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
 	}
 	sort.SliceStable(docs, func(i, j int) bool { return less(docs[i], docs[j]) })
 	return nil
-}
-
-// fieldValue decodes the value at the dotted path in raw, or Missing if absent/undecodable.
-func fieldValue(raw bson.Raw, path []string) value.Value {
-	rv, err := raw.LookupErr(path...)
-	if err != nil {
-		return value.Missing{}
-	}
-	v, derr := value.Decode(rv)
-	if derr != nil {
-		return value.Missing{}
-	}
-	return v
 }
 
 // skipLimit applies skip then limit. limit ≤ 0 means no limit.

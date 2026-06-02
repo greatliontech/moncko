@@ -2985,12 +2985,26 @@ func genSortArrayElem(t *rapid.T) value.Value {
 	}
 	d := value.NewDocument()
 	if rapid.Bool().Draw(t, "saHasX") {
-		d.Set("x", genSetScalarV(t))
+		d.Set("x", genSortKeyVal(t))
 	}
 	if rapid.Bool().Draw(t, "saHasY") {
-		d.Set("y", genSetScalarV(t))
+		d.Set("y", genSortKeyVal(t))
 	}
 	return d
+}
+
+// genSortKeyVal draws a $sortArray by-field key value: usually a scalar, sometimes a small array — so the
+// differential confirms $sortArray compares the WHOLE field value (no multikey min/max, unlike find/sort).
+func genSortKeyVal(t *rapid.T) value.Value {
+	if rapid.IntRange(0, 3).Draw(t, "skvArr") == 0 {
+		n := rapid.IntRange(0, 3).Draw(t, "skvN")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genSetScalarV(t)
+		}
+		return a
+	}
+	return genSetScalarV(t)
 }
 
 // genSortArrayFieldV draws the $sortArray corpus field: usually a small array of mixed scalar/document
@@ -3155,6 +3169,77 @@ func TestDiffZipRapid(t *testing.T) {
 	})
 }
 
+// --- find/sort over a multikey (array) sort field differential ---
+
+// genFindSortElem draws an element of the sort-field array: a small scalar or a {x: <scalar|array>}
+// document (so a dotted "a.x" sort exercises multikey expansion and present/absent sub-keys).
+func genFindSortElem(t *rapid.T) value.Value {
+	if rapid.Bool().Draw(t, "fseScalar") {
+		return genSetScalarV(t)
+	}
+	d := value.NewDocument()
+	if rapid.Bool().Draw(t, "fseHasX") {
+		d.Set("x", genSetScalarV(t))
+	}
+	return d
+}
+
+// genFindSortA draws the sort-field value: a small array of mixed scalar/document elements, an empty
+// array (undefined), a scalar, null, or absent (the missing→null and empty→undefined sort-key rules).
+func genFindSortA(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "fsa") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return value.Array{} // empty array → undefined
+	case 3:
+		return genSetScalarV(t)
+	default:
+		n := rapid.IntRange(0, 4).Draw(t, "fsn")
+		a := make(value.Array, n)
+		for i := range a {
+			a[i] = genFindSortElem(t)
+		}
+		return a
+	}
+}
+
+// TestDiffFindSortArrayRapid: find with a sort over an array-valued field must order documents exactly
+// like mongod's multikey SortKeyGenerator — min element ascending / max descending, empty array as
+// undefined (below null), missing field as null. A trailing _id:1 (a unique scalar) makes the order
+// total and keeps at most one array-valued sort field (no parallel arrays).
+func TestDiffFindSortArrayRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genFindSortA(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+		field := rapid.SampledFrom([]string{"a", "a.x"}).Draw(t, "fsfield")
+		dir := rapid.SampledFrom([]int32{1, -1}).Draw(t, "fsdir")
+		sortD := bD(bE(field, dir), bE("_id", 1))
+		of := runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortD))
+		mf := runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortD))
+		compareResults(t, of, mf)
+	})
+}
+
 // --- update arithmetic ($inc/$mul) differential ---
 //
 // A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
@@ -3313,9 +3398,9 @@ func compareFAM(t failer, oracle, moncko famOutcome) {
 	}
 }
 
-// famSort draws a sort over _id (a unique scalar): the order is total — the sort-first document
-// findAndModify acts on is deterministic (no tie-break lib choice) — and the sort field is never an
-// array, so it stays off the multikey sort-by-min/max-element gap (docs/issues/sort-array-multikey.md).
+// famSort draws a sort over _id (a unique scalar) so the order is total and the sort-first document
+// findAndModify acts on is deterministic — mongod's sort is not stable for ties, so a non-unique sort
+// key would leave the chosen document to a tie-break lib choice.
 // It still exercises that findAndModify honors the sort field + direction (vs natural order).
 func famSort(t *rapid.T) bson.D {
 	if rapid.Bool().Draw(t, "famdesc") {
@@ -3477,7 +3562,7 @@ func runAggregate(t failer, c *mongo.Client, cmd bson.D) findResult {
 
 // genPipeline builds a pipeline over the implemented stage slice ($match/$sort/$limit/$skip/$count),
 // plus an occasional unknown stage to pin the 16436 parse error. $sort is over _id only (a unique
-// scalar) — total order, and off the multikey sort gap (docs/issues/sort-array-multikey.md).
+// scalar) so the order is total (mongod's sort is not stable for ties).
 func genPipeline(t *rapid.T) bson.A {
 	n := rapid.IntRange(0, 4).Draw(t, "nstages")
 	p := make(bson.A, 0, n)

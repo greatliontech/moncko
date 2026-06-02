@@ -11,8 +11,9 @@ duplicate-key error at insert, depending on version). moncko's `indexKeyTuple`
 (`internal/store/store.go`) takes an array field value as a **single** key (the whole array compared
 by `value.Compare`), so it enforces uniqueness on the array-as-a-whole rather than element-wise.
 
-This is the same family as `sort-array-multikey.md` (whole-field `value.Compare` vs mongod's
-per-element multikey semantics).
+This is the same family as find/sort's multikey sort keys (now implemented in `multikeySortKey`,
+`internal/command/find.go`): the whole array compared by `value.Compare` vs mongod's per-element
+semantics.
 
 ## Scope today
 
