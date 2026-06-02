@@ -63,6 +63,9 @@ const (
 	CodeProjectExprOneField  Code = 40181 // an expression specification must contain exactly one field
 	CodeProjectDottedSubObj  Code = 40183 // cannot use a dotted field name in a sub-object
 	CodeFieldPathEmpty       Code = 15998 // FieldPath field names may not be empty strings
+	CodeFieldPathDollar      Code = 16410 // FieldPath field names may not start with '$'
+	CodeFieldPathNul         Code = 16411 // FieldPath field names may not contain '\0'
+	CodeFieldPathDot         Code = 16412 // FieldPath field names may not contain '.'
 
 	// $project / $unset (projection_parser.cpp + document_source_project.cpp).
 	CodeProjectNotObject     Code = 15969 // $project specification must be an object
@@ -124,6 +127,12 @@ const (
 	CodePercentilePNotArray   Code = 7750301 // $percentile 'p' must be a non-empty array
 	CodePercentilePNotNumeric Code = 7750302 // a $percentile 'p' element must be a number
 	CodePercentilePRange      Code = 7750303 // a $percentile 'p' element must be in [0.0, 1.0]
+
+	// $facet (document_source_facet.cpp).
+	CodeFacetSpecNonEmpty     Code = 40169 // the $facet specification must be a non-empty object
+	CodeFacetArgNotArray      Code = 40170 // arguments to $facet must be arrays
+	CodeFacetArgElemNotObject Code = 40171 // elements of arrays in a $facet spec must be objects
+	CodeFacetStageNotAllowed  Code = 40600 // a stage is not allowed to be used within a $facet stage
 
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object

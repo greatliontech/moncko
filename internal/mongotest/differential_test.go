@@ -3034,6 +3034,84 @@ func TestDiffUnionWithRapid(t *testing.T) {
 	})
 }
 
+// --- $facet differential. $facet runs N named sub-pipelines over the SAME input and emits one document
+// {name: [results], ...}. A leading $sort {_id:1} fixes the input order; each sub-pipeline is built to
+// produce a deterministic order (scan order preserved by $match/$project, or an explicit total $sort,
+// or $group-then-$sort on the distinct group key) so the order-sensitive array compare is stable.
+// Covers valid specs and the parse errors (non-empty-object 40169, arg-not-array 40170, elem-not-object
+// 40171, facet-disallowed stage 40600, and the field-path name rules 16410/16412). ---
+
+func genFacetDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)), bE("a", int32(rapid.IntRange(0, 5).Draw(t, "fa"))), bE("b", int32(rapid.IntRange(0, 5).Draw(t, "fb"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genFacetSub draws a deterministic-order sub-pipeline for one facet.
+func genFacetSub(t *rapid.T) bson.A {
+	switch rapid.IntRange(0, 5).Draw(t, "fsub") {
+	case 0:
+		return bson.A{bD(bE("$match", bD(bE("a", bD(bE("$gte", int32(rapid.IntRange(0, 5).Draw(t, "fsm"))))))))}
+	case 1:
+		return bson.A{bD(bE("$sort", bD(bE("a", int32(1)), bE("_id", int32(1)))))}
+	case 2:
+		return bson.A{bD(bE("$count", "cnt"))}
+	case 3:
+		return bson.A{bD(bE("$sort", bD(bE("a", int32(-1)), bE("_id", int32(1))))), bD(bE("$limit", int32(rapid.IntRange(1, 4).Draw(t, "fsl"))))}
+	case 4:
+		return bson.A{bD(bE("$group", bD(bE("_id", "$a"), bE("n", bD(bE("$sum", int32(1))))))), bD(bE("$sort", bD(bE("_id", int32(1)))))}
+	default:
+		return bson.A{bD(bE("$match", bD(bE("b", bD(bE("$lte", int32(rapid.IntRange(0, 5).Draw(t, "fsmb")))))))), bD(bE("$project", bD(bE("a", int32(1)))))}
+	}
+}
+
+func genFacetSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 5).Draw(t, "finvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("$facet", bD())),                                                         // empty → 40169
+			bD(bE("$facet", int32(5))),                                                     // non-object → 40169
+			bD(bE("$facet", bD(bE("f", int32(5))))),                                        // arg not array → 40170
+			bD(bE("$facet", bD(bE("f", bson.A{int32(5)})))),                                // elem not object → 40171
+			bD(bE("$facet", bD(bE("f", bson.A{bD(bE("$facet", bD(bE("g", bson.A{}))))})))), // nested $facet → 40600
+			bD(bE("$facet", bD(bE("f", bson.A{bD(bE("$out", "x"))})))),                     // $out disallowed → 40600
+			bD(bE("$facet", bD(bE("a.b", bson.A{bD(bE("$match", bD()))})))),                // dotted name → 16412
+			bD(bE("$facet", bD(bE("$x", bson.A{bD(bE("$match", bD()))})))),                 // $-prefixed name → 16410
+		}).Draw(t, "fbad")
+	}
+	names := []string{"f1", "f2", "f3", "counts", "matched"}
+	k := rapid.IntRange(1, 3).Draw(t, "fn")
+	spec := bD()
+	for i := 0; i < k; i++ {
+		spec = append(spec, bE(names[i], genFacetSub(t)))
+	}
+	return bD(bE("$facet", spec))
+}
+
+// TestDiffFacetRapid: a random $facet over a corpus must agree with the oracle on the single output
+// document (each facet's result array, value-exact and order-sensitive) and the parse-error codes.
+func TestDiffFacetRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genFacetDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genFacetSpec(t)}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).

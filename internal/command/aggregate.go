@@ -107,7 +107,19 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
-	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true,
+	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true,
+}
+
+// facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
+// FacetRequirement::kNotAllowed) — output stages, initial sources, and $facet itself (no nesting). A
+// sub-pipeline containing one is 40600. (Of the stages moncko implements, only $facet is disallowed;
+// the rest of this set is unimplemented anyway, so listing it keeps the error code faithful to mongod
+// rather than degrading to the loud-unimplemented path.)
+var facetDisallowed = map[string]bool{
+	"$facet": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
+	"$planCacheStats": true, "$currentOp": true, "$geoNear": true, "$documents": true,
+	"$changeStream": true, "$listSessions": true, "$listLocalSessions": true, "$listCatalog": true,
+	"$queryStats": true, "$listSampledQueries": true, "$listSearchIndexes": true, "$vectorSearch": true,
 }
 
 func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
@@ -220,6 +232,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return r.stage, nil
 	case "$unionWith":
 		return parseUnionWith(pc, spec)
+	case "$facet":
+		return parseFacet(pc, spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -311,6 +325,94 @@ func collectionlessPipelineOK(havePipeline bool, subRV bson.RawValue) bool {
 	return len(fe) > 0 && (fe[0].Key() == "$documents" || fe[0].Key() == "$queue")
 }
 
+// facetPipeline is one named sub-pipeline of a $facet.
+type facetPipeline struct {
+	name   string
+	stages []stageFn
+}
+
+// parseFacet compiles a $facet stage (document_source_facet.cpp): a non-empty object mapping output
+// field names to sub-pipelines. Every sub-pipeline runs over the SAME input — the full stream entering
+// $facet — and its result becomes an array under its name in the single output document $facet always
+// emits (even over empty input). Validation: a non-empty object (40169); each field name a valid field
+// path (15998/16410/16411/16412); each value an array (40170) of objects (40171); and no sub-pipeline
+// stage may be facet-disallowed (40600), checked before sub-parse so the code is faithful.
+func parseFacet(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	doc, ok := spec.DocumentOK()
+	elems, _ := bson.Raw(doc).Elements()
+	if !ok || len(elems) == 0 {
+		return nil, mongoerr.Newf(mongoerr.CodeFacetSpecNonEmpty, "the $facet specification must be a non-empty object, but found: %s", spec.String())
+	}
+	facets := make([]facetPipeline, 0, len(elems))
+	for _, e := range elems {
+		name := e.Key()
+		if err := validateFacetName(name); err != nil {
+			return nil, err
+		}
+		arr, ok := e.Value().ArrayOK()
+		if !ok {
+			return nil, mongoerr.Newf(mongoerr.CodeFacetArgNotArray, "arguments to $facet must be arrays, %s is type %s", name, e.Value().Type.String())
+		}
+		subElems, _ := bson.Raw(arr).Elements()
+		for _, se := range subElems {
+			sd, ok := se.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeFacetArgElemNotObject, "elements of arrays in $facet spec must be non-empty objects, %s argument contained an element of type %s", name, se.Value().Type.String())
+			}
+			if fields, _ := bson.Raw(sd).Elements(); len(fields) > 0 && facetDisallowed[fields[0].Key()] {
+				return nil, mongoerr.Newf(mongoerr.CodeFacetStageNotAllowed, "%s is not allowed to be used within a $facet stage", fields[0].Key())
+			}
+		}
+		stages, err := parsePipeline(pc, e.Value())
+		if err != nil {
+			return nil, err
+		}
+		facets = append(facets, facetPipeline{name: name, stages: stages})
+	}
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		out := value.NewDocument()
+		for _, f := range facets {
+			res := docs
+			var err error
+			for _, st := range f.stages {
+				if res, err = st(res); err != nil {
+					return nil, err
+				}
+			}
+			arr := make(value.Array, len(res))
+			for i, r := range res {
+				rd, derr := value.FromRaw(r)
+				if derr != nil {
+					return nil, mongoerr.Internal("decode facet result: " + derr.Error())
+				}
+				arr[i] = rd
+			}
+			out.Set(f.name, arr)
+		}
+		raw, err := out.ToRaw()
+		if err != nil {
+			return nil, mongoerr.Internal("encode facet output: " + err.Error())
+		}
+		return []bson.Raw{raw}, nil // $facet always emits exactly one document
+	}, nil
+}
+
+// validateFacetName checks a $facet output field name against mongod's field-path rules
+// (FieldPath::validateFieldName): non-empty (15998), not $-prefixed (16410), no NUL (16411), no '.' (16412).
+func validateFacetName(name string) error {
+	switch {
+	case name == "":
+		return mongoerr.New(mongoerr.CodeFieldPathEmpty, "FieldPath field names may not be empty strings.")
+	case name[0] == '$':
+		return mongoerr.Newf(mongoerr.CodeFieldPathDollar, "FieldPath field names may not start with '$', given '%s'.", name)
+	case strings.IndexByte(name, 0) >= 0:
+		return mongoerr.Newf(mongoerr.CodeFieldPathNul, "FieldPath field names may not contain '\\0', given '%s'.", name)
+	case strings.Contains(name, "."):
+		return mongoerr.Newf(mongoerr.CodeFieldPathDot, "FieldPath field names may not contain '.', given '%s'.", name)
+	}
+	return nil
+}
+
 // d2match filters docs by the matcher (decode-on-demand, returning the byte-faithful stored raw).
 func d2match(docs []bson.Raw, m query.MatchExpr) ([]bson.Raw, error) {
 	var out []bson.Raw
@@ -380,7 +482,7 @@ func countField(rv bson.RawValue) (string, error) {
 var knownStages = map[string]bool{
 	"$redact": true, "$sortByCount": true, "$sample": true,
 	"$bucket": true, "$bucketAuto": true, "$lookup": true, "$graphLookup": true,
-	"$facet": true, "$documents": true, "$densify": true, "$fill": true,
+	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
