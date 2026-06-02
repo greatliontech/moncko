@@ -2711,3 +2711,141 @@ func TestDiffReplaceRootRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $bit / $pull update operators ---
+
+// genBitDoc builds a corpus document {_id, a?, b?} where each field is an int32, an int64, a
+// non-integral double (→ a $bit write error), or absent (→ $bit creates it from 0).
+func genBitDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	for _, f := range []string{"a", "b"} {
+		switch rapid.IntRange(0, 3).Draw(t, "bfk_"+f) {
+		case 1:
+			d = append(d, bE(f, int32(rapid.IntRange(-8, 8).Draw(t, "bi32_"+f))))
+		case 2:
+			d = append(d, bE(f, int64(rapid.IntRange(-8, 8).Draw(t, "bi64_"+f))))
+		case 3:
+			d = append(d, bE(f, float64(rapid.IntRange(-8, 8).Draw(t, "bd_"+f))))
+			// case 0: absent
+		}
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genBitUpdate builds a {$bit: {field: {and|or|xor: <int>}}} update, with an int32 or int64 operand
+// (so the int32/int64 result-type widening is exercised), plus occasional invalid forms to pin the
+// BadValue parse errors.
+func genBitUpdate(t *rapid.T) bson.D {
+	path := rapid.SampledFrom([]string{"a", "b"}).Draw(t, "bpath")
+	op := rapid.SampledFrom([]string{"and", "or", "xor"}).Draw(t, "bop")
+	var operand any
+	if rapid.Bool().Draw(t, "boplong") {
+		operand = int64(rapid.IntRange(-8, 8).Draw(t, "bol"))
+	} else {
+		operand = int32(rapid.IntRange(-8, 8).Draw(t, "boi"))
+	}
+	switch rapid.IntRange(0, 8).Draw(t, "binv") {
+	case 0:
+		return bD(bE("$bit", bD(bE(path, int32(5))))) // not an object
+	case 1:
+		return bD(bE("$bit", bD(bE(path, bD())))) // empty op object
+	case 2:
+		return bD(bE("$bit", bD(bE(path, bD(bE("nope", int32(1))))))) // unknown operator
+	case 3:
+		return bD(bE("$bit", bD(bE(path, bD(bE("and", float64(2))))))) // non-integer operand
+	default:
+		return bD(bE("$bit", bD(bE(path, bD(bE(op, operand))))))
+	}
+}
+
+// TestDiffUpdateBitRapid: random $bit over an integer corpus must agree with the oracle on the update
+// outcome (n/nModified/writeErrors — a non-integral field is a write error) and the resulting documents.
+func TestDiffUpdateBitRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genBitDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genBitUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// genPullArray builds a 0–5 element array mixing small ints, value-colliding doubles, and {k,m}
+// documents — so $pull's equality, predicate, and object-query modes all have matching candidates.
+func genPullArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 5).Draw(t, "pln")
+	a := make(bson.A, n)
+	for i := range a {
+		switch rapid.IntRange(0, 3).Draw(t, "pel") {
+		case 0, 1:
+			a[i] = int32(rapid.IntRange(0, 6).Draw(t, "pei"))
+		case 2:
+			a[i] = bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pek"))), bE("m", int32(rapid.IntRange(0, 3).Draw(t, "pem"))))
+		default:
+			a[i] = float64(rapid.IntRange(0, 6).Draw(t, "ped"))
+		}
+	}
+	return a
+}
+
+// genPullDoc builds {_id, arr?} where arr is an array, absent, or a non-array scalar (→ $pull error).
+func genPullDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 3).Draw(t, "pfk") {
+	case 1, 2:
+		d = append(d, bE("arr", genPullArray(t)))
+	case 3:
+		d = append(d, bE("arr", int32(5)))
+		// case 0: arr absent
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genPullUpdate builds a {$pull: {arr: <spec>}} update across the three match modes: a scalar
+// (equality), a query-operator object ($gt / $in — a predicate on each element), and a non-operator
+// object ({k: N} — a query matched against document elements).
+func genPullUpdate(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "pmode") {
+	case 0:
+		return bD(bE("$pull", bD(bE("arr", int32(rapid.IntRange(0, 6).Draw(t, "peq"))))))
+	case 1:
+		return bD(bE("$pull", bD(bE("arr", bD(bE("$gt", int32(rapid.IntRange(0, 6).Draw(t, "pgt"))))))))
+	case 2:
+		lst := make(bson.A, rapid.IntRange(0, 3).Draw(t, "pinn"))
+		for i := range lst {
+			lst[i] = int32(rapid.IntRange(0, 6).Draw(t, "pini"))
+		}
+		return bD(bE("$pull", bD(bE("arr", bD(bE("$in", lst))))))
+	default:
+		return bD(bE("$pull", bD(bE("arr", bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pok"))))))))
+	}
+}
+
+// TestDiffUpdatePullRapid: random $pull (all three match modes) over a mixed array corpus must agree
+// with the oracle on the update outcome (a non-array field is a write error) and the resulting
+// documents (array order preserved).
+func TestDiffUpdatePullRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPullDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPullUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}

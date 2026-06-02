@@ -4,8 +4,10 @@ import (
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
 
 // modKind is an update field-operator kind.
@@ -24,17 +26,38 @@ const (
 	modPop
 	modAddToSet
 	modPullAll
+	modBit
+	modPull
 )
 
+// pullMode selects how $pull matches each array element (pull_node.cpp init).
+type pullMode int
+
+const (
+	pullEqual   pullMode = iota // a scalar/array spec → remove elements value-equal to it
+	pullWrapped                 // a query-operator object / regex → predicate applied to the element
+	pullObject                  // a non-operator object → query matched against the element-as-document
+)
+
+// bitOp is one $bit operation: an operator name ("and"/"or"/"xor") and an integer operand.
+type bitOp struct {
+	op      string
+	operand value.Value // Int32 or Int64
+}
+
 // modifier is one field modification: an operator, the dotted path it targets, and its argument
-// ($rename also carries a destination path; the array operators carry an element list / a $pop direction).
+// ($rename also carries a destination path; the array operators carry an element list / a $pop direction;
+// $bit carries an op list; $pull carries a match mode and, for the query modes, a compiled matcher).
 type modifier struct {
 	kind     modKind
 	path     []string
 	destPath []string
 	arg      value.Value
-	vals     []value.Value // $push/$addToSet element list, $pullAll removal list
-	popFront bool          // $pop: true = remove first (-1), false = remove last (1)
+	vals     []value.Value   // $push/$addToSet element list, $pullAll removal list
+	popFront bool            // $pop: true = remove first (-1), false = remove last (1)
+	bitOps   []bitOp         // $bit operations, applied in order
+	pullMode pullMode        // $pull match mode
+	matcher  query.MatchExpr // $pull matcher (pullWrapped / pullObject modes)
 }
 
 // operatorUpdate is a set of field modifications applied in document order.
@@ -74,9 +97,8 @@ func parsePath(s string) ([]string, error) {
 	return parts, nil
 }
 
-// parseModifier compiles one operator field ($op: {path: arg}) into a modifier. The arithmetic
-// ($inc/$mul), date ($currentDate), array ($push/$pull/...), and bitwise ($bit) operators are
-// recognized but loud-fail until their chunks land; an unrecognized $op is FailedToParse.
+// parseModifier compiles one operator field ($op: {path: arg}) into a modifier. $currentDate is
+// recognized but loud-fails (its NOW value is non-deterministic); an unrecognized $op is FailedToParse.
 func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	p, err := parsePath(path)
 	if err != nil {
@@ -138,7 +160,11 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 			return modifier{}, derr
 		}
 		return modifier{kind: modPullAll, path: p, vals: vals}, nil
-	case "$currentDate", "$pull", "$bit":
+	case "$bit":
+		return parseBit(p, arg)
+	case "$pull":
+		return parsePull(p, arg)
+	case "$currentDate":
 		return modifier{}, mongoerr.Unimplemented("update operator " + op)
 	default:
 		return modifier{}, mongoerr.Newf(mongoerr.CodeFailedToParse,
@@ -372,8 +398,180 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 			return false, nil // nothing removed
 		}
 		return setPath(doc, m.path, kept)
+	case modBit:
+		// bit_node.cpp: a new (missing) field starts from int32(0); an existing field must be integral,
+		// else BadValue. nModified follows SafeNum::isIdentical (a no-op bit op leaves the value unchanged).
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return setPath(doc, m.path, applyBitOps(value.Int32(0), m.bitOps))
+		}
+		if !isIntegral(cur) {
+			return false, mongoerr.New(mongoerr.CodeBadValue, "Cannot apply $bit to a value of non-integral type")
+		}
+		res := applyBitOps(cur, m.bitOps)
+		if _, err := setPath(doc, m.path, res); err != nil {
+			return false, err
+		}
+		return !value.Identical(res, cur), nil
+	case modPull:
+		cur, found := getPath(doc, m.path)
+		if !found {
+			return false, nil
+		}
+		arr, ok := cur.(value.Array)
+		if !ok {
+			return false, mongoerr.New(mongoerr.CodeBadValue, "Cannot apply $pull to a non-array value")
+		}
+		kept := value.Array{}
+		for _, e := range arr {
+			match, err := pullMatches(m, e)
+			if err != nil {
+				return false, err
+			}
+			if !match {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == len(arr) {
+			return false, nil
+		}
+		return setPath(doc, m.path, kept)
 	}
 	return false, nil
+}
+
+// parseBit compiles a $bit modifier {field: {and|or|xor: <int/long>}}; all malformed forms are
+// BadValue (bit_node.cpp init).
+func parseBit(p []string, arg bson.RawValue) (modifier, error) {
+	obj, ok := arg.DocumentOK()
+	if !ok {
+		return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+			"The $bit modifier is not compatible with a %s. You must pass in an embedded document: {$bit: {field: {and/or/xor: #}}", arg.Type.String())
+	}
+	elems, _ := bson.Raw(obj).Elements()
+	var ops []bitOp
+	for _, e := range elems {
+		k := e.Key()
+		if k != "and" && k != "or" && k != "xor" {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+				"The $bit modifier only supports 'and', 'or', and 'xor', not '%s' which is an unknown operator", k)
+		}
+		if e.Value().Type != bson.TypeInt32 && e.Value().Type != bson.TypeInt64 {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+				"The $bit modifier field must be an Integer(32/64 bit); a '%s' is not supported here", e.Value().Type.String())
+		}
+		ops = append(ops, bitOp{op: k, operand: decode(e.Value())})
+	}
+	if len(ops) == 0 {
+		return modifier{}, mongoerr.New(mongoerr.CodeBadValue, "You must pass in at least one bitwise operation.")
+	}
+	return modifier{kind: modBit, path: p, bitOps: ops}, nil
+}
+
+// parsePull compiles a $pull modifier, selecting the match mode (pull_node.cpp init): a scalar/array
+// spec is value-equality; an object whose first field is a query operator (or a regex) is a predicate
+// applied to each element; any other object is a query matched against the element as a document.
+func parsePull(p []string, arg bson.RawValue) (modifier, error) {
+	if doc, ok := arg.DocumentOK(); ok {
+		elems, _ := bson.Raw(doc).Elements()
+		if len(elems) > 0 && strings.HasPrefix(elems[0].Key(), "$") {
+			m, err := query.Parse(wrapField(arg))
+			if err != nil {
+				return modifier{}, err
+			}
+			return modifier{kind: modPull, path: p, pullMode: pullWrapped, matcher: m}, nil
+		}
+		m, err := query.Parse(bson.Raw(doc))
+		if err != nil {
+			return modifier{}, err
+		}
+		return modifier{kind: modPull, path: p, pullMode: pullObject, matcher: m}, nil
+	}
+	if arg.Type == bson.TypeRegex {
+		m, err := query.Parse(wrapField(arg))
+		if err != nil {
+			return modifier{}, err
+		}
+		return modifier{kind: modPull, path: p, pullMode: pullWrapped, matcher: m}, nil
+	}
+	return modifier{kind: modPull, path: p, pullMode: pullEqual, arg: decode(arg)}, nil
+}
+
+// pullMatches reports whether an array element should be removed by the $pull modifier.
+func pullMatches(m modifier, elem value.Value) (bool, error) {
+	switch m.pullMode {
+	case pullWrapped:
+		d := value.NewDocument()
+		d.Set("x", elem)
+		return m.matcher.Matches(d)
+	case pullObject:
+		ed, ok := elem.(*value.Document)
+		if !ok {
+			return false, nil // a non-operator query cannot match a non-document element
+		}
+		return m.matcher.Matches(ed)
+	default: // pullEqual
+		return value.Equal(m.arg, elem), nil
+	}
+}
+
+// wrapField builds the one-field document {"x": <rv>}, so a $pull predicate / equality spec can be
+// matched against an array element via the path-based query layer (the element is bound to "x").
+func wrapField(rv bson.RawValue) bson.Raw {
+	idx, dst := bsoncore.AppendDocumentStart(nil)
+	dst = bsoncore.AppendValueElement(dst, "x", bsoncore.Value{Type: bsoncore.Type(rv.Type), Data: rv.Value})
+	dst, _ = bsoncore.AppendDocumentEnd(dst, idx)
+	return bson.Raw(dst)
+}
+
+func isIntegral(v value.Value) bool {
+	switch v.(type) {
+	case value.Int32, value.Int64:
+		return true
+	}
+	return false
+}
+
+// applyBitOps folds the $bit operations over v (SafeNum bitwise: the result is Int32 only when both
+// operands are Int32, else Int64 with the Int32 sign-extended).
+func applyBitOps(v value.Value, ops []bitOp) value.Value {
+	cur := v
+	for _, o := range ops {
+		a32, aIs32 := cur.(value.Int32)
+		b32, bIs32 := o.operand.(value.Int32)
+		if aIs32 && bIs32 {
+			x, y := int32(a32), int32(b32)
+			switch o.op {
+			case "and":
+				cur = value.Int32(x & y)
+			case "or":
+				cur = value.Int32(x | y)
+			default:
+				cur = value.Int32(x ^ y)
+			}
+			continue
+		}
+		x, y := bitLong(cur), bitLong(o.operand)
+		switch o.op {
+		case "and":
+			cur = value.Int64(x & y)
+		case "or":
+			cur = value.Int64(x | y)
+		default:
+			cur = value.Int64(x ^ y)
+		}
+	}
+	return cur
+}
+
+func bitLong(v value.Value) int64 {
+	switch x := v.(type) {
+	case value.Int32:
+		return int64(x)
+	case value.Int64:
+		return int64(x)
+	}
+	return 0
 }
 
 // lastSeg is the final segment of a dotted path, for the field name in array-operator errors.
