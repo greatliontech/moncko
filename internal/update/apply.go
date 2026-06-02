@@ -28,6 +28,7 @@ const (
 	modPullAll
 	modBit
 	modPull
+	modCurrentDate
 )
 
 // pullMode selects how $pull matches each array element (pull_node.cpp init).
@@ -49,15 +50,16 @@ type bitOp struct {
 // ($rename also carries a destination path; the array operators carry an element list / a $pop direction;
 // $bit carries an op list; $pull carries a match mode and, for the query modes, a compiled matcher).
 type modifier struct {
-	kind     modKind
-	path     []string
-	destPath []string
-	arg      value.Value
-	vals     []value.Value   // $push/$addToSet element list, $pullAll removal list
-	popFront bool            // $pop: true = remove first (-1), false = remove last (1)
-	bitOps   []bitOp         // $bit operations, applied in order
-	pullMode pullMode        // $pull match mode
-	matcher  query.MatchExpr // $pull matcher (pullWrapped / pullObject modes)
+	kind       modKind
+	path       []string
+	destPath   []string
+	arg        value.Value
+	vals       []value.Value   // $push/$addToSet element list, $pullAll removal list
+	popFront   bool            // $pop: true = remove first (-1), false = remove last (1)
+	bitOps     []bitOp         // $bit operations, applied in order
+	pullMode   pullMode        // $pull match mode
+	matcher    query.MatchExpr // $pull matcher (pullWrapped / pullObject modes)
+	typeIsDate bool            // $currentDate: true → Date, false → Timestamp
 }
 
 // operatorUpdate is a set of field modifications applied in document order.
@@ -97,8 +99,8 @@ func parsePath(s string) ([]string, error) {
 	return parts, nil
 }
 
-// parseModifier compiles one operator field ($op: {path: arg}) into a modifier. $currentDate is
-// recognized but loud-fails (its NOW value is non-deterministic); an unrecognized $op is FailedToParse.
+// parseModifier compiles one operator field ($op: {path: arg}) into a modifier. An unrecognized $op
+// is FailedToParse.
 func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	p, err := parsePath(path)
 	if err != nil {
@@ -165,7 +167,7 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	case "$pull":
 		return parsePull(p, arg)
 	case "$currentDate":
-		return modifier{}, mongoerr.Unimplemented("update operator " + op)
+		return parseCurrentDate(p, arg)
 	default:
 		return modifier{}, mongoerr.Newf(mongoerr.CodeFailedToParse,
 			"Unknown modifier: %s. Expected a valid update modifier or pipeline-style update specified as an array", op)
@@ -436,8 +438,53 @@ func applyMod(doc *value.Document, m modifier, isInsert bool) (bool, error) {
 			return false, nil
 		}
 		return setPath(doc, m.path, kept)
+	case modCurrentDate:
+		// $currentDate sets the field to the current time. The value (NOW) is non-deterministic and
+		// non-reproducible across servers — a moncko lib choice — so a fixed type-correct value is
+		// stored; mongod sets a fresh now on every apply, so this always counts as a modification.
+		var v value.Value
+		if m.typeIsDate {
+			v = value.Datetime(0)
+		} else {
+			v = value.Timestamp{T: 1, I: 1}
+		}
+		if _, err := setPath(doc, m.path, v); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	return false, nil
+}
+
+// parseCurrentDate compiles one $currentDate field spec (current_date_node.cpp init): a boolean (any
+// value) selects a Date; {$type: "date"|"timestamp"} selects the type explicitly; anything else is a
+// BadValue.
+func parseCurrentDate(p []string, arg bson.RawValue) (modifier, error) {
+	switch arg.Type {
+	case bson.TypeBoolean:
+		return modifier{kind: modCurrentDate, path: p, typeIsDate: true}, nil
+	case bson.TypeEmbeddedDocument:
+		elems, _ := bson.Raw(arg.Document()).Elements()
+		if len(elems) == 1 && elems[0].Key() == "$type" {
+			s, _ := elems[0].Value().StringValueOK()
+			switch s {
+			case "date":
+				return modifier{kind: modCurrentDate, path: p, typeIsDate: true}, nil
+			case "timestamp":
+				return modifier{kind: modCurrentDate, path: p, typeIsDate: false}, nil
+			}
+			return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
+				"The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {field : {$type: 'date'}}}")
+		}
+		if len(elems) >= 1 {
+			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "Unrecognized $currentDate option: %s", elems[0].Key())
+		}
+		return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
+			"The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {field : {$type: 'date'}}}")
+	default:
+		return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue,
+			"%s is not valid type for $currentDate. Please use a boolean ('true') or a $type expression ({$type: 'timestamp/date'}).", arg.Type.String())
+	}
 }
 
 // parseBit compiles a $bit modifier {field: {and|or|xor: <int/long>}}; all malformed forms are

@@ -3327,3 +3327,77 @@ func TestDiffGroupSetMergeRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd))
 	})
 }
+
+// --- $currentDate update operator ---
+
+// fDoc builds {_id, f?} for the $currentDate scenarios.
+func fDoc(id int, f any) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	if f != nil {
+		d = append(d, bE("f", f))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// compareFieldType checks that field f has the wanted BSON type on every document of both backends —
+// the contract-relevant projection for $currentDate, whose value (NOW) is non-deterministic and so is
+// not value-compared (testing.md §5 shape rule).
+func compareFieldType(t *testing.T, b *backends, coll, field string, want bson.Type) {
+	t.Helper()
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	of := runFind(t, b.oracle, coll, bD(), byID)
+	mf := runFind(t, b.moncko, coll, bD(), byID)
+	if len(of.docs) != len(mf.docs) {
+		t.Errorf("doc count differs: oracle=%d moncko=%d", len(of.docs), len(mf.docs))
+		return
+	}
+	for i := range of.docs {
+		ot := of.docs[i].Lookup(field).Type
+		mt := mf.docs[i].Lookup(field).Type
+		if ot != want || mt != want {
+			t.Errorf("doc %d field %q type: oracle=%v moncko=%v want=%v", i, field, ot, mt, want)
+		}
+	}
+}
+
+// TestDiffCurrentDate: $currentDate sets a field to the current Date or Timestamp. The value is
+// non-deterministic, so the differential checks the update outcome (n/nModified — every matched doc is
+// modified) and the resulting field TYPE on both backends; an invalid $currentDate spec is a BadValue
+// write error on both.
+func TestDiffCurrentDate(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	seed := []bson.Raw{fDoc(0, nil), fDoc(1, int32(5)), fDoc(2, "x")}
+
+	valid := []struct {
+		spec bson.D
+		want bson.Type
+	}{
+		{bD(bE("$currentDate", bD(bE("f", true)))), bson.TypeDateTime},
+		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "date")))))), bson.TypeDateTime},
+		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "timestamp")))))), bson.TypeTimestamp},
+	}
+	for _, c := range valid {
+		clearColl(t, b, coll)
+		insertBoth(t, b, coll, seed)
+		upd := bson.A{bD(bE("q", bD()), bE("u", c.spec), bE("multi", true))}
+		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+		compareFieldType(t, b, coll, "f", c.want)
+	}
+
+	for _, bad := range []bson.D{
+		bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "bogus")))))), // bad $type value
+		bD(bE("$currentDate", bD(bE("f", bD(bE("nope", int32(1))))))), // unrecognized option
+		bD(bE("$currentDate", bD(bE("f", int32(5))))),                 // non-bool/object value
+	} {
+		clearColl(t, b, coll)
+		insertBoth(t, b, coll, seed)
+		upd := bson.A{bD(bE("q", bD()), bE("u", bad), bE("multi", true))}
+		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+	}
+}
