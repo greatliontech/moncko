@@ -2299,3 +2299,118 @@ func TestDiffAddFieldsRapid(t *testing.T) {
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// --- $project / $unset differential ---
+
+// genProjectSpec builds a $project specification. It commits to one of inclusion or exclusion (the
+// two are mutually exclusive except for _id), so a valid spec never mixes. Inclusion specs draw
+// per-field include / nested-include / computed (genExpr — inclusion allows computed fields); both
+// modes draw an independent _id include/exclude (legal in either). Occasionally it emits a
+// deliberately invalid spec to pin the parse-error codes (empty → 51272, mixing → 31253/31254,
+// collision → 31250, expression/literal in exclusion → 31252/31310, empty sub-projection → 51270).
+func genProjectSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 7).Draw(t, "pinvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(),                                       // 51272 empty projection
+			bD(bE("a", int32(1)), bE("b", int32(0))),   // 31254 exclusion in inclusion
+			bD(bE("a", int32(0)), bE("b", int32(1))),   // 31253 inclusion in exclusion
+			bD(bE("a", int32(1)), bE("a.b", int32(1))), // 31250 path collision
+			bD(bE("a", int32(0)), bE("b", "$c")),       // 31310 literal in exclusion
+			bD(bE("a", int32(0)), bE("b", bD(bE("$add", bson.A{int32(1), int32(2)})))), // 31252 expr in exclusion
+			bD(bE("a", bD())), // 51270 empty sub-projection
+		}).Draw(t, "pbad")
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "incl") {
+		for _, f := range []string{"a", "b", "c"} {
+			switch rapid.IntRange(0, 3).Draw(t, "im_"+f) {
+			case 1:
+				spec = append(spec, bE(f, int32(1)))
+			case 2:
+				spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "isub_"+f), int32(1)))
+			case 3:
+				spec = append(spec, bE(f, genExpr(t, 2, nil)))
+				// case 0: skip
+			}
+		}
+		switch rapid.IntRange(0, 2).Draw(t, "idmode") {
+		case 1:
+			spec = append(spec, bE("_id", int32(0)))
+		case 2:
+			spec = append(spec, bE("_id", int32(1)))
+		}
+		if len(spec) == 0 {
+			spec = append(spec, bE("a", int32(1)))
+		}
+		return spec
+	}
+	for _, f := range []string{"a", "b", "c"} {
+		switch rapid.IntRange(0, 2).Draw(t, "em_"+f) {
+		case 1:
+			spec = append(spec, bE(f, int32(0)))
+		case 2:
+			spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "esub_"+f), int32(0)))
+		}
+	}
+	if rapid.Bool().Draw(t, "exid") {
+		spec = append(spec, bE("_id", int32(0)))
+	}
+	if len(spec) == 0 {
+		spec = append(spec, bE("a", int32(0)))
+	}
+	return spec
+}
+
+// genUnsetSpec builds a $unset specification: a single field-name string or an array of distinct
+// field names (exclusion sugar), with occasional invalids to pin the codes (non-string/array →
+// 31002, empty array → 31119, a non-string array element → 31120, a dup/prefix conflict → 31250).
+func genUnsetSpec(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "ukind") {
+	case 0:
+		return int32(5) // 31002
+	case 1:
+		return bson.A{} // 31119
+	case 2:
+		return bson.A{"a", int32(3)} // 31120
+	case 3:
+		return bson.A{"a", "a.b"} // 31250 path collision
+	case 4:
+		return rapid.SampledFrom([]string{"a", "b", "c", "_id", "a.x", "b.y"}).Draw(t, "ustr")
+	default:
+		fields := rapid.SliceOfNDistinct(rapid.SampledFrom([]string{"a", "b", "c", "_id"}), 1, 4, rapid.ID[string]).Draw(t, "uarr")
+		arr := make(bson.A, len(fields))
+		for i, f := range fields {
+			arr[i] = f
+		}
+		return arr
+	}
+}
+
+// TestDiffProjectRapid: a random $project/$unset stage over a random corpus must produce the same
+// documents on moncko and the oracle (value-exact, field-order-insensitive — server-constructed field
+// order is a documented non-contract, testing.md §5), and an invalid spec must fail with the same
+// parse-error code. A leading $sort by _id fixes the stream order before the reshape (which preserves
+// it), so the result zip is deterministic even when the projection removes _id.
+func TestDiffProjectRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		var reshape bson.D
+		if rapid.Bool().Draw(t, "isUnset") {
+			reshape = bD(bE("$unset", genUnsetSpec(t)))
+		} else {
+			reshape = bD(bE("$project", genProjectSpec(t)))
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), reshape}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

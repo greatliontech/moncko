@@ -10,83 +10,216 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// addFieldsExec is a compiled $addFields/$set specification — a tree mirroring mongo's
-// AddFieldsProjectionExecutor (add_fields_projection_executor.cpp + projection_node.cpp). $addFields
-// and $set are exact aliases: each adds or overwrites the named (possibly dotted) fields of every
-// input document with the value of a computed expression, leaving all other fields untouched. A
-// dotted path builds/traverses nested documents, with implicit array traversal (map over array
-// elements) and scalar→document replacement (applying {"a.b":1} to {a:5} yields {a:{b:1}}).
-type addFieldsExec struct{ root *addNode }
-
-// addNode is one level of the spec tree. order holds field-name components in spec order (the
-// mongo _orderToProcessAdditionsAndChildren); a component is either a leaf expression or a child
-// subtree (never both — the spec validator rejects conflicting paths).
-type addNode struct {
-	order []string             // component names, in spec order
-	leaf  map[string]expr.Expr // component → leaf expression
-	child map[string]*addNode  // component → nested subtree
+// projExec is a compiled single-document reshape — $project / $addFields / $set / $unset. It mirrors
+// mongo v8.0's projection executors (projection_node.cpp + {inclusion,exclusion,add_fields}_
+// projection_executor.cpp), which share one ProjectionNode tree and differ only in a handful of
+// per-mode behaviours. The three modes:
+//
+//   - addition  ($addFields/$set): output = a copy of the input with the computed fields overlaid.
+//   - inclusion ($project, e.g. {a:1}): output keeps only the included paths (+ _id by default) and
+//     the computed fields; everything else is dropped.
+//   - exclusion ($project {a:0} / $unset): output is the input with the excluded paths removed.
+//
+// Dotted paths build/traverse nested documents, with implicit array traversal (map over elements)
+// and — for the computed phase — scalar→document replacement.
+type projExec struct {
+	root *projNode
+	mode projMode
 }
 
-func newAddNode() *addNode {
-	return &addNode{leaf: map[string]expr.Expr{}, child: map[string]*addNode{}}
+type projMode int
+
+const (
+	modeAddition projMode = iota
+	modeInclusion
+	modeExclusion
+)
+
+// projNode is one level of the reshape tree. order holds component names in spec order (mongo's
+// _orderToProcessAdditionsAndChildren). A component is exactly one of: a path leaf (an inclusion or
+// exclusion, per the mode), a computed-expression leaf, or a child subtree. hasComputed marks a node
+// whose subtree contains any computed field (mongo's _subtreeContainsComputedFields).
+type projNode struct {
+	order       []string
+	path        map[string]bool      // path leaves (included if mode=inclusion, excluded if exclusion)
+	expr        map[string]expr.Expr // computed-expression leaves
+	child       map[string]*projNode
+	hasComputed bool
 }
 
-// addExpr inserts a leaf expression at the dotted path comps, creating intermediate child nodes. A
-// component reused by a sibling path (e.g. "a.b" then "a.c") shares the child created the first time.
-func (n *addNode) addExpr(comps []string, e expr.Expr) {
+func newProjNode() *projNode {
+	return &projNode{path: map[string]bool{}, expr: map[string]expr.Expr{}, child: map[string]*projNode{}}
+}
+
+// insert places a leaf at the dotted path comps, creating intermediate child nodes. isExpr selects a
+// computed leaf (e non-nil) versus a path leaf. A path collision — a leaf where a child is needed, or
+// a target already occupied — is mongo's 31250 (the $project path-conflict). $addFields reuses this
+// after its own validator (40176) has already rejected conflicts, so 31250 cannot fire for addition.
+func (n *projNode) insert(comps []string, isExpr bool, e expr.Expr) error {
 	cur := n
-	for _, c := range comps[:len(comps)-1] {
-		if _, ok := cur.child[c]; !ok {
-			cur.child[c] = newAddNode()
+	for i, c := range comps {
+		if i == len(comps)-1 {
+			if cur.child[c] != nil || cur.path[c] || cur.expr[c] != nil {
+				return mongoerr.Newf(mongoerr.CodeProjectCollision, "Path collision at %s", strings.Join(comps, "."))
+			}
+			if isExpr {
+				cur.expr[c] = e
+			} else {
+				cur.path[c] = true
+			}
+			cur.order = append(cur.order, c)
+			return nil
+		}
+		if cur.path[c] || cur.expr[c] != nil {
+			return mongoerr.Newf(mongoerr.CodeProjectCollisionTail,
+				"Path collision at %s remaining portion %s", strings.Join(comps, "."), strings.Join(comps[i+1:], "."))
+		}
+		if cur.child[c] == nil {
+			cur.child[c] = newProjNode()
 			cur.order = append(cur.order, c)
 		}
 		cur = cur.child[c]
 	}
-	last := comps[len(comps)-1]
-	cur.leaf[last] = e
-	cur.order = append(cur.order, last)
+	return nil
 }
 
-// apply overlays this node's additions onto out (the accumulating output, which started as a clone
-// of the input). Expressions evaluate against ctx.Root (the original input document, never the
-// evolving output); a child descends into the value already present in out (projection_node.cpp
-// applyExpressions). A field set to Missing ($$REMOVE) becomes a tombstone, dropped by ToRaw.
-func (n *addNode) apply(out *value.Document, ctx *expr.EvalCtx) error {
+// markComputed sets hasComputed on every node whose subtree (this node or any descendant) holds a
+// computed-expression leaf, bottom-up.
+func (n *projNode) markComputed() bool {
+	h := len(n.expr) > 0
+	for _, c := range n.child {
+		if c.markComputed() {
+			h = true
+		}
+	}
+	n.hasComputed = h
+	return h
+}
+
+// apply reshapes one document. Expressions evaluate against the original input (ctx.Root); the input
+// is never mutated (overlays go onto a clone or a fresh document).
+func (e *projExec) apply(in *value.Document) (*value.Document, error) {
+	ctx := &expr.EvalCtx{Root: in}
+	switch e.mode {
+	case modeInclusion:
+		out := value.NewDocument()
+		e.root.applyProjections(in, out, true)
+		if e.root.hasComputed {
+			if err := e.root.applyExpressions(out, ctx); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	case modeExclusion:
+		out := in.Clone()
+		e.root.applyProjections(in, out, false)
+		return out, nil
+	default: // addition
+		out := in.Clone()
+		if err := e.root.applyExpressions(out, ctx); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+}
+
+// applyProjections is the path phase (projection_node.cpp applyProjections): iterate the input fields
+// in order, keeping included leaves / recursing children (inclusion), or removing excluded leaves /
+// recursing children (exclusion). For inclusion, out starts empty; for exclusion, out is a clone of
+// the input, so unmentioned fields survive.
+func (n *projNode) applyProjections(in *value.Document, out *value.Document, isIncl bool) {
+	for k, v := range in.All() {
+		switch {
+		case n.path[k]:
+			if isIncl {
+				out.Append(k, v)
+			} else {
+				out.Set(k, value.Missing{}) // tombstone — dropped by ToRaw
+			}
+		case n.child[k] != nil:
+			out.Set(k, n.child[k].applyProjectionsToValue(v, isIncl))
+		}
+	}
+}
+
+// applyProjectionsToValue descends a child subtree into a field value (projection_node.cpp
+// applyProjectionsToValue): a document recurses; an array maps element-wise (aggregate's array
+// recursion policy is kRecurseNestedArrays, so nested arrays are descended too) dropping any element
+// that becomes Missing unless a computed field needs it later; a scalar is dropped (inclusion) or
+// kept (exclusion).
+func (n *projNode) applyProjectionsToValue(v value.Value, isIncl bool) value.Value {
+	switch x := v.(type) {
+	case *value.Document:
+		var out *value.Document
+		if isIncl {
+			out = value.NewDocument()
+		} else {
+			out = x.Clone()
+		}
+		n.applyProjections(x, out, isIncl)
+		return out
+	case value.Array:
+		out := make(value.Array, 0, len(x))
+		for _, el := range x {
+			ev := n.applyProjectionsToValue(el, isIncl)
+			if !value.IsMissing(ev) || n.hasComputed {
+				out = append(out, ev)
+			}
+		}
+		return out
+	default:
+		if isIncl {
+			return value.Missing{}
+		}
+		return v
+	}
+}
+
+// applyExpressions is the computed phase (projection_node.cpp applyExpressions): in spec order,
+// evaluate each computed leaf and overlay it, and recurse into each child whose subtree contains
+// computed fields (a pure-projection child was already handled in the path phase). Path leaves carry
+// no computed work. Expressions read the original root (via ctx); children descend into the value
+// already present in out.
+func (n *projNode) applyExpressions(out *value.Document, ctx *expr.EvalCtx) error {
 	for _, f := range n.order {
-		if c, ok := n.child[f]; ok {
+		switch {
+		case n.child[f] != nil:
+			if !n.child[f].hasComputed {
+				continue
+			}
 			cur, _ := out.Get(f)
-			nv, err := c.applyToValue(cur, ctx)
+			nv, err := n.child[f].applyExpressionsToValue(cur, ctx)
 			if err != nil {
 				return err
 			}
 			out.Set(f, nv)
-			continue
+		case n.expr[f] != nil:
+			v, err := n.expr[f].Eval(ctx)
+			if err != nil {
+				return err
+			}
+			out.Set(f, v) // a Missing value ($$REMOVE) becomes a tombstone, dropped by ToRaw
 		}
-		v, err := n.leaf[f].Eval(ctx)
-		if err != nil {
-			return err
-		}
-		out.Set(f, v)
 	}
 	return nil
 }
 
-// applyToValue descends a child subtree into an existing field value (projection_node.cpp
+// applyExpressionsToValue overlays a computed subtree onto an existing value (projection_node.cpp
 // applyExpressionsToValue): a document is cloned and overlaid; an array maps element-wise (dropping
-// any that go Missing); a scalar/missing is replaced by a fresh document of the computed fields
-// (every addNode is on a path to a computed field, so this always materializes a document).
-func (n *addNode) applyToValue(cur value.Value, ctx *expr.EvalCtx) (value.Value, error) {
+// Missing); a scalar/missing is replaced by a fresh document of the computed fields (every node here
+// has hasComputed, so this always materialises).
+func (n *projNode) applyExpressionsToValue(cur value.Value, ctx *expr.EvalCtx) (value.Value, error) {
 	switch x := cur.(type) {
 	case *value.Document:
 		out := x.Clone()
-		if err := n.apply(out, ctx); err != nil {
+		if err := n.applyExpressions(out, ctx); err != nil {
 			return nil, err
 		}
 		return out, nil
 	case value.Array:
 		out := make(value.Array, 0, len(x))
-		for _, e := range x {
-			nv, err := n.applyToValue(e, ctx)
+		for _, el := range x {
+			nv, err := n.applyExpressionsToValue(el, ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -97,29 +230,29 @@ func (n *addNode) applyToValue(cur value.Value, ctx *expr.EvalCtx) (value.Value,
 		return out, nil
 	default:
 		out := value.NewDocument()
-		if err := n.apply(out, ctx); err != nil {
+		if err := n.applyExpressions(out, ctx); err != nil {
 			return nil, err
 		}
 		return out, nil
 	}
 }
 
-// stage applies the $addFields/$set transformation to each document of the stream. Documents cross
-// the stage boundary as BSON (the pipeline's raw-document model); within the stage they are
-// value.Documents so tombstones and field order are exact. Re-serialized output equals mongod's
-// value-for-value; server-constructed field order is a documented non-contract (testing.md §5).
-func (a *addFieldsExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
+// stage applies the reshape to each document of the pipeline stream. Documents cross the stage
+// boundary as BSON; within the stage they are value.Documents so tombstones and field order are
+// exact. Re-serialized output equals mongod value-for-value; server-constructed field order is a
+// documented non-contract (testing.md §5).
+func (e *projExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 	out := make([]bson.Raw, 0, len(docs))
 	for _, raw := range docs {
 		doc, err := value.FromRaw(raw)
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		result := doc.Clone()
-		if err := a.root.apply(result, &expr.EvalCtx{Root: doc}); err != nil {
+		res, err := e.apply(doc)
+		if err != nil {
 			return nil, err
 		}
-		rb, err := result.ToRaw()
+		rb, err := res.ToRaw()
 		if err != nil {
 			return nil, mongoerr.Internal("encode reshaped document: " + err.Error())
 		}
@@ -128,10 +261,12 @@ func (a *addFieldsExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 	return out, nil
 }
 
-// parseAddFields compiles a $addFields/$set spec. Validation runs first (mirroring mongo's
-// ProjectionSpecValidator, which executes before the tree is built), so a path conflict or a
+// --- $addFields / $set ---
+
+// parseAddFields compiles a $addFields/$set spec (mode=addition). Validation runs first (mirroring
+// mongo's ProjectionSpecValidator, which executes before the tree is built), so a path conflict or a
 // malformed sub-spec outranks an expression parse error.
-func parseAddFields(spec bson.Raw) (*addFieldsExec, error) {
+func parseAddFields(spec bson.Raw) (*projExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $addFields specification")
@@ -146,20 +281,21 @@ func parseAddFields(spec bson.Raw) (*addFieldsExec, error) {
 			return nil, err
 		}
 	}
-	root := newAddNode()
+	root := newProjNode()
 	for _, e := range elems {
 		comps, _ := fieldPathComponents(e.Key())
 		if err := addFieldsBuild(root, comps, e.Value()); err != nil {
 			return nil, err
 		}
 	}
-	return &addFieldsExec{root: root}, nil
+	root.markComputed()
+	return &projExec{root: root, mode: modeAddition}, nil
 }
 
-// addFieldsBuild parses one spec element into the tree: a $-prefixed object is an operator
+// addFieldsBuild parses one $addFields spec element into the tree: a $-prefixed object is an operator
 // expression, an empty object is an object-literal expression, any other object recurses as a nested
 // sub-specification, and anything else is an operand expression. (Validation already ran.)
-func addFieldsBuild(root *addNode, prefix []string, val bson.RawValue) error {
+func addFieldsBuild(root *projNode, prefix []string, val bson.RawValue) error {
 	if doc, ok := val.DocumentOK(); ok {
 		sub := bson.Raw(doc)
 		sel, _ := sub.Elements()
@@ -168,13 +304,11 @@ func addFieldsBuild(root *addNode, prefix []string, val bson.RawValue) error {
 			if err != nil {
 				return err
 			}
-			root.addExpr(prefix, e)
-			return nil
+			return root.insert(prefix, true, e)
 		}
 		if len(sel) == 0 {
 			e, _ := expr.Parse(val) // {} → empty-document object literal
-			root.addExpr(prefix, e)
-			return nil
+			return root.insert(prefix, true, e)
 		}
 		for _, e := range sel {
 			child := append(append([]string{}, prefix...), e.Key())
@@ -188,9 +322,10 @@ func addFieldsBuild(root *addNode, prefix []string, val bson.RawValue) error {
 	if err != nil {
 		return err
 	}
-	root.addExpr(prefix, e)
-	return nil
+	return root.insert(prefix, true, e)
 }
+
+// --- $addFields spec validator (ProjectionSpecValidator) ---
 
 // projValidateElem mirrors ProjectionSpecValidator::parseElement: an object recurses, anything else
 // registers its full path (checking for a conflict). path is the fully-qualified component list.
@@ -265,4 +400,194 @@ func fieldPathComponents(key string) ([]string, error) {
 		return nil, mongoerr.New(mongoerr.CodeFieldPathEmpty, "FieldPath field names may not be empty strings")
 	}
 	return comps, nil
+}
+
+// --- $project ---
+
+// projParseCtx threads the inclusion/exclusion determination across a $project spec (mongo's
+// ParseContext): the type is fixed by the first non-_id include/exclude/computed field; _id may be
+// included or excluded in either mode and does not fix the type on its own.
+type projParseCtx struct {
+	typeKnown   bool
+	inclusion   bool
+	idSpecified bool
+	idIncluded  bool
+	idExcluded  bool
+}
+
+// parseProject compiles a $project spec (projection_parser.cpp parseAndAnalyze, aggregate subset:
+// no find-only $slice/$elemMatch/positional/$meta). It determines the projection type, validates
+// inclusion/exclusion mixing, and applies the _id default rules.
+func parseProject(spec bson.Raw) (*projExec, error) {
+	elems, err := spec.Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $project specification")
+	}
+	if len(elems) == 0 {
+		return nil, mongoerr.New(mongoerr.CodeProjectEmpty, "projection specification must have at least one field")
+	}
+	pc := &projParseCtx{}
+	root := newProjNode()
+	for _, e := range elems {
+		if k := e.Key(); k == "_id" || strings.HasPrefix(k, "_id.") {
+			pc.idSpecified = true
+		}
+		if err := projParseElement(pc, root, e.Key(), e.Value()); err != nil {
+			return nil, err
+		}
+	}
+	// Ambiguous specs (only _id and/or no inclusions) fall back to the _id-driven default: an {_id:1}
+	// is inclusion, an {_id:0} (or nothing) is exclusion.
+	if !pc.typeKnown {
+		pc.inclusion = pc.idIncluded
+	}
+	// _id default rules: inclusion keeps _id unless excluded; an explicit {_id:1} in an exclusion is
+	// redundant (exclusion keeps _id anyway) so its leaf is dropped, leaving every remaining path leaf
+	// consistent with the mode.
+	if pc.inclusion {
+		if !pc.idSpecified {
+			root.path["_id"] = true
+			root.order = append([]string{"_id"}, root.order...)
+		} else if pc.idExcluded {
+			root.removeTopLevel("_id")
+		}
+	} else if pc.idSpecified && pc.idIncluded {
+		root.removeTopLevel("_id")
+	}
+	root.markComputed()
+	mode := modeExclusion
+	if pc.inclusion {
+		mode = modeInclusion
+	}
+	return &projExec{root: root, mode: mode}, nil
+}
+
+// removeTopLevel deletes a top-level leaf/child from the node (used for _id normalization).
+func (n *projNode) removeTopLevel(field string) {
+	delete(n.path, field)
+	delete(n.expr, field)
+	delete(n.child, field)
+	n.order = slices.DeleteFunc(n.order, func(s string) bool { return s == field })
+}
+
+// projParseElement mirrors projection_parser.cpp parseElement (aggregate subset). It classifies each
+// spec element as a sub-object (expression or nested sub-projection), an inclusion/exclusion flag, or
+// a computed literal, updating the type and tree.
+func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.RawValue) error {
+	comps, err := fieldPathComponents(key)
+	if err != nil {
+		return err
+	}
+	isTopLevelID := len(comps) == 1 && comps[0] == "_id"
+
+	if doc, ok := val.DocumentOK(); ok {
+		sub := bson.Raw(doc)
+		sel, _ := sub.Elements()
+		if len(sel) == 1 && strings.HasPrefix(sel[0].Key(), "$") { // an expression (computed field)
+			if pc.typeKnown && !pc.inclusion {
+				return mongoerr.New(mongoerr.CodeProjectExprInExcl, "Cannot use expression other than $meta in exclusion projection")
+			}
+			pc.typeKnown, pc.inclusion = true, true
+			e, perr := expr.Parse(val)
+			if perr != nil {
+				return perr
+			}
+			return root.insert(comps, true, e)
+		}
+		if len(sel) == 0 {
+			return mongoerr.Newf(mongoerr.CodeProjectEmptySubObj, "Invalid empty sub-projection: %s", key)
+		}
+		for _, se := range sel { // nested sub-projection
+			if err := projParseElement(pc, root, key+"."+se.Key(), se.Value()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	v, derr := value.Decode(val)
+	if derr != nil {
+		return mongoerr.New(mongoerr.CodeBadValue, "invalid projection value")
+	}
+	if _, isBool := v.(value.Bool); isBool || value.IsNumeric(v) {
+		if value.CoerceToBool(v) { // inclusion flag
+			if err := root.insert(comps, false, nil); err != nil {
+				return err
+			}
+			if isTopLevelID {
+				pc.idIncluded = true
+			} else {
+				if pc.typeKnown && !pc.inclusion {
+					return mongoerr.Newf(mongoerr.CodeProjectInclInExcl, "Cannot do inclusion on field %s in exclusion projection", key)
+				}
+				pc.typeKnown, pc.inclusion = true, true
+			}
+			return nil
+		}
+		// exclusion flag
+		if err := root.insert(comps, false, nil); err != nil {
+			return err
+		}
+		if isTopLevelID {
+			pc.idExcluded = true
+		} else {
+			if pc.typeKnown && pc.inclusion {
+				return mongoerr.Newf(mongoerr.CodeProjectExclInIncl, "Cannot do exclusion on field %s in inclusion projection", key)
+			}
+			pc.typeKnown, pc.inclusion = true, false
+		}
+		return nil
+	}
+
+	// A literal value (string/null/date/…) is a computed field — inclusion only.
+	if pc.typeKnown && !pc.inclusion {
+		return mongoerr.Newf(mongoerr.CodeProjectLiteralInExcl, "Cannot use an expression in an exclusion projection at %s", key)
+	}
+	pc.typeKnown, pc.inclusion = true, true
+	e, perr := expr.Parse(val)
+	if perr != nil {
+		return perr
+	}
+	return root.insert(comps, true, e)
+}
+
+// --- $unset ---
+
+// parseUnset compiles a $unset spec: a string, or an array of strings, naming the (possibly dotted)
+// fields to remove. It is sugar for an exclusion projection {field:0,…} (document_source_project.cpp
+// buildExclusionProjectionSpecification), so it reuses the exclusion tree and its 31250 collision rule.
+func parseUnset(val bson.RawValue) (*projExec, error) {
+	var fields []string
+	switch val.Type {
+	case bson.TypeString:
+		s, _ := val.StringValueOK()
+		fields = []string{s}
+	case bson.TypeArray:
+		arr, _ := val.ArrayOK()
+		elems, _ := bson.Raw(arr).Elements()
+		for _, e := range elems {
+			s, ok := e.Value().StringValueOK()
+			if !ok {
+				return nil, mongoerr.New(mongoerr.CodeUnsetNonString, "$unset specification must be a string or an array containing only string values")
+			}
+			fields = append(fields, s)
+		}
+	default:
+		return nil, mongoerr.New(mongoerr.CodeUnsetType, "$unset specification must be a string or an array")
+	}
+	if len(fields) == 0 {
+		return nil, mongoerr.New(mongoerr.CodeUnsetEmpty, "$unset specification must be a string or an array with at least one field")
+	}
+	root := newProjNode()
+	for _, f := range fields {
+		comps, err := fieldPathComponents(f)
+		if err != nil {
+			return nil, err
+		}
+		if err := root.insert(comps, false, nil); err != nil {
+			return nil, err
+		}
+	}
+	root.markComputed()
+	return &projExec{root: root, mode: modeExclusion}, nil
 }

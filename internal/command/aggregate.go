@@ -96,7 +96,7 @@ func parsePipeline(rv bson.RawValue) ([]stageFn, error) {
 // knownStages, and an unregistered name is 40324).
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
-	"$addFields": true, "$set": true,
+	"$addFields": true, "$set": true, "$project": true, "$unset": true,
 }
 
 func parseStage(stageObj bson.Raw) (stageFn, error) {
@@ -167,6 +167,21 @@ func parseStage(stageObj bson.Raw) (stageFn, error) {
 			return nil, mongoerr.Newf(mongoerr.CodeProjectSpecNotObject, "%s specification stage must be an object", name)
 		}
 		exec, err := parseAddFields(subDocOf(spec))
+		if err != nil {
+			return nil, err
+		}
+		return exec.stage, nil
+	case "$project":
+		if spec.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.New(mongoerr.CodeProjectNotObject, "$project specification must be an object")
+		}
+		exec, err := parseProject(subDocOf(spec))
+		if err != nil {
+			return nil, err
+		}
+		return exec.stage, nil
+	case "$unset":
+		exec, err := parseUnset(spec)
 		if err != nil {
 			return nil, err
 		}
@@ -245,7 +260,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$project": true, "$unset": true, "$replaceRoot": true,
+	"$replaceRoot": true,
 	"$replaceWith": true, "$redact": true, "$sortByCount": true, "$sample": true, "$group": true,
 	"$bucket": true, "$bucketAuto": true, "$unwind": true, "$lookup": true, "$graphLookup": true,
 	"$facet": true, "$unionWith": true, "$documents": true, "$densify": true, "$fill": true,

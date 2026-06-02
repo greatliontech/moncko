@@ -64,6 +64,20 @@ const (
 	CodeProjectDottedSubObj  Code = 40183 // cannot use a dotted field name in a sub-object
 	CodeFieldPathEmpty       Code = 15998 // FieldPath field names may not be empty strings
 
+	// $project / $unset (projection_parser.cpp + document_source_project.cpp).
+	CodeProjectNotObject     Code = 15969 // $project specification must be an object
+	CodeProjectEmpty         Code = 51272 // projection specification must have at least one field
+	CodeProjectEmptySubObj   Code = 51270 // invalid empty sub-projection
+	CodeProjectCollision     Code = 31250 // path collision at a projection's final component
+	CodeProjectCollisionTail Code = 31249 // path collision at an intermediate component (a leaf where a child is needed)
+	CodeProjectExprInExcl    Code = 31252 // cannot use an expression other than $meta in an exclusion projection
+	CodeProjectInclInExcl    Code = 31253 // cannot do inclusion on a field in an exclusion projection
+	CodeProjectExclInIncl    Code = 31254 // cannot do exclusion on a field in an inclusion projection
+	CodeProjectLiteralInExcl Code = 31310 // cannot use a literal expression in an exclusion projection
+	CodeUnsetType            Code = 31002 // $unset specification must be a string or an array
+	CodeUnsetEmpty           Code = 31119 // $unset specification must have at least one field
+	CodeUnsetNonString       Code = 31120 // $unset array must contain only string values
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'
