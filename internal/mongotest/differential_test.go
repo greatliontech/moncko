@@ -3112,6 +3112,96 @@ func TestDiffFacetRapid(t *testing.T) {
 	})
 }
 
+// --- $lookup (equality form) differential. For each main document, the foreign documents whose b
+// equals its a are collected into the array field "joined" (a left outer equi-join). The join keys a/b
+// range over scalar / null / missing / array values to exercise the null-join (missing→null), the local
+// array flattening, and the foreign $in array semantics. Two reused collections with disjoint _id
+// ranges; a leading+trailing $sort {_id:1} makes the output order (and the foreign-scan order of each
+// joined array) deterministic. Covers the parse errors (all FailedToParse: non-object, missing
+// from/as, only-one-of-local/foreign, unknown arg, non-string from). ---
+
+func genLookupKeyField(t *rapid.T, d bson.D, field, tag string) bson.D {
+	switch rapid.IntRange(0, 4).Draw(t, "lk"+tag) {
+	case 0:
+		// field absent (missing → joins on null)
+	case 1:
+		d = append(d, bE(field, nil)) // null
+	case 2:
+		d = append(d, bE(field, bson.A{int32(rapid.IntRange(0, 4).Draw(t, "lka"+tag)), int32(rapid.IntRange(0, 4).Draw(t, "lkb"+tag))}))
+	default:
+		d = append(d, bE(field, int32(rapid.IntRange(0, 4).Draw(t, "lkv"+tag))))
+	}
+	return d
+}
+
+func genLookupMainDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	d = genLookupKeyField(t, d, "a", "m")
+	d = append(d, bE("x", int32(rapid.IntRange(0, 9).Draw(t, "lmx"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genLookupForeignDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	d = genLookupKeyField(t, d, "b", "f")
+	d = append(d, bE("y", int32(rapid.IntRange(0, 9).Draw(t, "lfy"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genLookupStage(t *rapid.T, foreign string) bson.D {
+	if rapid.IntRange(0, 6).Draw(t, "linvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("$lookup", int32(5))), // not object → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("as", "j")))),                                               // missing foreignField → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("foreignField", "b"), bE("as", "j")))),                                             // missing localField → 9
+			bD(bE("$lookup", bD(bE("localField", "a"), bE("foreignField", "b"), bE("as", "j")))),                                           // missing from → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b")))),                                     // missing as → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b"), bE("as", "j"), bE("bad", int32(1))))), // unknown arg → 9
+			bD(bE("$lookup", bD(bE("from", int32(5)), bE("localField", "a"), bE("foreignField", "b"), bE("as", "j")))),                     // from not string → 9
+		}).Draw(t, "lbad")
+	}
+	return bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b"), bE("as", "joined"))))
+}
+
+// TestDiffLookupRapid: a random equality-form $lookup over two reused collections must agree with the
+// oracle on the joined output (the matched foreign documents per input document) and the parse errors.
+func TestDiffLookupRapid(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, main)
+		clearColl(t, b, foreign)
+		if nMain := rapid.IntRange(0, 5).Draw(t, "nmain"); nMain > 0 {
+			docs := make([]bson.Raw, nMain)
+			for i := range docs {
+				docs[i] = genLookupMainDoc(t, i)
+			}
+			insertBoth(t, b, main, docs)
+		}
+		if nForeign := rapid.IntRange(0, 5).Draw(t, "nfor"); nForeign > 0 {
+			docs := make([]bson.Raw, nForeign)
+			for i := range docs {
+				docs[i] = genLookupForeignDoc(t, 1000+i)
+			}
+			insertBoth(t, b, foreign, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genLookupStage(t, foreign), bD(bE("$sort", bD(bE("_id", int32(1)))))}
+		cmd := bD(bE("aggregate", main), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $unwind differential ---
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).

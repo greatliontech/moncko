@@ -107,7 +107,7 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
-	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true,
+	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 }
 
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
@@ -234,6 +234,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseUnionWith(pc, spec)
 	case "$facet":
 		return parseFacet(pc, spec)
+	case "$lookup":
+		return parseLookup(pc, spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -413,6 +415,171 @@ func validateFacetName(name string) error {
 	return nil
 }
 
+// parseLookup compiles the equality form of $lookup (document_source_lookup.cpp): {from, localField,
+// foreignField, as} is a left outer equi-join — for each input document, the foreign documents whose
+// foreignField equals the localField value(s) are collected into the array field 'as'. mongod builds a
+// {foreignField: {$eq|$in: <localValues>}} $match per input document and runs it over 'from'; moncko
+// does the same. A missing/absent localField joins on null. Every parse error is FailedToParse. The
+// correlated sub-pipeline form (let/pipeline) needs a variable scope threaded through the sub-pipeline
+// and is loud-unimplemented (docs/issues/lookup-subpipeline.md).
+func parseLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	doc, ok := spec.DocumentOK()
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "the $lookup stage specification must be an object, but found %s", spec.Type.String())
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	var from, localField, foreignField, as string
+	var haveLocal, haveForeign bool
+	for _, e := range elems {
+		switch e.Key() {
+		case "pipeline", "let":
+			return nil, mongoerr.Unimplemented("$lookup with a sub-pipeline (let/pipeline)")
+		case "from":
+			s, ok := e.Value().StringValueOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "$lookup 'from' field must be a string, but found %s", e.Value().Type.String())
+			}
+			from = s
+		case "as":
+			s, ok := e.Value().StringValueOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "$lookup argument '%s' must be a string, found %s", e.Key(), e.Value().Type.String())
+			}
+			as = s
+		case "localField":
+			s, ok := e.Value().StringValueOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "$lookup argument '%s' must be a string, found %s", e.Key(), e.Value().Type.String())
+			}
+			localField, haveLocal = s, true
+		case "foreignField":
+			s, ok := e.Value().StringValueOK()
+			if !ok {
+				return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "$lookup argument '%s' must be a string, found %s", e.Key(), e.Value().Type.String())
+			}
+			foreignField, haveForeign = s, true
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "unknown argument to $lookup: %s", e.Key())
+		}
+	}
+	if from == "" {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "$lookup stage without explicit collection must have a pipeline with $documents as first stage")
+	}
+	if as == "" {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "must specify 'as' field for a $lookup")
+	}
+	if !haveLocal || !haveForeign {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "$lookup requires either 'pipeline' or both 'localField' and 'foreignField' to be specified")
+	}
+	localPath := strings.Split(localField, ".")
+	foreignNs := pc.db + "." + from
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		foreign := pc.store.Find(foreignNs)
+		fdocs := make([]*value.Document, len(foreign)) // decode the foreign collection once
+		for i, fraw := range foreign {
+			fd, ferr := value.FromRaw(fraw)
+			if ferr != nil {
+				return nil, mongoerr.Internal("decode lookup foreign: " + ferr.Error())
+			}
+			fdocs[i] = fd
+		}
+		out := make([]bson.Raw, 0, len(docs))
+		for _, raw := range docs {
+			inDoc, derr := value.FromRaw(raw)
+			if derr != nil {
+				return nil, mongoerr.Internal("decode lookup input: " + derr.Error())
+			}
+			local := lookupLocalValues(inDoc, localPath)
+			if len(local) == 0 {
+				local = []value.Value{value.Null{}} // an absent/missing localField joins on null
+			}
+			m, perr := lookupJoinMatcher(foreignField, local)
+			if perr != nil {
+				return nil, perr
+			}
+			matched := value.Array{}
+			for _, fd := range fdocs {
+				ok, merr := m.Matches(fd, nil)
+				if merr != nil {
+					return nil, merr
+				}
+				if ok {
+					matched = append(matched, fd)
+				}
+			}
+			inDoc.Set(as, matched)
+			rb, eerr := inDoc.ToRaw()
+			if eerr != nil {
+				return nil, mongoerr.Internal("encode lookup output: " + eerr.Error())
+			}
+			out = append(out, rb)
+		}
+		return out, nil
+	}, nil
+}
+
+// lookupLocalValues extracts the equi-join values at path from doc, mongod's
+// document_path_support::visitAllValuesAtPath: it descends documents and arrays-of-documents and
+// flattens a trailing array into its non-missing elements (it does NOT expand arrays-within-arrays).
+// The numeric-positional path form ("a.0") is not handled — the $lookup corpus uses plain field names.
+func lookupLocalValues(doc *value.Document, path []string) []value.Value {
+	var out []value.Value
+	visitLookupPath(doc, path, &out)
+	return out
+}
+
+func visitLookupPath(v value.Value, path []string, out *[]value.Value) {
+	d, ok := v.(*value.Document)
+	if !ok {
+		return
+	}
+	fv, ok := d.Get(path[0])
+	if !ok {
+		return // missing field contributes no value
+	}
+	if len(path) == 1 { // trailing value: flatten an array into its non-missing elements
+		if arr, isArr := fv.(value.Array); isArr {
+			for _, e := range arr {
+				if !value.IsMissing(e) {
+					*out = append(*out, e)
+				}
+			}
+		} else if !value.IsMissing(fv) {
+			*out = append(*out, fv)
+		}
+		return
+	}
+	switch x := fv.(type) {
+	case value.Array:
+		for _, e := range x { // descend only into object elements (no array-in-array expansion)
+			if ed, ok := e.(*value.Document); ok {
+				visitLookupPath(ed, path[1:], out)
+			}
+		}
+	case *value.Document:
+		visitLookupPath(x, path[1:], out)
+	}
+}
+
+// lookupJoinMatcher builds the per-input-document equi-join matcher mongod constructs in
+// createMatchStageJoinObj: {foreignField: {$eq: v}} for a single local value, else {foreignField:
+// {$in: [v, …]}} (the $in array semantics give the "matches any element" behaviour for arrays).
+func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExpr, error) {
+	inner := value.NewDocument()
+	if len(local) == 1 {
+		inner.Set("$eq", local[0])
+	} else {
+		inner.Set("$in", value.Array(local))
+	}
+	q := value.NewDocument()
+	q.Set(foreignField, inner)
+	raw, err := q.ToRaw()
+	if err != nil {
+		return nil, mongoerr.Internal("encode lookup join: " + err.Error())
+	}
+	return query.Parse(raw)
+}
+
 // d2match filters docs by the matcher (decode-on-demand, returning the byte-faithful stored raw).
 func d2match(docs []bson.Raw, m query.MatchExpr) ([]bson.Raw, error) {
 	var out []bson.Raw
@@ -481,7 +648,7 @@ func countField(rv bson.RawValue) (string, error) {
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
 	"$redact": true, "$sortByCount": true, "$sample": true,
-	"$bucket": true, "$bucketAuto": true, "$lookup": true, "$graphLookup": true,
+	"$bucket": true, "$bucketAuto": true, "$graphLookup": true,
 	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
