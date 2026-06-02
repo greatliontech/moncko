@@ -61,6 +61,7 @@ var commandFields = map[string]fieldSet{
 	"listcollections":  newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops"),
 	"listdatabases":    newFieldSet("nameOnly", "authorizedDatabases", "filter"),
 	"count":            newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId"),
+	"distinct":         newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics"),
 	"ping":             newFieldSet(),
 	"endsessions":      newFieldSet("endSessions"),
 }

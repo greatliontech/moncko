@@ -1096,6 +1096,7 @@ func TestDiffUnknownField(t *testing.T) {
 	cases := map[string]bson.D{
 		"find":     bD(bE("find", coll), bE("nosuchfield", 1)),
 		"count":    bD(bE("count", coll), bE("nosuchfield", 1)),
+		"distinct": bD(bE("distinct", coll), bE("key", "a"), bE("nosuchfield", 1)),
 		"insert":   bD(bE("insert", coll), bE("nosuchfield", 1), bE("documents", bson.A{bD(bE("x", 1))})),
 		"delete":   bD(bE("delete", coll), bE("nosuchfield", 1), bE("deletes", bson.A{bD(bE("q", bD()), bE("limit", 1))})),
 		"create":   bD(bE("create", freshColl()), bE("nosuchfield", 1)),
@@ -1614,6 +1615,76 @@ func TestDiffCountRapid(t *testing.T) {
 		if on.Type != mn.Type || !bytes.Equal(on.Value, mn.Value) {
 			t.Errorf("count n differs: filter=%v skip=%d limit=%d oracle=(type %d, %v) moncko=(type %d, %v)",
 				q, skip, limit, on.Type, on, mn.Type, mn)
+		}
+	})
+}
+
+// runDistinct runs the distinct command and projects it: the decoded distinct values on success, or the
+// command-error code on failure.
+func runDistinct(t failer, c *mongo.Client, coll, key string, q bson.D) (failed bool, code int32, vals []value.Value) {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("distinct", coll), bE("key", key), bE("query", q)))
+	if !ok {
+		return true, code, nil
+	}
+	arr, _ := res.Lookup("values").ArrayOK()
+	elems, _ := bson.Raw(arr).Elements()
+	vals = make([]value.Value, 0, len(elems))
+	for _, e := range elems {
+		v, err := value.Decode(e.Value())
+		if err != nil {
+			t.Fatalf("decode distinct value: %v", err)
+		}
+		vals = append(vals, v)
+	}
+	return false, 0, vals
+}
+
+// TestDiffDistinctRapid: the distinct command must agree with the oracle on the set of distinct values
+// of a key path over the documents matching a random filter — across scalar, array (expanded), and
+// dotted-into-array (a.x/b.y) keys. The values are compared as a SET under value equality (each side
+// sorted by the canonical order, then element-wise value.Compare==0): mongod's distinct deduplicates by
+// value (1 and 1.0 collapse) and the specific numeric REPRESENTATION it keeps is collection-scan-order
+// dependent (a documented non-contract), so the contractual projection is the value set, not the bytes.
+// Reuses genFilter, so the matcher's error parity rides the distinct path too.
+func TestDiffDistinctRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		key := rapid.SampledFrom([]string{"a", "b", "c", "a.x", "b.y", "_id"}).Draw(t, "key")
+		var q bson.D
+		if rapid.Bool().Draw(t, "filtered") {
+			q = genFilter(t, 2)
+		} else {
+			q = bD()
+		}
+		of, oc, ov := runDistinct(t, b.oracle, coll, key, q)
+		mf, mc, mv := runDistinct(t, b.moncko, coll, key, q)
+		if of != mf || (of && oc != mc) {
+			t.Fatalf("distinct key=%q filter=%v success/code differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+				key, q, of, oc, mf, mc)
+		}
+		if of {
+			return
+		}
+		slices.SortStableFunc(ov, value.Compare)
+		slices.SortStableFunc(mv, value.Compare)
+		if len(ov) != len(mv) {
+			t.Errorf("distinct key=%q filter=%v value count differs: oracle=%d %v moncko=%d %v", key, q, len(ov), ov, len(mv), mv)
+			return
+		}
+		for i := range ov {
+			if value.Compare(ov[i], mv[i]) != 0 {
+				t.Errorf("distinct key=%q filter=%v value %d differs: oracle=%v moncko=%v", key, q, i, ov[i], mv[i])
+			}
 		}
 	})
 }
