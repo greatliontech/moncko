@@ -2111,3 +2111,70 @@ func TestDiffUpdateArrayRapid(t *testing.T) {
 		seedUpdateCompareIn(t, b, coll, docs, genFilter(t, 3), genArrayUpdate(t), rapid.Bool().Draw(t, "multi"), false)
 	})
 }
+
+// --- aggregate pipeline ($match/$sort/$limit/$skip/$count) differential ---
+
+// runAggregate runs an aggregate command and projects the cursor's first batch to a findResult (the
+// corpus is small, so the whole result fits one batch), or the command-error code on failure.
+func runAggregate(t failer, c *mongo.Client, cmd bson.D) findResult {
+	t.Helper()
+	res, code, ok := runCmd(t, c, cmd)
+	if !ok {
+		return findResult{failed: true, code: code}
+	}
+	cur, _ := res.Lookup("cursor").DocumentOK()
+	fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+	elems, _ := bson.Raw(fb).Elements()
+	out := make([]bson.Raw, 0, len(elems))
+	for _, e := range elems {
+		d, _ := e.Value().DocumentOK()
+		out = append(out, bson.Raw(d))
+	}
+	return findResult{docs: out}
+}
+
+// genPipeline builds a pipeline over the implemented stage slice ($match/$sort/$limit/$skip/$count),
+// plus an occasional unknown stage to pin the 16436 parse error. $sort is over _id only (a unique
+// scalar) — total order, and off the multikey sort gap (docs/issues/sort-array-multikey.md).
+func genPipeline(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "nstages")
+	p := make(bson.A, 0, n)
+	for i := 0; i < n; i++ {
+		switch rapid.IntRange(0, 5).Draw(t, "stage") {
+		case 0:
+			p = append(p, bD(bE("$match", genFilter(t, 3))))
+		case 1:
+			p = append(p, bD(bE("$sort", bD(bE("_id", rapid.SampledFrom([]int{1, -1}).Draw(t, "sdir"))))))
+		case 2:
+			p = append(p, bD(bE("$limit", rapid.IntRange(1, 6).Draw(t, "lim"))))
+		case 3:
+			p = append(p, bD(bE("$skip", rapid.IntRange(0, 4).Draw(t, "skp"))))
+		case 4:
+			p = append(p, bD(bE("$count", rapid.SampledFrom([]string{"n", "total", "cnt"}).Draw(t, "cf"))))
+		default:
+			p = append(p, bD(bE("$nosuchstage", 1))) // unrecognized → 16436 on both
+		}
+	}
+	return p
+}
+
+// TestDiffAggregateRapid: a random pipeline of the implemented stages over a random corpus must produce
+// an identical result on moncko and the oracle (byte-exact documents in order — stored docs are
+// passthrough and $count's {field:N} is server-built identically), and an unknown stage / bad argument
+// must fail with the same parse-error code. Reuses genFilter ($match) so the matcher rides the pipeline.
+func TestDiffAggregateRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		cmd := bD(bE("aggregate", coll), bE("pipeline", genPipeline(t)), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

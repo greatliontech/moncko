@@ -65,6 +65,10 @@ var commandFields = map[string]fieldSet{
 	"findandmodify": newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
 		"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
 		"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID"),
+	"aggregate": newFieldSet("pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation",
+		"readConcern", "collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions",
+		"collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken", "useNewUpsert",
+		"includeQueryStatsMetrics"),
 	"ping":        newFieldSet(),
 	"endsessions": newFieldSet("endSessions"),
 }

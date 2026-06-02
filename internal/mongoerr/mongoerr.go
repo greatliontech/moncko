@@ -46,6 +46,16 @@ const (
 	CodeDateOnlyOne      Code = 16612   // only one date allowed in an $add expression
 	CodeModByZeroDecimal Code = 5733415 // can't $mod by zero (a NumberDecimal operand is present)
 
+	// aggregation pipeline (pipeline.md; document_source*.cpp).
+	CodeStageOneField    Code = 16435 // a pipeline stage spec must contain exactly one field
+	CodeUnknownStage     Code = 40324 // unrecognized pipeline stage name (aggregate lite-parser path)
+	CodeSkipNegative     Code = 15956 // argument to $skip cannot be negative
+	CodeLimitNotPositive Code = 15958 // the $limit must be positive
+	CodeCountFieldType   Code = 40156 // $count field must be a non-empty string
+	CodeCountFieldDollar Code = 40158 // $count field cannot be $-prefixed
+	CodeCountFieldNul    Code = 40159 // $count field cannot contain a NUL
+	CodeCountFieldDot    Code = 40160 // $count field cannot contain '.'
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060 // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061 // $switch expected an array for 'branches'
