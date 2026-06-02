@@ -2,6 +2,7 @@ package expr
 
 import (
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -255,4 +256,235 @@ func parseStrcasecmp(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return nil, arityErr("$strcasecmp", 2, len(args))
 	}
 	return &strcasecmpExpr{args: args}, nil
+}
+
+// isCont reports whether b is a UTF-8 continuation byte (10xxxxxx) — str::isUTF8ContinuationByte.
+func isCont(b byte) bool { return b&0xC0 == 0x80 }
+
+// codePointBytes is str::getCodePointLength: the number of bytes in the UTF-8 code point that begins
+// with lead byte b (1 for ASCII; otherwise the count of leading one-bits). An invalid lead byte can
+// return > 4, which the $substrCP walk rejects.
+func codePointBytes(b byte) int {
+	if b&0x80 == 0 {
+		return 1
+	}
+	return bits.LeadingZeros8(^b)
+}
+
+// substrCoerceToLong is Value::coerceToLong for $substrBytes' index/length: int/long exactly, double
+// truncated toward zero with a 31109 out-of-[int64]-range guard (assertValueInRangeLong). A NumberDecimal
+// index hits mongod's quirky union-aliased range check; rather than reproduce that, it is loud-deferred.
+func substrCoerceToLong(v value.Value) (int64, error) {
+	switch x := v.(type) {
+	case value.Int32:
+		return int64(x), nil
+	case value.Int64:
+		return int64(x), nil
+	case value.Double:
+		f := float64(x)
+		const twoTo63 = 9223372036854775808.0 // kLongLongMaxPlusOneAsDouble
+		if math.IsNaN(f) || f < -twoTo63 || f >= twoTo63 {
+			return 0, mongoerr.Newf(mongoerr.CodeCoerceOutOfRangeLong, "Can't coerce out of range value %s to long", formatDoubleG(f))
+		}
+		return int64(f), nil // truncation toward zero
+	case value.Decimal:
+		return 0, mongoerr.Unimplemented("$substrBytes/$substr with a NumberDecimal index (rides with decimal coercion)")
+	}
+	return 0, nil // unreachable: callers check IsNumeric first
+}
+
+// substrBytesExpr is $substrBytes / $substr (ExpressionSubstrBytes; $substr is a deprecated alias that
+// parses identically). It coerces the input to a string and returns the BYTE substring [lower, lower+
+// length): lower/length must be numeric (16034/16035), lower >= 0 after a truncating coerceToLong
+// (50752), a negative length means "the rest of the string", and the range must not begin (28656) or end
+// (28657) inside a UTF-8 character. A lower at or past the end yields "".
+type substrBytesExpr struct {
+	op   string
+	args []Expr
+}
+
+func (*substrBytesExpr) isExpr() {}
+
+func (e *substrBytesExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	sv, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lv, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gv, err := e.args[2].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	str, err := coerceToString(sv)
+	if err != nil {
+		return nil, err
+	}
+	if !value.IsNumeric(lv) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrBytesStartType, "%s:  starting index must be a numeric type (is BSON type %s)", e.op, typeName(lv))
+	}
+	if !value.IsNumeric(gv) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrBytesLenType, "%s:  length must be a numeric type (is BSON type %s)", e.op, typeName(gv))
+	}
+	lower, err := substrCoerceToLong(lv)
+	if err != nil {
+		return nil, err
+	}
+	if lower < 0 {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrBytesStartNeg, "%s:  starting index must be non-negative (got: %d)", e.op, lower)
+	}
+	signedLen, err := substrCoerceToLong(gv)
+	if err != nil {
+		return nil, err
+	}
+	strlen := int64(len(str))
+	length := signedLen
+	if signedLen < 0 {
+		length = strlen // negative length → the rest of the string
+	}
+	if lower < strlen && isCont(str[lower]) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrBytesStartCont, "%s:  Invalid range, starting index is a UTF-8 continuation byte.", e.op)
+	}
+	// 28657 fires only when the end falls strictly inside the string (lower+length < strlen) — computed
+	// overflow-safe (length < strlen-lower implies lower+length < strlen, and both are bounded).
+	if lower < strlen && length < strlen-lower && isCont(str[lower+length]) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrBytesEndCont, "%s:  Invalid range, ending index is in the middle of a UTF-8 character.", e.op)
+	}
+	if lower >= strlen {
+		return value.Str(""), nil
+	}
+	end := strlen
+	if length < strlen-lower {
+		end = lower + length
+	}
+	return value.Str(str[lower:end]), nil
+}
+
+func (e *substrBytesExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+// substrCPExpr is $substrCP (ExpressionSubstrCP): like $substrBytes but the index and length count UTF-8
+// CODE POINTS. The index/length must be numeric (34450/34452) AND integral in int32 range (34451/34453,
+// via Value::integral — a fractional double is rejected), length >= 0 (34454, NOT "rest of string"), and
+// index >= 0 (34455). The walk advances whole code points (34456-34459 guard malformed UTF-8).
+type substrCPExpr struct {
+	args []Expr
+}
+
+func (*substrCPExpr) isExpr() {}
+
+func (e *substrCPExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	sv, err := e.args[0].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lv, err := e.args[1].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gv, err := e.args[2].Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	str, err := coerceToString(sv)
+	if err != nil {
+		return nil, err
+	}
+	if !value.IsNumeric(lv) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrCPStartType, "$substrCP: starting index must be a numeric type (is BSON type %s)", typeName(lv))
+	}
+	start64, ok := value.Integral32(lv)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrCPStartIntegral, "$substrCP: starting index cannot be represented as a 32-bit integral value: %s", coerceNumStr(lv))
+	}
+	if !value.IsNumeric(gv) {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrCPLenType, "$substrCP: length must be a numeric type (is BSON type %s)", typeName(gv))
+	}
+	len64, ok := value.Integral32(gv)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeSubstrCPLenIntegral, "$substrCP: length cannot be represented as a 32-bit integral value: %s", coerceNumStr(gv))
+	}
+	start, length := int(start64), int(len64)
+	if length < 0 {
+		return nil, mongoerr.New(mongoerr.CodeSubstrCPLenNeg, "$substrCP: length must be a nonnegative integer.")
+	}
+	if start < 0 {
+		return nil, mongoerr.New(mongoerr.CodeSubstrCPStartNeg, "$substrCP: the starting index must be nonnegative integer.")
+	}
+	startBytes := 0
+	for i := 0; i < start; i++ {
+		if startBytes >= len(str) {
+			return value.Str(""), nil
+		}
+		if isCont(str[startBytes]) {
+			return nil, mongoerr.New(mongoerr.CodeSubstrCPBadUTF8, "$substrCP: invalid UTF-8 string")
+		}
+		cpl := codePointBytes(str[startBytes])
+		if cpl > 4 {
+			return nil, mongoerr.New(mongoerr.CodeSubstrCPBadUTF8, "$substrCP: invalid UTF-8 string")
+		}
+		startBytes += cpl
+	}
+	endBytes := startBytes
+	for i := 0; i < length && endBytes < len(str); i++ {
+		if isCont(str[endBytes]) {
+			return nil, mongoerr.New(mongoerr.CodeSubstrCPBadUTF8, "$substrCP: invalid UTF-8 string")
+		}
+		cpl := codePointBytes(str[endBytes])
+		if cpl > 4 {
+			return nil, mongoerr.New(mongoerr.CodeSubstrCPBadUTF8, "$substrCP: invalid UTF-8 string")
+		}
+		endBytes += cpl
+	}
+	if startBytes > len(str) {
+		startBytes = len(str)
+	}
+	if endBytes > len(str) {
+		endBytes = len(str)
+	}
+	return value.Str(str[startBytes:endBytes]), nil
+}
+
+func (e *substrCPExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
+
+// coerceNumStr renders a numeric value for the $substrCP non-integral error message (Value::toString). It
+// is best-effort (the message is non-contractual; only the code is pinned).
+func coerceNumStr(v value.Value) string {
+	switch x := v.(type) {
+	case value.Int32:
+		return strconv.FormatInt(int64(x), 10)
+	case value.Int64:
+		return strconv.FormatInt(int64(x), 10)
+	case value.Double:
+		return formatDoubleG(float64(x))
+	case value.Decimal:
+		return x.String()
+	default:
+		return typeName(v)
+	}
+}
+
+func parseSubstrBytes(op string) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		args, err := parseArgs(rv, pc)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) != 3 {
+			return nil, arityErr(op, 3, len(args))
+		}
+		return &substrBytesExpr{op: op, args: args}, nil
+	}
+}
+
+func parseSubstrCP(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	args, err := parseArgs(rv, pc)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 3 {
+		return nil, arityErr("$substrCP", 3, len(args))
+	}
+	return &substrCPExpr{args: args}, nil
 }

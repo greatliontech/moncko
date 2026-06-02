@@ -2832,6 +2832,81 @@ func TestDiffStringCaseRapid(t *testing.T) {
 	})
 }
 
+// genSubstrStr draws the substring input field: ASCII / multibyte strings (so byte indices can split a
+// UTF-8 character — 28656/28657 — while code-point indices do not), a number (coerced to its string),
+// null/missing (→ ""), and a bool (→ the 16007 no-coercion error).
+func genSubstrStr(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "sss") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-5, 500).Draw(t, "ssi")))
+	case 3:
+		return value.Bool(true)
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "abcdef", "héllo", "naïve café", "日本語AB", "Z"}).Draw(t, "sssv"))
+	}
+}
+
+// genSubstrIdx draws a substr index/length operand: small in-range ints/longs, doubles (incl. fractional
+// — truncated by $substrBytes but rejected 34451/34453 by $substrCP — and 1e19, out of int64 range →
+// $substrBytes 31109 / out of int32 → $substrCP integral error), and non-numeric (16034/16035 vs
+// 34450/34452).
+func genSubstrIdx(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "sidx") {
+	case 0:
+		return int32(rapid.IntRange(-3, 12).Draw(t, "sii"))
+	case 1:
+		return int64(rapid.IntRange(-3, 12).Draw(t, "sil"))
+	case 2, 3:
+		return rapid.SampledFrom([]float64{0, 1, 2, 3, 2.5, -1.5, 3.9, 1e19}).Draw(t, "sid")
+	case 4:
+		return rapid.SampledFrom([]any{"x", nil, true}).Draw(t, "sinn")
+	default:
+		return int32(rapid.IntRange(0, 8).Draw(t, "sin"))
+	}
+}
+
+// TestDiffSubstrRapid: $substrBytes/$substr (byte offsets; coerceToLong index/length; negative length →
+// rest; 28656/28657 mid-character; 16034/16035 non-numeric) and $substrCP (code-point offsets; index/
+// length must be int32-integral, 34450-34455; negative length errors) over a string/multibyte/number
+// corpus must agree with the oracle byte-for-byte (value + error code).
+func TestDiffSubstrRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genSubstrStr(t); !value.IsMissing(v) {
+				d.Set("s", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom([]string{"$substrBytes", "$substr", "$substrCP"}).Draw(t, "subop")
+		strOperand := rapid.SampledFrom([]any{"$s", "héllo", "abcdef", int32(123)}).Draw(t, "sstr")
+		expr := bD(bE(op, bson.A{strOperand, genSubstrIdx(t), genSubstrIdx(t)}))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 
 // genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to

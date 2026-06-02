@@ -346,10 +346,29 @@ const (
 	// string expressions (expression.cpp). Classic codes, verified identical on the SBE aggregate path
 	// (probe). $concat is string-strict (nullish arg → null; non-string → 16702); $strLenBytes/$strLenCP
 	// require a string argument (a nullish value is not exempt — it errors).
-	CodeConcatNonString    Code = 16702 // $concat given a non-string, non-nullish argument
-	CodeStrLenBytesType    Code = 34473 // $strLenBytes argument is not a string
-	CodeStrLenCPType       Code = 34471 // $strLenCP argument is not a string
-	CodeCoerceToStringType Code = 16007 // Value::coerceToString — a type with no string coercion ($toLower/$toUpper/$strcasecmp/$substr*)
+	CodeConcatNonString      Code = 16702 // $concat given a non-string, non-nullish argument
+	CodeStrLenBytesType      Code = 34473 // $strLenBytes argument is not a string
+	CodeStrLenCPType         Code = 34471 // $strLenCP argument is not a string
+	CodeCoerceToStringType   Code = 16007 // Value::coerceToString — a type with no string coercion ($toLower/$toUpper/$strcasecmp/$substr*)
+	CodeCoerceOutOfRangeLong Code = 31109 // Value::coerceToLong — a double out of [int64] range (assertValueInRangeLong)
+
+	// $substrBytes / $substr (ExpressionSubstrBytes — $substr is a deprecated alias). Byte offsets;
+	// coerceToLong index/length; negative length → rest of string.
+	CodeSubstrBytesStartType Code = 16034 // starting index is not numeric
+	CodeSubstrBytesLenType   Code = 16035 // length is not numeric
+	CodeSubstrBytesStartNeg  Code = 50752 // starting index is negative
+	CodeSubstrBytesStartCont Code = 28656 // starting index is a UTF-8 continuation byte
+	CodeSubstrBytesEndCont   Code = 28657 // ending index is in the middle of a UTF-8 character
+
+	// $substrCP (ExpressionSubstrCP). Code-point offsets; index/length must be int32-integral; negative
+	// length errors (not rest-of-string).
+	CodeSubstrCPStartType     Code = 34450 // starting index is not numeric
+	CodeSubstrCPStartIntegral Code = 34451 // starting index is not a 32-bit integral value
+	CodeSubstrCPLenType       Code = 34452 // length is not numeric
+	CodeSubstrCPLenIntegral   Code = 34453 // length is not a 32-bit integral value
+	CodeSubstrCPLenNeg        Code = 34454 // length is negative
+	CodeSubstrCPStartNeg      Code = 34455 // starting index is negative
+	CodeSubstrCPBadUTF8       Code = 34456 // malformed UTF-8 met while walking code points (34456-34459)
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument

@@ -119,6 +119,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseCase("$toUpper", true)(rv, pc)
 	case "$strcasecmp":
 		return parseStrcasecmp(rv, pc)
+	case "$substrBytes":
+		return parseSubstrBytes("$substrBytes")(rv, pc)
+	case "$substr": // deprecated alias of $substrBytes (same parse + behavior)
+		return parseSubstrBytes("$substrBytes")(rv, pc)
+	case "$substrCP":
+		return parseSubstrCP(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -875,8 +881,7 @@ var unimplementedExprOps = map[string]bool{
 	"rtrim": true, "second": true,
 	"setField": true,
 	"split":    true,
-	"substr":   true, "substrBytes": true, "substrCP": true,
-	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
+	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,
 	"toUUID":   true, "trim": true, "tsIncrement": true, "tsSecond": true, "type": true,
