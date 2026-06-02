@@ -240,6 +240,24 @@ const (
 	CodeBinarySizeType Code = 51276 // $binarySize argument is not a string or BinData
 	CodeBsonSizeType   Code = 31393 // $bsonSize argument is not a document
 
+	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
+	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
+	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'
+	CodeGetFieldMissingInput Code = 3041703 // $getField requires 'input'
+	CodeGetFieldFieldType    Code = 3041704 // $getField 'field' did not evaluate to a string
+
+	// $setField / $unsetField (ExpressionSetField). 'field' must be a constant string at parse.
+	CodeSetFieldNotObject     Code = 4161100 // argument is not an object
+	CodeSetFieldUnknownArg    Code = 4161101 // unknown argument
+	CodeSetFieldMissingField  Code = 4161102 // requires 'field'
+	CodeSetFieldMissingValue  Code = 4161103 // requires 'value'
+	CodeSetFieldInputType     Code = 4161105 // 'input' did not evaluate to an object (runtime)
+	CodeSetFieldFieldNonConst Code = 4161106 // 'field' is not a constant
+	CodeSetFieldFieldType     Code = 4161107 // 'field' is not a string constant
+	CodeSetFieldFieldPath     Code = 4161108 // 'field' is a field-path reference (use $literal)
+	CodeSetFieldMissingInput  Code = 4161109 // requires 'input'
+	CodeSetFieldFieldNul      Code = 9534700 // 'field' contains an embedded null byte
+
 	// $range (expression.cpp:ExpressionRange::evaluate). Classic codes; the over-large-result guard is
 	// ErrorCodes::ExceededMemoryLimit. Output elements are NumberInt (int32).
 	CodeRangeStartNonNumeric Code = 34443 // $range start not numeric

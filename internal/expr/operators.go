@@ -163,6 +163,12 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSingleArg("$binarySize", binarySizeOf)(rv, pc)
 	case "$bsonSize":
 		return parseSingleArg("$bsonSize", bsonSizeOf)(rv, pc)
+	case "$getField":
+		return parseGetField(rv, pc)
+	case "$setField":
+		return parseSetField("$setField", false)(rv, pc)
+	case "$unsetField":
+		return parseSetField("$unsetField", true)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -909,16 +915,15 @@ var unimplementedExprOps = map[string]bool{
 	"dateAdd": true, "dateDiff": true, "dateFromParts": true, "dateFromString": true, "dateSubtract": true,
 	"dateToParts": true, "dateToString": true, "dateTrunc": true, "dayOfMonth": true, "dayOfWeek": true, "dayOfYear": true,
 	"expr":     true,
-	"function": true, "getField": true, "hour": true,
+	"function": true, "hour": true,
 	"isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true,
 	"meta":        true, "millisecond": true, "minute": true, "month": true,
-	"rand":     true,
-	"second":   true,
-	"setField": true,
-	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
+	"rand":   true,
+	"second": true,
+	"toBool": true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,
 	"toUUID":   true, "tsIncrement": true, "tsSecond": true,
-	"unsetField": true, "week": true, "year": true,
+	"week": true, "year": true,
 }

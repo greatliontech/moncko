@@ -3184,16 +3184,21 @@ func genBitFieldV(t *rapid.T) value.Value {
 	}
 }
 
-// genBitOperand draws a bitwise operand: a corpus field path or an inline int/long constant (a Go int32
-// marshals to NumberInt, int64 to NumberLong — pinning the result-type rule).
+// genBitOperand draws a bitwise operand: a corpus field path; an inline int/long constant (a Go int32
+// marshals to NumberInt, int64 to NumberLong — pinning the result-type rule); or, occasionally, an inline
+// non-integer constant (double/string) — these exercise the associative/commutative constant-merge at
+// optimize, which surfaces a TypeMismatch at parse from a constant run even when a dynamic operand would
+// be nullish at runtime.
 func genBitOperand(t *rapid.T) any {
-	switch rapid.IntRange(0, 4).Draw(t, "bop") {
+	switch rapid.IntRange(0, 5).Draw(t, "bop") {
 	case 0, 1, 2:
 		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "bfp")
 	case 3:
 		return rapid.SampledFrom([]any{int32(0), int32(-1), int32(12), int32(5), int32(255)}).Draw(t, "bci")
-	default:
+	case 4:
 		return rapid.SampledFrom([]any{int64(0), int64(-1), int64(7), int64(255), int64(4294967295)}).Draw(t, "bcl")
+	default:
+		return rapid.SampledFrom([]any{1.5, "x", true}).Draw(t, "bcbad") // non-integer constant → merge-time TypeMismatch
 	}
 }
 
@@ -3280,6 +3285,83 @@ func TestDiffTypeOpsRapid(t *testing.T) {
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
 			bD(bE("$project", bD(bE("r", bD(bE(op, operand)))))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// genFieldArg draws the 'field' operand for $getField/$setField/$unsetField: a bare constant name (a
+// literal field name), a {$literal: name} (incl. dotted/$-prefixed, which is still a literal name), a
+// field-path "$fn" (dynamic — valid for $getField, rejected 4161108 by $setField), a non-string constant
+// (3041704 for $getField / 4161107 for $setField), or a non-constant expression ($concat — 4161106 for
+// $setField; evaluates to a string for $getField).
+func genFieldArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "fa") {
+	case 0, 1:
+		return rapid.SampledFrom([]any{"a", "b", "c", "z"}).Draw(t, "fabare")
+	case 2:
+		return bD(bE("$literal", rapid.SampledFrom([]any{"a", "a.b", "$weird"}).Draw(t, "falit")))
+	case 3:
+		return "$fn"
+	case 4:
+		return int32(5)
+	default:
+		return bD(bE("$concat", bson.A{"a", "b"}))
+	}
+}
+
+// TestDiffGetSetFieldRapid: $getField (literal field read; field may be dynamic, 3041704 if non-string;
+// input missing→missing/null→null/non-object→missing), $setField (constant-string field set/append,
+// $$REMOVE removes, input nullish→null/non-object→4161105, field validation 4161106-4161108), and
+// $unsetField must agree with the oracle byte-for-byte (value/document + error code). $setField output
+// preserves field order (in-place update, append, remove), so the comparison is byte-exact.
+func TestDiffGetSetFieldRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			sub := value.NewDocument()
+			for _, k := range []string{"a", "b", "c"} {
+				if rapid.IntRange(0, 3).Draw(t, "sp_"+k) != 0 {
+					sub.Set(k, genValue(1).Draw(t, "sv_"+k))
+				}
+			}
+			d.Set("dd", sub)
+			d.Set("fn", value.Str(rapid.SampledFrom([]string{"a", "b", "c", "z"}).Draw(t, "fn")))
+			d.Set("x", genValue(0).Draw(t, "x")) // a scalar (used as a non-object input / a set value)
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		input := rapid.SampledFrom([]any{"$dd", nil, "$nope", "$x", "$$ROOT"}).Draw(t, "inp")
+		var expr any
+		switch rapid.SampledFrom([]string{"$getField", "$setField", "$unsetField"}).Draw(t, "fop") {
+		case "$getField":
+			if rapid.Bool().Draw(t, "shorthand") {
+				expr = bD(bE("$getField", genFieldArg(t)))
+			} else {
+				expr = bD(bE("$getField", bD(bE("field", genFieldArg(t)), bE("input", input))))
+			}
+		case "$setField":
+			val := rapid.SampledFrom([]any{int32(9), "hello", "$$REMOVE", "$x", "$dd", nil}).Draw(t, "sval")
+			expr = bD(bE("$setField", bD(bE("field", genFieldArg(t)), bE("input", input), bE("value", val))))
+		default:
+			expr = bD(bE("$unsetField", bD(bE("field", genFieldArg(t)), bE("input", input))))
+		}
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
