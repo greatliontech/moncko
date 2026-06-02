@@ -106,7 +106,11 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$arrayToObject":
 		return parseArrayToObject(rv, pc)
 	case "$regexMatch":
-		return parseRegexMatch(rv, pc)
+		return parseRegexExpr("$regexMatch", regexMatchKind)(rv, pc)
+	case "$regexFind":
+		return parseRegexExpr("$regexFind", regexFindKind)(rv, pc)
+	case "$regexFindAll":
+		return parseRegexExpr("$regexFindAll", regexFindAllKind)(rv, pc)
 	case "$concat":
 		return parseConcat(rv, pc)
 	case "$strLenBytes":
@@ -892,8 +896,7 @@ var unimplementedExprOps = map[string]bool{
 	"isArray": true, "isNumber": true, "isoDayOfWeek": true, "isoWeek": true,
 	"isoWeekYear": true,
 	"meta":        true, "millisecond": true, "minute": true, "month": true,
-	"rand":      true,
-	"regexFind": true, "regexFindAll": true,
+	"rand":     true,
 	"second":   true,
 	"setField": true,
 	"toBool":   true, "toDate": true, "toDecimal": true, "toDouble": true,
