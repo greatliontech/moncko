@@ -24,8 +24,9 @@ import (
 //
 // Implemented so far: the document-based-window accumulators $sum/$avg/$min/$max/$count/$push, the
 // window endpoints $first/$last, the positional $shift, the rank functions $rank/$denseRank/
-// $documentNumber, and $stdDevPop/$stdDevSamp over left-unbounded windows. Every other v8.0 window
-// operator, the range-based window forms, and bounded-window $stdDev are recognized and loud-fail
+// $documentNumber, $stdDevPop/$stdDevSamp over left-unbounded windows, and the N / top-bottom family
+// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN. Every other v8.0 window operator, the
+// range-based window forms, and bounded-window $stdDev are recognized and loud-fail
 // (CommandNotSupported 115) rather than silently approximate — docs/issues/setwindowfields-operators.md.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
@@ -37,8 +38,9 @@ type windowExec struct {
 
 // windowOutput is one compiled output field: a (possibly dotted) target path, the window operator, its
 // input expression (nil for $count, which is $sum of the constant 1; the $shift output expression for
-// $shift), and the document-based bounds. shiftBy/shiftDefault carry the $shift offset and default; they
-// are unused by the other operators.
+// $shift), and the document-based bounds. shiftBy/shiftDefault carry the $shift offset and default; nacc
+// carries the parsed $group N-accumulator for the $minN/$maxN/$firstN/$lastN/$top/$bottom family. Each is
+// unused by the operators it does not apply to.
 type windowOutput struct {
 	path         []string
 	op           windowOpKind
@@ -46,6 +48,7 @@ type windowOutput struct {
 	bounds       docWindowBounds
 	shiftBy      int
 	shiftDefault value.Value
+	nacc         *groupAcc
 }
 
 type windowOpKind int
@@ -65,6 +68,7 @@ const (
 	wopDocNumber
 	wopStdDevPop
 	wopStdDevSamp
+	wopNAcc // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN (reuses the $group N machinery)
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -129,6 +133,8 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$first": wopFirst, "$last": wopLast, "$shift": wopShift,
 	"$rank": wopRank, "$denseRank": wopDenseRank, "$documentNumber": wopDocNumber,
 	"$stdDevPop": wopStdDevPop, "$stdDevSamp": wopStdDevSamp,
+	"$minN": wopNAcc, "$maxN": wopNAcc, "$firstN": wopNAcc, "$lastN": wopNAcc,
+	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -267,6 +273,9 @@ func parseWindowFunction(name string, rv bson.RawValue, hasSortBy, sortIsSingle 
 	}
 	if isRankOp(kind) {
 		return parseRank(kind, opName, elems, hasSortBy, sortIsSingle)
+	}
+	if kind == wopNAcc {
+		return parseWindowNAcc(name, opName, elems, hasSortBy)
 	}
 
 	bounds := defaultDocBounds()
@@ -416,6 +425,130 @@ func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, hasSor
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeWindowRankSortBy, "%s must be specified with a top level sortBy expression with exactly one element", opName)
 	}
 	return windowOutput{op: kind}, nil
+}
+
+// parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
+// {<$op>: <spec>[, window: {...}]} (window_function_expression.h ExpressionN::parse). The <spec> is the
+// same {input, n} (N family) or {output, sortBy[, n]} (top/bottom) the $group accumulators parse, so the
+// $group parsers are reused — and because the window path skips $group's structural array-unary check
+// (accumulation_statement.cpp 40237), an array <spec> falls through to the object-expected codes
+// (5787900/5788001), exactly as mongod's window parse does.
+func parseWindowNAcc(name, opName string, elems []bson.RawElement, hasSortBy bool) (windowOutput, error) {
+	ak := accKinds[opName]
+	bounds := defaultDocBounds()
+	var ga groupAcc
+	haveFunc := false
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == "window":
+			b, err := parseWindowBounds(e.Value(), hasSortBy)
+			if err != nil {
+				return windowOutput{}, err
+			}
+			bounds = b
+		case validWindowOps[key]:
+			if haveFunc {
+				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "saw multiple specifications for '%s' expression", opName)
+			}
+			haveFunc = true
+			var err error
+			if isNAcc(ak) {
+				ga, err = parseNAcc(name, ak, opName, e.Value(), nil)
+			} else {
+				ga, err = parseTopBottom(name, ak, opName, e.Value(), nil)
+			}
+			if err != nil {
+				return windowOutput{}, err
+			}
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, key)
+		}
+	}
+	return windowOutput{op: wopNAcc, bounds: bounds, nacc: &ga}, nil
+}
+
+// validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes
+// (accumulator_multi.cpp AccumulatorN::validateN): a non-numeric is 5787902, a fractional value 5787903,
+// and a non-positive value 5787908. (The $group path collapses these to the single SBE 7548606.)
+func validateWindowN(v value.Value) (int, error) {
+	if !value.IsNumeric(v) {
+		return 0, mongoerr.New(mongoerr.CodeNAccNNotNumeric, "Value for 'n' must be of integral type")
+	}
+	f := value.CoerceToDouble(v)
+	n := int64(f) // coerceToLong truncates toward zero
+	if float64(n) != f {
+		return 0, mongoerr.New(mongoerr.CodeNAccNNotIntegral, "Value for 'n' must be of integral type")
+	}
+	if n <= 0 {
+		return 0, mongoerr.New(mongoerr.CodeNAccNNotPositive, "'n' must be greater than 0")
+	}
+	return int(n), nil
+}
+
+// makeWindowAcc builds a fresh accumulator instance for one window, reusing the $group N-accumulator
+// types (minMaxNAcc/firstLastNAcc/topBottomNAcc). 'n' has already been validated by validateWindowN.
+func (a groupAcc) makeWindowAcc(n int) accumulator {
+	switch a.kind {
+	case accMinN:
+		return &minMaxNAcc{n: n, sense: 1}
+	case accMaxN:
+		return &minMaxNAcc{n: n, sense: -1}
+	case accFirstN:
+		return &firstLastNAcc{n: n}
+	case accLastN:
+		return &firstLastNAcc{n: n, last: true}
+	default: // $top/$bottom/$topN/$bottomN
+		single := a.kind == accTop || a.kind == accBottom
+		sense := 1
+		if a.kind == accBottom || a.kind == accBottomN {
+			sense = -1
+		}
+		asc := make([]bool, len(a.sortBy))
+		for i, sp := range a.sortBy {
+			asc[i] = sp.asc
+		}
+		return &topBottomNAcc{n: n, sense: sense, asc: asc, single: single}
+	}
+}
+
+// windowNAcc computes a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN over each document's
+// window by building a fresh $group accumulator over the window's documents. 'n' is a constant evaluated
+// once against an empty document (window functions cannot reference the partition key — ExpressionN's
+// buildAccumulatorOnly), so its validation surfaces on the first non-empty partition exactly as mongod's.
+func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry) ([]value.Value, error) {
+	ga := o.nacc
+	n := 1 // $top/$bottom take an implicit n=1
+	if ga.nExpr != nil {
+		nv, err := ga.nExpr.Eval(&expr.EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		nn, err := validateWindowN(nv)
+		if err != nil {
+			return nil, err
+		}
+		n = nn
+	}
+	m := len(part)
+	r := make([]value.Value, m)
+	accs := []groupAcc{*ga}
+	for j := 0; j < m; j++ {
+		a, b := windowSpan(j, m, o.bounds)
+		acc := ga.makeWindowAcc(n)
+		insts := []accumulator{acc}
+		for k := a; k <= b; k++ {
+			if err := feedAccs(accs, insts, &expr.EvalCtx{Root: part[k].doc}); err != nil {
+				return nil, err
+			}
+		}
+		res := acc.result()
+		if value.IsMissing(res) {
+			res = value.Null{}
+		}
+		r[j] = res
+	}
+	return r, nil
 }
 
 // parseWindowBounds parses a window function's 'window' argument into document-based bounds
@@ -639,8 +772,9 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 	m := len(part)
 	in := make([]value.Value, m)
 	switch {
-	case isRankOp(o.op):
-		// rank functions read the sortBy value (via windowRank), not an input expression
+	case isRankOp(o.op) || o.op == wopNAcc:
+		// rank functions read the sortBy value (via windowRank); the N family feeds the $group
+		// accumulator from the documents directly (via windowNAcc) — neither uses a flat input slice
 	case o.op == wopCount:
 		for j := range in {
 			in[j] = value.Int32(1) // $count is $sum of the constant 1 (window_function_count.cpp)
@@ -683,6 +817,8 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowShift(in, o.shiftBy, o.shiftDefault), nil
 	case wopRank, wopDenseRank, wopDocNumber:
 		return w.windowRank(o.op, part)
+	case wopNAcc:
+		return w.windowNAcc(o, part)
 	}
 	return nil, mongoerr.Internal("unreachable window operator")
 }

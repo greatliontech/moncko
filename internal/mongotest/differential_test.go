@@ -5703,6 +5703,198 @@ func TestDiffWindowStdDev(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
+
+// genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for
+// deterministic windows), and a single-type int32 field x (sometimes null/missing). int32 is the only
+// numeric type so $minN/$maxN ordering ties are byte-identical (which equal instance is kept is then
+// immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep window order and map missing→null.
+func genWindowNDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "nwg"))))
+	d.Set("s", value.Int32(int32(s)))
+	switch rapid.IntRange(0, 4).Draw(t, "nwxk") {
+	case 0:
+		// x missing
+	case 1:
+		d.Set("x", value.Null{})
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(0, 9).Draw(t, "nwx"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genWindowNField builds a $minN/$maxN/$firstN/$lastN output statement {op: {input, n}, window?}.
+func genWindowNField(t *rapid.T, op string) bson.D {
+	body := bD(bE(op, bD(bE("input", "$x"), bE("n", int32(rapid.IntRange(1, 4).Draw(t, "nwn_"+op))))))
+	if w := rapid.SampledFrom(windowSpecs).Draw(t, "nww_"+op); w != nil {
+		body = append(body, bE("window", w))
+	}
+	return body
+}
+
+// genWindowNSpec builds a $setWindowFields spec exercising the N family, occasionally a deliberately
+// invalid one to pin the parse / n-value codes (window functions use the CLASSIC validateN codes
+// 5787902/5787903/5787908, not $group's SBE 7548606; an array spec is the object-expected 5787900, not
+// $group's structural 40237).
+func genWindowNSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 6).Draw(t, "nwinvalid") == 0 {
+		op := rapid.SampledFrom([]string{"$minN", "$maxN", "$firstN", "$lastN"}).Draw(t, "nwbadop")
+		sb := bD(bE("sortBy", bD(bE("s", 1))))
+		return rapid.SampledFrom([]any{
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(0))))))))),                      // n=0 → 5787908
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(-2))))))))),                     // n<0 → 5787908
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", 2.5)))))))),                           // fractional → 5787903
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", "x")))))))),                           // non-numeric → 5787902
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x")))))))),                                         // missing n → 5787906
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("n", int32(2))))))))),                                         // missing input → 5787907
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(2)), bE("bad", int32(1))))))))), // unknown arg → 5787901
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, int32(5))))))),                                                      // spec not object → 5787900/5787801
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("r", bD(bE(op, bson.A{int32(1), int32(2)})))))),                                    // array spec → 5787900 (no 40237 in window)
+			append(sb, bE("output", bD(bE("r", bD(bE(op, bD(bE("input", "$x"), bE("n", int32(2)))), bE("nope", int32(1))))))),                      // unexpected window-fn arg → 9
+		}).Draw(t, "nwbad")
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "nwpart") {
+		spec = append(spec, bE("partitionBy", "$g"))
+	}
+	dir := 1
+	if rapid.Bool().Draw(t, "nwdesc") {
+		dir = -1
+	}
+	spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+	out := bson.D{}
+	for _, oc := range []struct{ field, op string }{{"rmn", "$minN"}, {"rmx", "$maxN"}, {"rfn", "$firstN"}, {"rln", "$lastN"}} {
+		if rapid.Bool().Draw(t, "nwuse_"+oc.field) {
+			out = append(out, bE(oc.field, genWindowNField(t, oc.op)))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, bE("rmn", genWindowNField(t, "$minN")))
+	}
+	spec = append(spec, bE("output", out))
+	return spec
+}
+
+// TestDiffWindowN: random $minN/$maxN/$firstN/$lastN over documents windows must agree with the oracle on
+// the per-document arrays (value-exact, array-order-sensitive) and on the parse/n-value error codes.
+func TestDiffWindowN(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowNDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", genWindowNSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// --- $setWindowFields top/bottom family ($top/$bottom/$topN/$bottomN) over documents windows ---
+
+// genWindowTBDoc: a unique _id, partition key g, UNIQUE window sort key s, an inner sort field t (small
+// range → ties, resolved by appending the unique _id to the inner sortBy), and an output payload o.
+func genWindowTBDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "twg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 3).Draw(t, "twtk") != 0 {
+		d.Set("t", value.Int32(int32(rapid.IntRange(0, 4).Draw(t, "twt"))))
+	}
+	if rapid.IntRange(0, 4).Draw(t, "twok") != 0 {
+		d.Set("o", value.Int32(int32(rapid.IntRange(0, 20).Draw(t, "two"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genWindowTBSpec builds a $setWindowFields spec exercising the top/bottom family. The inner sortBy ends
+// in the unique _id (a total order → no within-window ties → deterministic boundary outputs).
+func genWindowTBSpec(t *rapid.T) any {
+	op := rapid.SampledFrom([]string{"$top", "$bottom", "$topN", "$bottomN"}).Draw(t, "twop")
+	single := op == "$top" || op == "$bottom"
+	innerSort := rapid.SampledFrom([]bson.D{
+		bD(bE("t", 1), bE("_id", 1)), bD(bE("t", -1), bE("_id", 1)), bD(bE("_id", 1)), bD(bE("_id", -1)),
+	}).Draw(t, "twinner")
+	output := rapid.SampledFrom([]any{"$o", "$_id", "$$ROOT"}).Draw(t, "twout")
+	inner := bson.D{bE("output", output), bE("sortBy", innerSort)}
+	if !single {
+		inner = append(inner, bE("n", int32(rapid.IntRange(1, 4).Draw(t, "twn"))))
+	}
+	body := bD(bE(op, inner))
+	if w := rapid.SampledFrom(windowSpecs).Draw(t, "tww"); w != nil {
+		body = append(body, bE("window", w))
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "twpart") {
+		spec = append(spec, bE("partitionBy", "$g"))
+	}
+	dir := 1
+	if rapid.Bool().Draw(t, "twdesc") {
+		dir = -1
+	}
+	spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+	spec = append(spec, bE("output", bD(bE("r", body))))
+	return spec
+}
+
+// TestDiffWindowTopBottom: random $top/$bottom/$topN/$bottomN over documents windows must agree with the
+// oracle on the per-document boundary output values (value-exact, array-order-sensitive).
+func TestDiffWindowTopBottom(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowTBDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", genWindowTBSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- N-accumulators ($minN/$maxN/$firstN/$lastN) differential. The input field x is a single numeric
 // type (int32) plus null/missing, so $minN/$maxN ordering ties are byte-identical (which equal
 // instance is kept is then immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep order and map

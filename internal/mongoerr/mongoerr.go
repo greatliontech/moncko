@@ -109,6 +109,12 @@ const (
 	CodeNAccMissingInput  Code = 5787907 // missing value for 'input'
 	CodeNAccFirstLastSpec Code = 5787801 // $firstN/$lastN specification must be an object
 	CodeNAccBadN          Code = 7548606 // 'n' must be coercible to a positive 64-bit integer (SBE, constant n)
+	// The CLASSIC 'n' VALUE codes (accumulator_multi.cpp AccumulatorN::validateN), used by the
+	// $setWindowFields N / top-bottom window functions (window functions run the classic engine, not the
+	// SBE $group path that collapses these to 7548606).
+	CodeNAccNNotNumeric  Code = 5787902 // value for 'n' must be of integral type (non-numeric)
+	CodeNAccNNotIntegral Code = 5787903 // value for 'n' must be of integral type (fractional)
+	CodeNAccNNotPositive Code = 5787908 // 'n' must be greater than 0
 
 	// $top/$bottom/$topN/$bottomN (accumulator_multi.cpp accumulatorNParseArgs, needSortBy=true). The
 	// single variants ($top/$bottom) take an implicit n=1 and reject an explicit 'n' field (it lands in
