@@ -330,6 +330,37 @@ func decimalToDouble(v value.Value) (value.Value, error) {
 	return value.Double(f), nil
 }
 
+// doubleToDecimal is coerceToDecimal(double) = Decimal128(double): the double rounded to 15 significant
+// decimal digits (mongod's 15-digit cohort), preserving trailing zeros. FormatFloat 'e' with precision
+// 14 yields 15 significant digits (round ties-to-even, matching), which ParseDecimal128 keeps in cohort.
+// (A NaN double yields the canonical decimal NaN; mongod propagates the double's NaN payload into the
+// decimal, a non-contractual difference tracked in docs/issues/decimal-update-bytes.md.)
+func doubleToDecimal(v value.Value) (value.Value, error) {
+	d := float64(v.(value.Double))
+	var s string
+	switch {
+	case math.IsNaN(d):
+		s = "NaN"
+	case math.IsInf(d, 1):
+		s = "Infinity"
+	case math.IsInf(d, -1):
+		s = "-Infinity"
+	case d == 0:
+		s = "0" // mongod's Decimal128(0.0) is the cohort "0", not the 15-digit "0E-14"
+		if math.Signbit(d) {
+			s = "-0"
+		}
+	default:
+		s = strconv.FormatFloat(d, 'e', 14, 64)
+	}
+	dec, err := bson.ParseDecimal128(s)
+	if err != nil {
+		return nil, convFail("Failed to convert double to decimal: %s", s)
+	}
+	h, l := dec.GetBytes()
+	return value.Decimal{H: h, L: l}, nil
+}
+
 // --- the conversion table ---
 
 type convKey struct{ in, target value.Type }
@@ -352,7 +383,7 @@ var convTable = map[convKey]convFn{
 	{value.TypeDouble, value.TypeDate}:       numberToDate,
 	{value.TypeDouble, value.TypeInt32}:      func(v value.Value) (value.Value, error) { return castDoubleToInt(float64(v.(value.Double))) },
 	{value.TypeDouble, value.TypeInt64}:      func(v value.Value) (value.Value, error) { return castDoubleToLong(float64(v.(value.Double))) },
-	{value.TypeDouble, value.TypeDecimal128}: deferredConv,
+	{value.TypeDouble, value.TypeDecimal128}: doubleToDecimal,
 
 	// from string
 	{value.TypeString, value.TypeDouble}:     parseStringToDouble,

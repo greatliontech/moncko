@@ -8269,15 +8269,15 @@ func genConvInput(t *rapid.T) value.Value {
 	}
 }
 
-// convDeferred reports whether (input, target alias) is a still-deferred cell — double→decimal (the
-// 15-digit-cohort coercion) and string→date (the free-form parser) — which the differential skips
-// (those loud-fail 115 vs the oracle's value). string→binData is also deferred but no alias targets it.
+// convDeferred reports whether (input, target alias) is skipped by the differential: a still-deferred
+// cell — string→date (the free-form parser) and string→binData (the BinData chunk), which loud-fail 115
+// — or double-NaN→decimal, whose decimal NaN payload is non-contractual (docs/issues/decimal-update-bytes.md).
 func convDeferred(in value.Value, to string) bool {
-	switch in.(type) {
-	case value.Double:
-		return to == "decimal"
-	case value.Str:
+	if _, ok := in.(value.Str); ok {
 		return to == "date" || to == "binData"
+	}
+	if d, ok := in.(value.Double); ok {
+		return to == "decimal" && math.IsNaN(float64(d))
 	}
 	return false
 }
@@ -8341,8 +8341,10 @@ func TestDiffConvertRapid(t *testing.T) {
 			}).Draw(t, "perr")))
 		default: // $to* aliases
 			al := rapid.SampledFrom([]string{"$toString", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toBool", "$toDate", "$toObjectId"}).Draw(t, "al")
-			if (al == "$toDecimal" && isDoubleV(in)) || (al == "$toDate" && isStrV(in)) {
-				return // deferred: double→decimal, string→date
+			aliasTarget := map[string]string{"$toString": "string", "$toInt": "int", "$toLong": "long",
+				"$toDouble": "double", "$toDecimal": "decimal", "$toBool": "bool", "$toDate": "date", "$toObjectId": "objectId"}
+			if convDeferred(in, aliasTarget[al]) {
+				return // string→date (free-form) or double-NaN→decimal (non-contractual)
 			}
 			if rapid.Bool().Draw(t, "arr") {
 				expr = bD(bE(al, bson.A{"$v"}))
@@ -8355,6 +8357,4 @@ func TestDiffConvertRapid(t *testing.T) {
 	})
 }
 
-func isDoubleV(v value.Value) bool  { _, ok := v.(value.Double); return ok }
-func isDecimalV(v value.Value) bool { _, ok := v.(value.Decimal); return ok }
-func isStrV(v value.Value) bool     { _, ok := v.(value.Str); return ok }
+func isStrV(v value.Value) bool { _, ok := v.(value.Str); return ok }
