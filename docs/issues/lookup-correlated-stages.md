@@ -34,6 +34,12 @@ normally; only their *correlated* variant is deferred:
   builds a value tree, then `parseGroup`); `$bucketAuto` evaluates `groupBy` and the output
   accumulators directly. Threading the cell through their bespoke desugar/accumulator construction is
   separable work.
+- **`$fill`** — desugars to a `$setWindowFields` (method fields) plus an `$addFields` (value fields);
+  `parseFill` builds the two spec objects and delegates. The `$addFields` half already threads the cell
+  (`parseAddFields(.., pc.vars)`), but `parseSetWindowFields` does not, so a `$$outerVar` in a `$fill`
+  `partitionBy` or `value` expression would resolve to Missing in the window half. Threading requires
+  `$setWindowFields` to accept and thread the cell first; until then the whole stage loud-fails inside a
+  correlated sub-pipeline.
 - **`$redact`** — parses its expression with its OWN `expr.Vars` cell (the `$$DESCEND`/`$$PRUNE`/
   `$$KEEP` sentinels). Correlation would require composing the outer `let` cell with that redact cell;
   until then a `$$outerVar` in a redact expression would fail parse (17276), so the whole stage
@@ -53,6 +59,7 @@ are implemented and differentially verified.
 ## Resolution
 
 Thread the `expr.Vars` cell through the nested-sub-pipeline stages (`$unionWith`/`$facet`/`$lookup`,
-resolving nested-scope composition) and the desugaring stages (`$bucket`/`$bucketAuto`), then extend
+resolving nested-scope composition) and the desugaring stages (`$bucket`/`$bucketAuto`/`$fill` — the
+last via threading `parseSetWindowFields`), then extend
 `TestDiffLookupPipelineRapid` to cover them and drop them from `correlatedUnsupported`. On landing,
 promote any load-bearing rationale into the relevant stage's code comment and delete this file.

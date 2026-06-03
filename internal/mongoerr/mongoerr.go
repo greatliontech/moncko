@@ -611,6 +611,18 @@ const (
 	CodeIntegralUnitNeedsDate   Code = 5423901 // $integral with 'unit' expects the sortBy field to be a Date
 	CodeIntegralNeedsNumeric    Code = 5423902 // $integral (no 'unit') expects the sortBy field to be numeric
 
+	// $fill (document_source_fill.cpp). $fill is parse-time SUGAR that desugars to a $setWindowFields (for
+	// 'method' output fields: locf→$locf, linear→$linearFill) followed by an $addFields (for 'value' output
+	// fields: {$ifNull: ["$f", <value>]}). These Location codes are $fill's own uasserts; a non-object stage
+	// spec is CodeFailedToParse (9), and the FillSpec/FillOutputSpec strict IDL errors are CodeTypeMismatch
+	// (14, a wrong-typed field, incl. a partitionBy neither object nor string), CodeIDLUnknownField (40415),
+	// and a missing required 'output' CodeIDLFailedToParse (40414).
+	CodeFillOutputSpecObject Code = 6050200 // each fill output specification must be an object
+	CodeFillBothMethodValue  Code = 6050201 // an output spec has both 'method' and 'value'
+	CodeFillBadMethod        Code = 6050202 // 'method' must be 'locf' or 'linear'
+	CodeFillOutputEmpty      Code = 6050203 // 'output' must contain an object with at least one element
+	CodeFillBothPartition    Code = 6050204 // at most one of 'partitionBy' / 'partitionByFields'
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

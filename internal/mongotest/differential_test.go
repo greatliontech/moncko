@@ -6080,6 +6080,162 @@ func TestDiffWindowLinearFill(t *testing.T) {
 	})
 }
 
+// --- $fill (desugar to $setWindowFields + $addFields) ---
+
+// genFillDoc builds a corpus document for the $fill differential: a unique _id, a partition key g, a
+// UNIQUE sort key s (numeric or a date, per dateMode, for a deterministic method-fill order), and three
+// independently-fillable fields. 'lin' is numeric-or-nullish within the exactly-representable-double
+// regime (|v| < 2^53), where $linearFill interpolation is byte-exact; 'loc' and 'vv' are any scalar or
+// nullish (locf carry-forward and the $ifNull value fill are byte-exact on every type). Each fill field is
+// ~1/4–1/5 nullish (missing or null) so both kinds of nullish input are exercised against real values.
+func genFillDoc(t *rapid.T, id, s int, dateMode bool) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fg"))))
+	if dateMode {
+		d.Set("s", value.Datetime(int64(s)*86400000)) // strictly-increasing day offsets → a unique date key
+	} else {
+		d.Set("s", value.Int32(int32(s)))
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "flin") {
+	case 0:
+		// lin missing (nullish → interpolated)
+	case 1:
+		d.Set("lin", value.Null{}) // null (nullish → interpolated)
+	case 2:
+		d.Set("lin", value.Int32(int32(rapid.IntRange(-100000, 100000).Draw(t, "flini"))))
+	case 3:
+		d.Set("lin", value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "flinl"))))
+	default:
+		d.Set("lin", value.Double(float64(rapid.IntRange(-1000000, 1000000).Draw(t, "flind"))/7.0)) // fractional
+	}
+	if rapid.IntRange(0, 3).Draw(t, "flocp") != 0 { // ~1/4 missing (does not update the locf carry)
+		d.Set("loc", genWindowScalar(t))
+	}
+	if rapid.IntRange(0, 3).Draw(t, "fvvp") != 0 {
+		d.Set("vv", genWindowScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genFillValueConst draws a finite constant for a 'value' output field (the second $ifNull operand); a
+// finite scalar keeps the filled result byte-reproducible.
+func genFillValueConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 2).Draw(t, "fvc") {
+	case 0:
+		return int32(rapid.IntRange(-1000, 1000).Draw(t, "fvci"))
+	case 1:
+		return genStr(t, "fvcs")
+	default:
+		return float64(rapid.IntRange(-1000, 1000).Draw(t, "fvcd")) / 4.0
+	}
+}
+
+// TestDiffFill: random $fill over a corpus must agree with the oracle BYTE-EXACTLY (compareResultsLogical,
+// NaN-double-tolerant). $fill is pure parse-time sugar — mongod desugars it to a $setWindowFields (method
+// fields: locf→$locf, linear→$linearFill) followed by an $addFields (value fields: {$ifNull: ["$f",
+// value]}); moncko performs the identical desugar, so the backends compute the same result whenever the
+// underlying window/addFields ops agree (already oracle-verified). The corpus keeps $linearFill in its
+// byte-exact regime (|v| < 2^53, a unique sort key). Method fills need a deterministic order: linear
+// always carries a single-element sortBy (605001 otherwise); locf needs a sortBy whenever the stream is
+// partitioned (else its single-partition order is the leading-$sort input order, deterministic on both).
+// A trailing $sort on _id orders the output for the zip compare. mode 0 pins the parse-error codes.
+func TestDiffFill(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		dateMode := rapid.Bool().Draw(t, "fdate")
+		n := rapid.IntRange(1, 8).Draw(t, "fndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- { // Fisher-Yates: a unique sort key per document
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genFillDoc(t, i, perm[i], dateMode)
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if rapid.IntRange(0, 6).Draw(t, "fmode") == 0 {
+			spec = rapid.SampledFrom([]any{
+				int32(5),                                // 9       stage spec is not an object
+				bD(bE("output", int32(5))),              // 14      'output' is not an object
+				bD(bE("output", bD())),                  // 6050203 empty output object
+				bD(bE("output", bD(bE("a", int32(5))))), // 6050200 output spec is not an object
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"), bE("value", 1)))))),                                                // 6050201 both method and value
+				bD(bE("output", bD(bE("a", bD(bE("method", "bogus")))))),                                                               // 6050202 method not locf/linear
+				bD(bE("output", bD(bE("a", bD(bE("nope", 1)))))),                                                                       // 40415   unknown output-spec field
+				bD(bE("output", bD(bE("a", bD(bE("method", int32(5))))))),                                                              // 14      'method' is not a string
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("bogus", 1)),                                                // 40415   unknown top-level field
+				bD(bE("sortBy", bD(bE("s", 1)))),                                                                                       // 40414   missing required 'output'
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", "$g"), bE("partitionByFields", bson.A{"g"})), // 6050204 both partitions
+				bD(bE("output", bD(bE("lin", bD(bE("method", "linear")))))),                                                            // 605001 linear requires a sortBy
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("sortBy", int32(5))),                                        // 14 sortBy not an object
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", int32(5))),                                   // 14 partitionBy neither object nor string
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", int32(5))),                             // 14 partitionByFields not an array
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", bson.A{int32(5)})),                     // 14 partitionByFields element not a string
+			}).Draw(t, "fbad")
+		} else {
+			sp := bson.D{}
+			hasLinear := rapid.Bool().Draw(t, "fhlin")
+			hasLocf := rapid.Bool().Draw(t, "fhloc")
+			hasValue := rapid.Bool().Draw(t, "fhval")
+			if !hasLinear && !hasLocf && !hasValue {
+				hasValue = true // 'output' must contain at least one field
+			}
+			part := rapid.IntRange(0, 2).Draw(t, "fpart") // 0 none, 1 partitionBy, 2 partitionByFields
+			// Method fills need a deterministic order: linear ALWAYS requires a single sortBy; locf needs one
+			// when the stream is partitioned (else its single-partition order = the leading-$sort input order).
+			extraSort := rapid.Bool().Draw(t, "fsort")
+			useSort := hasLinear || (hasLocf && part != 0) || extraSort
+			switch part {
+			case 1:
+				sp = append(sp, bE("partitionBy", "$g"))
+			case 2:
+				sp = append(sp, bE("partitionByFields", bson.A{"g"}))
+			}
+			if useSort {
+				dir := 1
+				if rapid.Bool().Draw(t, "fdesc") {
+					dir = -1
+				}
+				sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+			}
+			out := bson.D{}
+			if hasLinear {
+				out = append(out, bE("lin", bD(bE("method", "linear"))))
+			}
+			if hasLocf {
+				out = append(out, bE("loc", bD(bE("method", "locf"))))
+			}
+			if hasValue {
+				out = append(out, bE("vv", bD(bE("value", genFillValueConst(t)))))
+			}
+			sp = append(sp, bE("output", out))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic input order (matters for the no-sortBy locf case)
+			bD(bE("$fill", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields $addToSet (set-valued, compared order-insensitively) ---
 
 // genWindowAddToSetDoc builds a corpus document for the $addToSet differential: a unique _id, a partition

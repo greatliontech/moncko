@@ -157,12 +157,15 @@ var implementedStages = map[string]bool{
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
 	"$redact": true, "$documents": true, "$out": true, "$merge": true, "$setWindowFields": true,
+	"$fill": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
 // sub-pipeline's $$let-vars) moncko does not yet implement: the nested-sub-pipeline stages
 // ($unionWith/$facet/$lookup), whose correlation requires nested variable scopes, and the
-// desugaring/accumulator stages ($bucket/$bucketAuto) whose bespoke desugar is not variable-threaded.
+// desugaring/accumulator stages ($bucket/$bucketAuto/$fill) whose bespoke desugar is not variable-threaded
+// ($fill desugars to a non-var-threaded $setWindowFields, so a $$var in its partitionBy/value would
+// silently resolve to Missing).
 // Inside a correlated sub-pipeline (pc.vars != nil) they loud-fail (115) rather than evaluate $$var
 // as Missing — docs/issues/lookup-correlated-stages.md. At the top level (pc.vars == nil) they run
 // normally. The threaded expression stages ($match/$project/$addFields/$set/$replaceRoot/
@@ -170,7 +173,7 @@ var implementedStages = map[string]bool{
 // $unwind) cannot reference $$var and so never diverge.
 var correlatedUnsupported = map[string]bool{
 	"$unionWith": true, "$facet": true, "$lookup": true, "$graphLookup": true, "$bucket": true, "$bucketAuto": true,
-	"$redact": true,
+	"$redact": true, "$fill": true,
 }
 
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
@@ -336,6 +339,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseBucketAuto(spec)
 	case "$setWindowFields":
 		return parseSetWindowFields(spec)
+	case "$fill":
+		return parseFill(pc, spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -1455,7 +1460,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$densify": true, "$fill": true,
+	"$densify":   true,
 	"$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
