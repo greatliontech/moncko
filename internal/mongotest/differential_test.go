@@ -696,7 +696,7 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "leaf") == 0 {
 		return genExprLeaf(t, vars)
 	}
-	switch rapid.IntRange(0, 9).Draw(t, "op") {
+	switch rapid.IntRange(0, 10).Draw(t, "op") {
 	case 0:
 		op := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp"}).Draw(t, "cmpop")
 		return bD(bE(op, bson.A{genExpr(t, depth-1, vars), genExpr(t, depth-1, vars)}))
@@ -735,6 +735,11 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 		return bD(bE("$let", bD(
 			bE("vars", bD(bE(name, genExpr(t, depth-1, vars)))),
 			bE("in", genExpr(t, depth-1, inner)))))
+	case 9:
+		// $expr as an aggregation expression is the identity wrapper {$expr: X} ≡ X
+		// (expression.cpp:parseParenthesisExprObj); threading it through arbitrary positions exercises
+		// it across every genExpr consumer (find $expr = classic, $project/$group/$addFields = SBE).
+		return bD(bE("$expr", genExpr(t, depth-1, vars)))
 	default:
 		return bD(bE("$literal", genConst(t)))
 	}

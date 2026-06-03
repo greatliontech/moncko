@@ -194,6 +194,11 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseToHashedIndexKey(rv, pc)
 	case "$rand":
 		return parseRand(rv, pc)
+	case "$expr":
+		// $expr as an aggregation expression is the "parenthesis" identity wrapper
+		// (expression.cpp:parseParenthesisExprObj): {$expr: X} parses to exactly X. (This is distinct
+		// from the query/$match $expr operator, which lives in the matcher layer.)
+		return parseOperand(rv, pc)
 	case "$convert":
 		return parseConvert(rv, pc)
 	case "$toString":
@@ -957,7 +962,6 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
 	"dateFromString": true,
-	"expr":           true,
 	"function":       true,
 	"meta":           true,
 }
