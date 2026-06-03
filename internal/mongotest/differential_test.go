@@ -6309,7 +6309,10 @@ func TestDiffFill(t *testing.T) {
 // [min, max], max inclusive — INTEGER only, sharing the explicit anchor path-dependence; partitioned full
 // is deferred for a streaming duplicate quirk — densify-modes.md). The corpus
 // exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish pass-through, and
-// EMPTY input (non-partitioned explicit empty input still generates the full grid). A trailing $sort by
+// EMPTY input (non-partitioned explicit empty input still generates the full grid). It also runs DATE
+// densification with a fixed-duration unit (day/hour/minute) across all three modes — each integer
+// candidate c maps to dateBase + c·unitMs, so the date grid is the integer grid scaled into the time axis
+// (the grid increments by dateAdd; calendar units month/quarter/year are deferred). A trailing $sort by
 // (v[, p], _id) gives a total order for the zip compare; generated docs lack _id but are uniquely keyed by
 // (v, p). mode 0 pins the parse-error codes.
 func TestDiffDensify(t *testing.T) {
@@ -6328,6 +6331,34 @@ func TestDiffDensify(t *testing.T) {
 		// duplicate quirk — densify-modes.md), so 'full' is non-partitioned here.
 		partitioned := partBounds || (!fullBounds && rapid.Bool().Draw(t, "dpart"))
 		useInt64 := rapid.Bool().Draw(t, "dint64")
+		// Date mode: densify a Date field with a fixed-duration unit (calendar units month/quarter/year are
+		// deferred — densify-modes.md). The grid increments by dateAdd; mapping each integer candidate c to
+		// the instant dateBase + c·unitMs makes the date grid the integer grid scaled into the time axis
+		// (dateAdd(d, day, k) = d + k·86400000 in UTC), so the same on-grid coincidence / gap structure holds.
+		dateMode := !errorMode && rapid.Bool().Draw(t, "ddate")
+		const dateBase = int64(1_000_000_000_000) // 2001-09-09, well-aligned for fixed-duration arithmetic
+		var unit string
+		var unitMs int64
+		if dateMode {
+			ui := rapid.IntRange(0, 2).Draw(t, "dunit")
+			unit = []string{"day", "hour", "minute"}[ui]
+			unitMs = []int64{86400000, 3600000, 60000}[ui]
+		}
+		mkVal := func(c int) value.Value {
+			if dateMode {
+				return value.Datetime(dateBase + int64(c)*unitMs)
+			}
+			return value.Int32(int32(c))
+		}
+		mkBound := func(c int) any {
+			if dateMode {
+				return bson.DateTime(dateBase + int64(c)*unitMs)
+			}
+			if useInt64 {
+				return int64(c)
+			}
+			return int32(c)
+		}
 		step := rapid.IntRange(1, 4).Draw(t, "dstep")
 		lo := rapid.IntRange(-4, 4).Draw(t, "dlo")
 		hi := lo + step*rapid.IntRange(1, 6).Draw(t, "dk") // hi > lo, explicit grid ≤ 6 points
@@ -6362,7 +6393,7 @@ func TestDiffDensify(t *testing.T) {
 			case 1:
 				d.Set("v", value.Null{})
 			default:
-				d.Set("v", value.Int32(int32(cands[i])))
+				d.Set("v", mkVal(cands[i]))
 			}
 			raw, err := d.ToRaw()
 			if err != nil {
@@ -6401,24 +6432,28 @@ func TestDiffDensify(t *testing.T) {
 				bD(bE("field", "v"), bE("partitionByFields", bson.A{"v"}), bE("range", bD(bE("step", int32(1)), bE("bounds", "full")))),   // 8993000 partitionByFields includes the densified field
 			}).Draw(t, "dbad")
 		} else {
-			typed := func(x int) any {
-				if useInt64 {
-					return int64(x)
-				}
-				return int32(x)
-			}
 			sp := bson.D{bE("field", "v")}
 			if partitioned {
 				sp = append(sp, bE("partitionByFields", bson.A{"p"}))
 			}
+			// step type follows useInt64 (date mode requires a whole-number step — int32/int64 both qualify).
+			stepV := any(int32(step))
+			if useInt64 {
+				stepV = int64(step)
+			}
+			rng := bson.D{bE("step", stepV)}
+			if dateMode {
+				rng = append(rng, bE("unit", unit))
+			}
 			switch {
 			case partBounds:
-				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", "partition"))))
+				rng = append(rng, bE("bounds", "partition"))
 			case fullBounds:
-				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", "full"))))
+				rng = append(rng, bE("bounds", "full"))
 			default:
-				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", bson.A{typed(lo), typed(hi)}))))
+				rng = append(rng, bE("bounds", bson.A{mkBound(lo), mkBound(hi)}))
 			}
+			sp = append(sp, bE("range", rng))
 			spec = sp
 		}
 

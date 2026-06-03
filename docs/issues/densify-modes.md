@@ -15,8 +15,10 @@ The **full parse and validation** (every Location and IDL error code — 5733401
 5733409/5733406/5876900/5733405/5733410/5946800/5946802/5733404/5733408/8993000, plus the runtime
 5733201/6053600/5897900) is implemented for ALL modes. **Done:** explicit INTEGER bounds (chunk 1),
 `bounds: "partition"` for any non-decimal type (chunk 2 — anchored at the real min, no rangeStart
-decrement, so doubles are byte-exact too), and NON-partitioned `bounds: "full"` for integers (chunk 3 —
-the sole partition's min IS the global min). Differentially verified by `TestDiffDensify`. Only the
+decrement, so doubles are byte-exact too), NON-partitioned `bounds: "full"` for integers (chunk 3 — the
+sole partition's min IS the global min), and DATE densification with FIXED-duration units (millisecond …
+week) across all three working modes (chunk 4 — fixed units are pure ms arithmetic, so the grid `dateAdd`
+chain is byte-exact and the anchor is invertible). Differentially verified by `TestDiffDensify`. Only the
 **execution** of the modes below remains.
 
 ## Deferred (loud-fail CommandNotSupported 115 at parse, after full validation)
@@ -29,9 +31,12 @@ the sole partition's min IS the global min). Differentially verified by `TestDif
   and a generated doc at the same value both appear). Reproducing it byte-exactly needs a faithful
   per-partition streaming state-machine simulation, not the grid-minus-coincident-reals collapse. The
   desugar sort also drops the partition fields for full (full reorders across partitions). (chunk 3b)
-- **Date (`unit`) densification** — `range.unit` present (a date field/bounds): the grid increments by
-  calendar `dateAdd` (value.DateAddMillis) instead of `AddNumeric`, and `DensifyValue` carries a Date vs a
-  number. Spans all three bounds modes. (chunk 4)
+- **CALENDAR-unit densification** (`unit` in {month, quarter, year}) — these have a variable-length,
+  NON-invertible `dateAdd`, so the explicit/full anchor chain `increment(decrement(anchor))` diverges from
+  `anchor` (same path-dependence as non-integer numeric bounds); for 'partition' bounds a calendar unit is
+  byte-exact (pure increment from the real min, no decrement) but is currently loud-failed for all modes
+  uniformly to keep test==ship. Implement partition-calendar first (free), then explicit/full-calendar with
+  the path-exact first-grid-value distinction. The fixed-duration units (week and smaller) are done. (chunk 5)
 - **Double / decimal explicit bounds** — explicit `[lo, hi]` where the type is double or decimal. The grid's
   FIRST value is path-dependent in mongod: the gap-at-front / kNeedGen path uses `increment(decrement(lo))`
   while the empty-input / all-below-lo finish path uses `lo` exactly (via the `minOverride`). For integers

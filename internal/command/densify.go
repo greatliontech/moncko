@@ -1,7 +1,6 @@
 package command
 
 import (
-	"math"
 	"sort"
 
 	"github.com/greatliontech/moncko/internal/expr"
@@ -35,18 +34,40 @@ const (
 // make the gap-front vs minOverride first-grid-value paths coincide, incr(decr(lo)) == lo, so it is
 // byte-exact); and 'partition' bounds for any non-decimal type — each partition's grid runs from its real
 // min to its real max (exclusive), anchored at min with NO rangeStart decrement, so there is no path
-// subtlety and double values are byte-exact too; and NON-partitioned 'full' bounds for integers (the sole
-// partition's min IS the global min, anchored at the global [min, max] with the upper bound INCLUSIVE).
+// subtlety and double values are byte-exact too; NON-partitioned 'full' bounds for integers (the sole
+// partition's min IS the global min, anchored at the global [min, max] with the upper bound INCLUSIVE); and
+// DATE densification with FIXED-duration units (ms…week) across all three working modes (the grid
+// increments by dateAdd; fixed units are pure ms arithmetic → invertible anchor → byte-exact).
 // Still deferred (loud-fail 115, docs/issues/densify-modes.md): PARTITIONED 'full' (a streaming duplicate
-// quirk), date (unit) densification, double/decimal explicit/full bounds, and decimal partition values.
+// quirk), CALENDAR-unit (month/quarter/year) densification, double/decimal explicit/full bounds, and
+// decimal partition values.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned
 	partExpr   expr.Expr // partition-key expression ({a:"$a", x:{y:"$x.y"}}); nil if non-partitioned
 	step       value.Value
+	unit       string // time unit (empty = numeric densification); the grid increments by dateAdd
 	boundsKind densifyBoundsKind
 	lo, hi     value.Value // explicit bounds only
 	sortLess   func(a, b bson.Raw) bool
+}
+
+// densifyIncrement returns v + one step: numeric ExpressionAdd (AddNumeric) when ex.unit is empty, else a
+// calendar/fixed dateAdd of `step` units to the Date v (UTC, mongod's DensifyValue::increment).
+func (ex *densifyExec) densifyIncrement(v value.Value) (value.Value, error) {
+	if ex.unit == "" {
+		return value.AddNumeric([]value.Value{v, ex.step}), nil
+	}
+	dt, ok := v.(value.Datetime)
+	if !ok {
+		return nil, mongoerr.Internal("densify: non-date grid value in date mode")
+	}
+	stepLong, _ := value.Integral64(ex.step) // step is validated integral64Bit for date mode
+	ms, err := expr.DateAddMillis(int64(dt), ex.unit, stepLong)
+	if err != nil {
+		return nil, err
+	}
+	return value.Datetime(ms), nil
 }
 
 // parseDensify compiles a $densify stage. It fully validates DensifySpec/RangeSpec (every Location and IDL
@@ -103,7 +124,7 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		return nil, mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field 'DensifySpec.range' is missing but a required field")
 	}
 
-	step, _, haveUnit, bk, lo, hi, err := parseDensifyRange(rangeRV)
+	step, unit, haveUnit, bk, lo, hi, err := parseDensifyRange(rangeRV)
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +145,12 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			"One cannot specify the bounds as 'partition' without specifying a non-empty array of partitionByFields. You may have meant to specify 'full' bounds.")
 	}
 
-	// --- mode dispatch: explicit integer (chunk 1) and 'partition' (chunk 2) execute; the rest loud-fail
-	// (docs/issues/densify-modes.md). Date densification spans all modes (the grid increments by dateAdd),
-	// so 'unit' present is deferred wholesale.
-	if haveUnit {
-		return nil, mongoerr.Unimplemented("$densify date (unit) densification")
+	// --- mode dispatch. Calendar units (month/quarter/year) have a non-invertible dateAdd, so the
+	// explicit/full anchor chain (incr(decr(anchor))) diverges from `anchor`; deferred for all modes
+	// (docs/issues/densify-modes.md). Fixed-duration units (ms…week) are pure ms arithmetic → invertible →
+	// the same byte-exact regime as integers.
+	if haveUnit && densifyCalendarUnit(unit) {
+		return nil, mongoerr.Unimplemented("$densify calendar-unit (month/quarter/year) densification")
 	}
 	switch bk {
 	case densifyFull:
@@ -142,27 +164,29 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			return nil, mongoerr.Unimplemented("$densify partitioned 'full' bounds")
 		}
 		// Full anchors the grid at the global min via globalMin.decrement (gap-front) / globalMin exact
-		// (finish) — the same path-dependence as explicit bounds — so a non-integer step (and, at runtime, a
-		// non-integer global min) is deferred; integers are byte-exact.
-		if densifyNonInteger(step) {
+		// (finish) — the same path-dependence as explicit bounds — so for NUMERIC mode a non-integer step
+		// (and, at runtime, a non-integer global min) is deferred; integers and fixed-unit dates are
+		// byte-exact (their anchor is invertible).
+		if !haveUnit && densifyNonInteger(step) {
 			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a non-integer (double/decimal) step")
 		}
 	case densifyExplicit:
-		// Explicit double/decimal bounds: the first grid value is path-dependent (incr(decr(lo)) for the
-		// gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
-		if densifyNonInteger(lo) {
+		// Explicit double/decimal numeric bounds: the first grid value is path-dependent (incr(decr(lo)) for
+		// the gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
+		// (Fixed-unit date bounds are invertible, so they proceed.)
+		if !haveUnit && densifyNonInteger(lo) {
 			return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
 		}
 	case densifyPartition:
 		// Partition mode anchors the grid at the partition's real min and increments — no rangeStart
 		// decrement, so it is byte-exact for any non-decimal type. A decimal step (or, at runtime, a decimal
 		// min) would diverge by a ULP (ericlagergren — decimal-math-ops.md), so loud-fail decimal here.
-		if densifyDecimal(step) {
+		if !haveUnit && densifyDecimal(step) {
 			return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal step")
 		}
 	}
 
-	ex := &densifyExec{field: fieldPath, partitions: partitionByFields, step: step, boundsKind: bk, lo: lo, hi: hi}
+	ex := &densifyExec{field: fieldPath, partitions: partitionByFields, step: step, unit: unit, boundsKind: bk, lo: lo, hi: hi}
 	if len(partitionByFields) > 0 {
 		pe, perr := expr.Parse(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: fillPartitionByFieldsObj(partitionByFields)})
 		if perr != nil {
@@ -224,7 +248,7 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 		return nil, "", false, 0, nil, nil, mongoerr.New(mongoerr.CodeDensifyStepPositive, "The step parameter in a range statement must be a strictly positive numeric value")
 	}
 	if haveUnit {
-		if !densifyIntegral64(step) { // 6586400
+		if _, ok := value.Integral64(step); !ok { // 6586400 (Value::integral64Bit)
 			return nil, "", false, 0, nil, nil, mongoerr.New(mongoerr.CodeDensifyStepDateWhole, "The step parameter in a range statement must be a whole number when densifying a date range")
 		}
 		if !expr.IsTimeUnit(unit) { // parseTimeUnit
@@ -283,17 +307,13 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 	return step, unit, haveUnit, bk, lo, hi, nil
 }
 
-// densifyIntegral64 reports whether v is a whole number representable in int64 (Value::integral64Bit).
-func densifyIntegral64(v value.Value) bool {
-	switch x := v.(type) {
-	case value.Int32, value.Int64:
+// densifyCalendarUnit reports whether unit is a variable-length (calendar) time unit, whose dateAdd is not
+// invertible — so the explicit/full anchor chain incr(decr(anchor)) diverges from `anchor`. The
+// fixed-duration units (week and smaller) are pure millisecond arithmetic and thus invertible.
+func densifyCalendarUnit(unit string) bool {
+	switch unit {
+	case "year", "quarter", "month":
 		return true
-	case value.Double:
-		d := float64(x)
-		return !math.IsNaN(d) && !math.IsInf(d, 0) && d == math.Trunc(d) && d >= -9.223372036854776e18 && d < 9.223372036854776e18
-	case value.Decimal:
-		d := value.CoerceToDouble(v)
-		return !math.IsNaN(d) && !math.IsInf(d, 0) && d == math.Trunc(d) && d >= -9.223372036854776e18 && d < 9.223372036854776e18
 	}
 	return false
 }
@@ -376,11 +396,22 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if densifyNullish(fv) {
 			continue // nullish densify field → pass through, not densified
 		}
-		if !value.IsNumeric(fv) {
-			if fv.Type() == value.TypeDate {
-				return nil, mongoerr.New(mongoerr.CodeDensifyUnitMismatch, "Encountered date densify value in collection when step does not have a date unit.")
+		// getFromValue (5733201): must be numeric or a date; assertDensifyType (6053600): the type must match
+		// the step's unit-mode (numeric ⇔ no unit, date ⇔ unit).
+		if ex.unit == "" {
+			if !value.IsNumeric(fv) {
+				if fv.Type() == value.TypeDate {
+					return nil, mongoerr.New(mongoerr.CodeDensifyUnitMismatch, "Encountered date densify value in collection when step does not have a date unit.")
+				}
+				return nil, mongoerr.New(mongoerr.CodeDensifyFieldType, "Densify field type must be numeric or a date")
 			}
-			return nil, mongoerr.New(mongoerr.CodeDensifyFieldType, "Densify field type must be numeric or a date")
+		} else {
+			if fv.Type() != value.TypeDate {
+				if value.IsNumeric(fv) {
+					return nil, mongoerr.New(mongoerr.CodeDensifyUnitMismatch, "Encountered numeric densify value in collection when step has a date unit.")
+				}
+				return nil, mongoerr.New(mongoerr.CodeDensifyFieldType, "Densify field type must be numeric or a date")
+			}
 		}
 		var g *densifyPartGroup
 		if ex.partExpr == nil {
@@ -449,8 +480,13 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 			}
 			glo, ghi, maxInclusive = gMin, gMax, true
 		}
-		cur := glo
-		for cmp := value.Compare(cur, ghi); cmp < 0 || (cmp == 0 && maxInclusive); cmp = value.Compare(cur, ghi) {
+		// Grid glo, glo+step, … up to ghi (exclusive, or inclusive for full), by repeated increment (numeric
+		// AddNumeric or calendar/fixed dateAdd — densifyIncrement).
+		for cur := glo; ; {
+			cmp := value.Compare(cur, ghi)
+			if cmp > 0 || (cmp == 0 && !maxInclusive) {
+				break
+			}
 			if !densifyHasReal(g.realVal, cur) {
 				if generated++; generated > densifyMaxDocs {
 					return nil, mongoerr.Newf(mongoerr.CodeDensifyTooManyDocs,
@@ -467,7 +503,11 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 				}
 				out = append(out, gr)
 			}
-			cur = value.AddNumeric([]value.Value{cur, ex.step})
+			next, ierr := ex.densifyIncrement(cur)
+			if ierr != nil {
+				return nil, ierr
+			}
+			cur = next
 		}
 	}
 
