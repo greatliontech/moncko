@@ -1271,28 +1271,39 @@ func TestDiffRename(t *testing.T) {
 	}
 }
 
-// TestDiffDropDatabase: dropDatabase removes a database (idempotent {ok}) on both backends, and the
-// collection's documents are gone afterward. Uses a dedicated database so it does not disturb "d".
+// TestDiffDropDatabase: dropDatabase removes a database (its reply, and the absence of every
+// collection's documents afterward) identically on both backends. Each subtest uses a dedicated
+// database so it does not disturb "d". Covers a single collection, multiple collections (all dropped),
+// an absent database (idempotent), and a re-drop (idempotent).
 func TestDiffDropDatabase(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
-	dbname := "ddb_" + freshColl()
-	seedDB := func(c *mongo.Client) {
-		if _, err := c.Database(dbname).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
-			t.Fatalf("seed %s: %v", dbname, err)
+	seed := func(t *testing.T, db string, colls ...string) {
+		for _, c := range colls {
+			if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+				t.Fatalf("oracle seed %s.%s: %v", db, c, err)
+			}
+			if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+				t.Fatalf("moncko seed %s.%s: %v", db, c, err)
+			}
 		}
 	}
-	dropDB := func(c *mongo.Client) bool {
-		err := c.Database(dbname).RunCommand(ctx, bD(bE("dropDatabase", 1))).Err()
-		if err != nil {
-			t.Fatalf("dropDatabase: %v", err)
+	drop := func(c *mongo.Client, db string) (bool, int32) {
+		err := c.Database(db).RunCommand(ctx, bD(bE("dropDatabase", 1))).Err()
+		if err == nil {
+			return true, 0
 		}
-		return true
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return false, ce.Code
+		}
+		t.Fatalf("dropDatabase %s: %v", db, err)
+		return false, 0
 	}
-	count := func(c *mongo.Client) int {
-		cur, err := c.Database(dbname).Collection("c").Find(ctx, bson.D{})
+	count := func(c *mongo.Client, db, coll string) int {
+		cur, err := c.Database(db).Collection(coll).Find(ctx, bson.D{})
 		if err != nil {
-			t.Fatalf("find: %v", err)
+			t.Fatalf("find %s.%s: %v", db, coll, err)
 		}
 		var out []bson.Raw
 		if err := cur.All(ctx, &out); err != nil {
@@ -1300,16 +1311,43 @@ func TestDiffDropDatabase(t *testing.T) {
 		}
 		return len(out)
 	}
-	seedDB(b.oracle)
-	seedDB(b.moncko)
-	dropDB(b.oracle)
-	dropDB(b.moncko)
-	if oc, mc := count(b.oracle), count(b.moncko); oc != mc || oc != 0 {
-		t.Errorf("after dropDatabase, docs remain: oracle=%d moncko=%d", oc, mc)
+	// dropAndVerify drops db on both backends, asserts the replies agree, and asserts every named
+	// collection is empty on both afterward.
+	dropAndVerify := func(t *testing.T, db string, colls ...string) {
+		oo, oc := drop(b.oracle, db)
+		mo, mc := drop(b.moncko, db)
+		if oo != mo || oc != mc {
+			t.Errorf("dropDatabase %s: oracle ok=%v code=%d, moncko ok=%v code=%d", db, oo, oc, mo, mc)
+		}
+		for _, coll := range colls {
+			if o, m := count(b.oracle, db, coll), count(b.moncko, db, coll); o != m || o != 0 {
+				t.Errorf("after dropDatabase %s, %s docs remain: oracle=%d moncko=%d", db, coll, o, m)
+			}
+		}
 	}
-	// idempotent: dropping the now-nonexistent database is still ok on both.
-	dropDB(b.oracle)
-	dropDB(b.moncko)
+
+	t.Run("single-collection", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "c")
+		dropAndVerify(t, db, "c")
+	})
+	t.Run("multiple-collections", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "a", "b", "c")
+		dropAndVerify(t, db, "a", "b", "c")
+	})
+	t.Run("absent-database", func(t *testing.T) {
+		dropAndVerify(t, "ddb_"+freshColl()) // never created → idempotent {ok} on both
+	})
+	t.Run("idempotent-redrop", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "c")
+		dropAndVerify(t, db, "c")
+		dropAndVerify(t, db, "c") // dropping the now-absent database is still ok
+	})
 }
 
 // TestDiffListCollections: listCollections must report the same collection name set on moncko and the
@@ -1363,7 +1401,8 @@ func TestDiffListCollections(t *testing.T) {
 // TestDiffListDatabases: the system databases (admin/config/local) and any freshly-created user
 // database must appear in listDatabases on BOTH backends — moncko pre-creates the system databases so
 // the name set matches mongod's. (The full set is compared by containment, since the oracle and moncko
-// accumulate the same user databases across the suite; sizeOnDisk/empty are environment state.)
+// accumulate the same user databases across the suite; sizeOnDisk/empty are environment state.) Covers
+// the nameOnly and full forms (same name set) and the absence of a never-created database.
 func TestDiffListDatabases(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
@@ -1379,8 +1418,8 @@ func TestDiffListDatabases(t *testing.T) {
 			t.Fatalf("moncko seed %s: %v", db, err)
 		}
 	}
-	dbNames := func(c *mongo.Client) []string {
-		res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", true))).Raw()
+	dbNames := func(c *mongo.Client, nameOnly bool) []string {
+		res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
 		if err != nil {
 			t.Fatalf("listDatabases: %v", err)
 		}
@@ -1394,16 +1433,23 @@ func TestDiffListDatabases(t *testing.T) {
 		}
 		return out
 	}
-	o, m := dbNames(b.oracle), dbNames(b.moncko)
-	expect := append([]string{"admin", "config", "local"}, dbs...)
-	for _, db := range expect {
-		if !slices.Contains(o, db) {
-			t.Errorf("oracle listDatabases missing %q (got %v)", db, o)
+	check := func(t *testing.T, nameOnly bool) {
+		o, m := dbNames(b.oracle, nameOnly), dbNames(b.moncko, nameOnly)
+		for _, db := range append([]string{"admin", "config", "local"}, dbs...) {
+			if !slices.Contains(o, db) {
+				t.Errorf("oracle listDatabases missing %q (got %v)", db, o)
+			}
+			if !slices.Contains(m, db) {
+				t.Errorf("moncko listDatabases missing %q (got %v)", db, m)
+			}
 		}
-		if !slices.Contains(m, db) {
-			t.Errorf("moncko listDatabases missing %q (got %v)", db, m)
+		absent := "ldz_" + freshColl() // never created → must be listed by neither backend
+		if slices.Contains(o, absent) || slices.Contains(m, absent) {
+			t.Errorf("never-created db %q listed: oracle=%v moncko=%v", absent, slices.Contains(o, absent), slices.Contains(m, absent))
 		}
 	}
+	t.Run("nameOnly", func(t *testing.T) { check(t, true) })
+	t.Run("full", func(t *testing.T) { check(t, false) }) // full form lists the same name set
 }
 
 // updateOutcome is the contract-relevant projection of an update reply: a command-level failure (ok:0)
