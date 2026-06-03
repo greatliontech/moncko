@@ -5985,6 +5985,125 @@ func TestDiffWindowAddToSet(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $percentile/$median (exact nearest-rank over the window) ---
+
+// genWindowPercentileDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for
+// deterministic windows), and a finite numeric field x (int32/int64/double, sometimes null/missing →
+// skipped). Only finite numerics are used: a NaN's position in mongod's flat_multiset is not contractual
+// (windowPercentile's note), which is out of scope here.
+func genWindowPercentileDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "pwg"))))
+	d.Set("s", value.Int32(int32(s)))
+	switch rapid.IntRange(0, 5).Draw(t, "pwxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "pwx64"))))
+	case 3:
+		d.Set("x", value.Double(float64(rapid.IntRange(-20, 20).Draw(t, "pwxd"))))
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "pwx32"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genWindowPercentileField builds a $percentile (random p) or $median output body with a random window
+// (the full bounded + unbounded pool — both executors share the exact nearest-rank getValue). The
+// percentiles stay STRICTLY below 1.0: the pinned mongo:8.0 release computes the window percentile via
+// computeTrueRank without the p>=1.0 → n-1 guard (added later on v8.0), so p==1.0 reads one past the end
+// of its sorted multiset and returns DBL_MIN garbage (non-deterministic UB), whereas moncko returns the
+// spec-correct max. That single boundary is excluded from the differential; every p in [0, 1) is exact.
+func genWindowPercentileField(t *rapid.T, median bool) bson.D {
+	var inner bson.D
+	if median {
+		inner = bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"))))
+	} else {
+		p := rapid.SampledFrom([]bson.A{{0.5}, {0.25, 0.75}, {0.0, 0.5, 0.9}, {0.1, 0.9}, {0.99}, {0.0}}).Draw(t, "pwp")
+		inner = bD(bE("$percentile", bD(bE("input", "$x"), bE("p", p), bE("method", "approximate"))))
+	}
+	if w := rapid.SampledFrom(windowSpecs).Draw(t, "pww"); w != nil {
+		inner = append(inner, bE("window", w))
+	}
+	return inner
+}
+
+// TestDiffWindowPercentile: random $percentile/$median over documents windows must agree with the oracle
+// on the per-document nearest-rank value(s) (compareResultsApprox — the result is a double; it is exact
+// for these window sizes, tolerance is harmless). The {input, p, method} body reuses the $group
+// accumulator parse, so its codes are pinned by TestDiffGroupPercentileRapid; the invalid branch here
+// pins the window-wrapper-specific codes (a sibling/unknown argument is "unexpected argument", and the
+// reused method/p validations surface in the window context). A unique sortBy key makes the windows
+// deterministic; a trailing $sort on _id orders the output.
+func TestDiffWindowPercentile(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowPercentileDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if rapid.IntRange(0, 7).Draw(t, "pwinvalid") == 0 {
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{0.5}), bE("method", "approximate"))), bE("bogus", 1)))))),                                                    // 9 unexpected argument
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{0.5}), bE("method", "approximate"))), bE("$median", bD(bE("input", "$x"), bE("method", "approximate")))))))), // 9 sibling function = unexpected argument
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{0.5}), bE("method", "exact")))))))),                                                                          // 2 bad method
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$percentile", bD(bE("input", "$x"), bE("method", "approximate")))))))),                                                                                          // 40414 missing p
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", bson.A{1.5}), bE("method", "approximate")))))))),                                                                    // 7750303 p out of range
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"), bE("p", bson.A{0.5})))))))),                                                                        // 40415 median: p is unknown
+			}).Draw(t, "pwbad")
+		} else {
+			sp := bson.D{}
+			if rapid.Bool().Draw(t, "pwpart") {
+				sp = append(sp, bE("partitionBy", "$g"))
+			}
+			dir := 1
+			if rapid.Bool().Draw(t, "pwdesc") {
+				dir = -1
+			}
+			sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+			out := bson.D{}
+			if rapid.Bool().Draw(t, "pwuse_pc") {
+				out = append(out, bE("pc", genWindowPercentileField(t, false)))
+			}
+			if rapid.Bool().Draw(t, "pwuse_md") || len(out) == 0 {
+				out = append(out, bE("md", genWindowPercentileField(t, true)))
+			}
+			sp = append(sp, bE("output", out))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for

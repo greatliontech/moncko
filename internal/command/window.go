@@ -26,10 +26,10 @@ import (
 // $first/$last, the positional $shift, the rank functions $rank/$denseRank/$documentNumber,
 // $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
 // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
-// set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the
-// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
-// interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
-// documents-based AND numeric range-based windows. Every op is driven off the per-document window index
+// set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the exact
+// nearest-rank $percentile/$median, the carry-forward fill $locf (a left-unbounded accumulator that
+// rejects an explicit window), and the interpolating fill $linearFill (a whole-partition scan that
+// rejects an explicit window) — over both documents-based AND numeric range-based windows. Every op is driven off the per-document window index
 // span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
 // span) and the recompute logic are shared. The remaining v8.0 window operators, range windows with a
@@ -56,6 +56,7 @@ type windowOutput struct {
 	shiftBy      int
 	shiftDefault value.Value
 	nacc         *groupAcc
+	pcts         []float64 // $percentile/$median requested percentiles (in [0,1]); $median is [0.5]
 }
 
 type windowOpKind int
@@ -81,6 +82,8 @@ const (
 	wopLocf
 	wopLinearFill
 	wopAddToSet
+	wopPercentile
+	wopMedian
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -152,6 +155,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
 	"$locf": wopLocf, "$linearFill": wopLinearFill, "$addToSet": wopAddToSet,
+	"$percentile": wopPercentile, "$median": wopMedian,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -309,6 +313,9 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 	}
 	if kind == wopLinearFill {
 		return parseLinearFill(elems, si)
+	}
+	if kind == wopPercentile || kind == wopMedian {
+		return parseWindowPercentile(name, opName, kind, elems, si)
 	}
 
 	bounds := defaultDocBounds()
@@ -564,6 +571,48 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo) 
 		}
 	}
 	return windowOutput{op: wopNAcc, bounds: bounds, nacc: &ga}, nil
+}
+
+// parseWindowPercentile parses a $percentile {input, p, method} or $median {input, method} window
+// function (window_function_expression.cpp ExpressionQuantile::parse). The {input, p, method} body and
+// its validation (only method "approximate"; non-empty 'p' of numbers in [0,1]) reuse the $group
+// accumulator parse (parsePercentileMedian) — the window and $group paths call the same accumulator IDL
+// parser, so the codes match (unlike the N family, whose validateN runs at a different tier). Unlike the
+// generic window parse, only the operator's OWN name is the function: a sibling function name is an
+// "unexpected argument" (FailedToParse), not "two functions". The window bound is optional ($percentile
+// and $median are removable — buildRemovable exists — so a bounded window is valid).
+func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+	ak := accPercentile
+	if kind == wopMedian {
+		ak = accMedian
+	}
+	bounds := defaultDocBounds()
+	var ga groupAcc
+	haveFunc := false
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == opName:
+			if haveFunc {
+				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "saw multiple specifications for '%sexpression ", opName)
+			}
+			haveFunc = true
+			g, err := parsePercentileMedian(name, ak, opName, e.Value(), nil)
+			if err != nil {
+				return windowOutput{}, err
+			}
+			ga = g
+		case key == "window":
+			b, err := parseWindowBounds(e.Value(), si)
+			if err != nil {
+				return windowOutput{}, err
+			}
+			bounds = b
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, key)
+		}
+	}
+	return windowOutput{op: kind, input: ga.arg, pcts: ga.pcts, bounds: bounds}, nil
 }
 
 // validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes
@@ -1002,6 +1051,10 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowPush(in, spans), nil
 	case wopAddToSet:
 		return windowAddToSet(in, spans), nil
+	case wopPercentile:
+		return windowPercentile(in, spans, o.pcts, false), nil
+	case wopMedian:
+		return windowPercentile(in, spans, o.pcts, true), nil
 	case wopStdDevPop:
 		return windowStdDev(in, spans, false), nil
 	case wopStdDevSamp:
@@ -1174,6 +1227,29 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 		} else {
 			r[j] = in[k]
 		}
+	}
+	return r
+}
+
+// windowPercentile computes $percentile (median=false → an array, one value per requested p) or $median
+// (median=true → a single value, p=[0.5]) over each document's window by recomputing the exact
+// nearest-rank percentile over the window's numeric values (window_function_percentile.h: the executor
+// stores the window's doubles in a sorted flat_multiset and returns the value at computeTrueRank(n, p),
+// the same exact selection $group's percentileAcc performs — no centroid compaction at window sizes). The
+// removable and non-removable executors share this getValue, so both window forms are supported and the
+// result is byte-identical (the selected input value coerced to double). An empty window yields N nulls
+// ($percentile) or null ($median); non-numeric inputs are ignored. The corpus is finite-numeric so the
+// flat_multiset/Go sort orders agree (a NaN's multiset position is not contractual).
+func windowPercentile(in []value.Value, spans [][2]int, pcts []float64, median bool) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		acc := &percentileAcc{pcts: pcts, median: median}
+		for k := a; k <= b; k++ {
+			_ = acc.add(in[k]) // adds only numerics; never errors
+		}
+		r[j] = acc.result()
 	}
 	return r
 }

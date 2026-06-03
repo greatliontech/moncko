@@ -1,9 +1,8 @@
 # $setWindowFields — deferred window operators, range windows, decimal sums
 
 Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
-(bounded-window $stdDev; $integral/$derivative/$expMovingAvg; range+unit (time) windows;
-$percentile/$median), and "when window $sum/$avg over decimal (or mixed) is
-exercised" for the decimal gap.
+(bounded-window $stdDev; $integral/$derivative/$expMovingAvg; range+unit (time) windows),
+and "when window $sum/$avg over decimal (or mixed) is exercised" for the decimal gap.
 
 ## Context
 
@@ -26,19 +25,22 @@ dedup by canonical value equality, null kept — `accumulator_add_to_set.cpp` /
 hash set, the removable a ValueComparator multiset — so it is compared order-insensitively, and a missing
 input is dropped on serialization in both, making skip-missing faithful) — over both **documents-based and
 numeric range-based windows** (every op is driven off the per-document window index span; range bounds
-select the span by sortBy value). Faithful
+select the span by sortBy value), plus the exact nearest-rank `$percentile`/`$median` (the `{input, p,
+method}` body reuses the `$group` accumulator parse; both executors share `computeTrueRank` over a sorted
+multiset, so the selected input value — coerced to double — is byte-exact and bounded windows are
+supported — `window_function_percentile.h`). Faithful
 to mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
 the floating sums via the replayed add-then-remove slide (`removableSum`; the document and range
 removable executors reduce to one diff over the span). Differentially verified by `TestDiffWindowFields`,
 `TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
 `TestDiffWindowTopBottom`, `TestDiffWindowCovariance`, `TestDiffWindowLocf`,
-`TestDiffWindowLinearFill`, and `TestDiffWindowAddToSet`.
+`TestDiffWindowLinearFill`, `TestDiffWindowAddToSet`, and `TestDiffWindowPercentile`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
 1. **Window operators recognized but unimplemented.** Every name in `validWindowOps` outside
-   `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$median`, `$percentile`,
-   `$derivative`, `$expMovingAvg`, `$integral`. (A name outside `validWindowOps`
+   `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$derivative`, `$expMovingAvg`,
+   `$integral`. (A name outside `validWindowOps`
    — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
    "Unrecognized window function", matched exactly.)
 
@@ -65,6 +67,14 @@ removable executors reduce to one diff over the span). Differentially verified b
    as its only finite numeric type, so no cross-type tie is generated and the implemented rule (min
    keep-first, max keep-last) is not differentially pinned for that case (it is immaterial whenever
    value-equality implies byte-equality).
+
+5. **Window `$percentile` with `p == 1.0` (oracle bug, excluded from the differential).** moncko returns
+   the spec-correct maximum for `p == 1.0` (`percentileRank`: `p>=1 → n-1`). The pinned `mongo:8.0`
+   release (digest `b3f7ad20…`) computes the window percentile via `computeTrueRank` **without** the
+   `p>=1.0 → n-1` guard that landed later on the `v8.0` branch, so `p == 1.0` advances one past the end of
+   its sorted multiset and returns `DBL_MIN` garbage (non-deterministic UB; `$group`'s t-digest path is
+   unaffected). Because the oracle's result there is UB, not a contract, `TestDiffWindowPercentile`'s
+   `genWindowPercentileField` draws percentiles strictly in `[0, 1)`; every other `p` is byte-exact.
 
 ## Demonstrated fault
 
