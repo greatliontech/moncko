@@ -2590,7 +2590,13 @@ func genRoundPrecision(t *rapid.T) (any, bool) {
 	case 0, 1:
 		return nil, false // omit (1-arg form)
 	case 2, 3, 4:
-		return int32(rapid.IntRange(-6, 6).Draw(t, "rpv")), true // valid
+		// Valid precision. Kept modest: an extreme precision makes a DECIMAL input's quantize over-extend
+		// past 34 significant digits, where the eric and Intel-BID backends disagree on the
+		// trailing-zero exponent (e.g. round(NumberDecimal("1"), 34) → "1.000…0" on mongod vs "1" here) —
+		// the same backend boundary as decimal-math-ops.md. (A double result doesn't carry the exponent,
+		// so doubles — drawn at the full float64 range via genMathNum/genFloat — are byte-exact at any
+		// precision; the boundary is decimal-only.)
+		return int32(rapid.IntRange(-12, 12).Draw(t, "rpv")), true
 	case 5:
 		return rapid.SampledFrom([]int32{-21, 101, -100, 200}).Draw(t, "rpoor"), true // 51083
 	case 6:

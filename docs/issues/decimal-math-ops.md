@@ -17,8 +17,17 @@ ericlagergren backend (`internal/value/decimal_math.go`) and are byte-identical 
   (`value.RoundTrunc`): a `precision`-place quantize with ties-to-even (`$round`) or toward-zero
   (`$trunc`) rounding. int/long with precision≥0 pass through; an int32 result that overflows int32
   becomes a long; a double/decimal that is too coarse to express at `-precision` (quantize would overflow
-  34 digits) or is ±Inf is returned unchanged; NaN → NaN. The decimal result is byte-exact
-  (`TestDiffRoundTruncRapid`), the double result is `float64(quantized)` (approx-compared).
+  34 digits) or is ±Inf is returned unchanged; NaN → NaN. int/long and **double** results are byte-exact
+  (`TestDiffRoundTruncRapid`, `compareResultsLogical` — mongod rounds a double as
+  `Decimal128(double,34).quantize().toDouble()` and moncko mirrors it; quantize and the decimal↔double
+  conversions are correctly-rounded, so the backends agree, and a double result doesn't carry a decimal
+  exponent). **Decimal results are byte-exact only when the quantize stays within 34 significant digits**:
+  an *over-precision* quantize (a large `precision` relative to the value's natural scale, e.g.
+  `round(NumberDecimal("1"), 34)`) needs >34 digits, and eric vs Intel-BID then disagree on the
+  trailing-zero EXPONENT (eric collapses to `"1"`, mongod expands to `"1.000…0"`) — a representation
+  divergence (numerically equal), the same backend boundary as the transcendentals below. So
+  `TestDiffRoundTruncRapid` bounds the precision corpus to `[-12,12]`, where every decimal value quantizes
+  within 34 digits.
 
 ## Why the rest stay loud-unimplemented for decimal
 
