@@ -22,9 +22,10 @@ import (
 // floating-point running sum) replays mongod's exact window-executor add/remove sequence, so the sum
 // is byte-identical.
 //
-// Chunk 1 implements the document-based-window accumulators $sum/$avg/$min/$max/$count/$push. Every
-// other v8.0 window operator and the range-based window forms are recognized and loud-fail
-// (CommandNotSupported 115) rather than silently approximate — docs/issues/setwindowfields-operators.md.
+// Implemented so far: the document-based-window accumulators $sum/$avg/$min/$max/$count/$push, the
+// window endpoints $first/$last, and the positional $shift. Every other v8.0 window operator and the
+// range-based window forms are recognized and loud-fail (CommandNotSupported 115) rather than silently
+// approximate — docs/issues/setwindowfields-operators.md.
 type windowExec struct {
 	partitionBy expr.Expr                               // nil if absent; a constant non-array yields a single partition
 	sortLess    func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
@@ -33,12 +34,16 @@ type windowExec struct {
 }
 
 // windowOutput is one compiled output field: a (possibly dotted) target path, the window operator, its
-// input expression (nil for $count, which is $sum of the constant 1), and the document-based bounds.
+// input expression (nil for $count, which is $sum of the constant 1; the $shift output expression for
+// $shift), and the document-based bounds. shiftBy/shiftDefault carry the $shift offset and default; they
+// are unused by the other operators.
 type windowOutput struct {
-	path   []string
-	op     windowOpKind
-	input  expr.Expr
-	bounds docWindowBounds
+	path         []string
+	op           windowOpKind
+	input        expr.Expr
+	bounds       docWindowBounds
+	shiftBy      int
+	shiftDefault value.Value
 }
 
 type windowOpKind int
@@ -50,6 +55,9 @@ const (
 	wopMax
 	wopPush
 	wopCount
+	wopFirst
+	wopLast
+	wopShift
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -105,10 +113,13 @@ var validWindowOps = map[string]bool{
 	"$rank": true, "$denseRank": true, "$documentNumber": true, "$locf": true,
 }
 
-// implementedWindowOps maps the chunk-1 window operators to their kind. $count is $sum of the constant
-// 1 (window_function_count.cpp), so it shares the removable-sum machinery and result-type narrowing.
+// implementedWindowOps maps the implemented window operators to their kind. $count is $sum of the
+// constant 1 (window_function_count.cpp), so it shares the removable-sum machinery and result-type
+// narrowing. $first/$last are window endpoints (window_function_exec_first_last.h) and $shift is a
+// positional access within the partition (window_function_shift.cpp).
 var implementedWindowOps = map[string]windowOpKind{
 	"$sum": wopSum, "$avg": wopAvg, "$min": wopMin, "$max": wopMax, "$push": wopPush, "$count": wopCount,
+	"$first": wopFirst, "$last": wopLast, "$shift": wopShift,
 }
 
 // parseSetWindowFields compiles a $setWindowFields stage. The spec is a strict IDL struct
@@ -180,11 +191,12 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 			}
 		}
 		seen = append(seen, comps)
-		op, input, bounds, err := parseWindowFunction(oe.Key(), oe.Value(), hasSortBy)
+		o, err := parseWindowFunction(oe.Key(), oe.Value(), hasSortBy)
 		if err != nil {
 			return nil, err
 		}
-		w.outputs = append(w.outputs, windowOutput{path: comps, op: op, input: input, bounds: bounds})
+		o.path = comps
+		w.outputs = append(w.outputs, o)
 	}
 	return w.stage, nil
 }
@@ -193,10 +205,10 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 // (WindowFunctionStatement::parse + window_function::Expression::parse). The operator is the first
 // $-prefixed field; an unknown operator is 9, a recognized-but-unimplemented one is the loud 115, and
 // the remaining fields are the operator argument, an optional 'window' bound, or an unknown-argument (9).
-func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowOpKind, expr.Expr, docWindowBounds, error) {
+func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowOutput, error) {
 	doc, ok := rv.DocumentOK()
 	if !ok {
-		return 0, nil, docWindowBounds{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "The field '%s' must be an object", name)
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "The field '%s' must be an object", name)
 	}
 	elems, _ := bson.Raw(doc).Elements()
 	opName := ""
@@ -211,14 +223,17 @@ func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowO
 		if len(elems) > 0 {
 			msg += ", " + elems[0].Key()
 		}
-		return 0, nil, docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, msg)
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, msg)
 	}
 	if !validWindowOps[opName] {
-		return 0, nil, docWindowBounds{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Unrecognized window function, %s", opName)
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Unrecognized window function, %s", opName)
 	}
 	kind, impl := implementedWindowOps[opName]
 	if !impl {
-		return 0, nil, docWindowBounds{}, mongoerr.Unimplemented("$setWindowFields window operator " + opName)
+		return windowOutput{}, mongoerr.Unimplemented("$setWindowFields window operator " + opName)
+	}
+	if kind == wopShift {
+		return parseShift(elems, hasSortBy)
 	}
 
 	bounds := defaultDocBounds()
@@ -230,31 +245,119 @@ func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowO
 		case key == "window":
 			b, err := parseWindowBounds(e.Value(), hasSortBy)
 			if err != nil {
-				return 0, nil, docWindowBounds{}, err
+				return windowOutput{}, err
 			}
 			bounds = b
 		case validWindowOps[key]:
 			if haveFunc {
-				return 0, nil, docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
+				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
 			}
 			haveFunc = true
 			if kind == wopCount {
 				sub, ok := e.Value().DocumentOK()
 				if se, _ := bson.Raw(sub).Elements(); !ok || len(se) != 0 {
-					return 0, nil, docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "$count only accepts an empty object as input")
+					return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$count only accepts an empty object as input")
 				}
 				continue // $count's input is the implicit constant 1
 			}
 			ex, err := expr.Parse(e.Value())
 			if err != nil {
-				return 0, nil, docWindowBounds{}, err
+				return windowOutput{}, err
 			}
 			input = ex
 		default:
-			return 0, nil, docWindowBounds{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
 		}
 	}
-	return kind, input, bounds, nil
+	return windowOutput{op: kind, input: input, bounds: bounds}, nil
+}
+
+// parseShift parses a $shift output statement {$shift: {output: <expr>, by: <int>, default?: <const>}}
+// (window_function_shift.cpp). $shift rejects a 'window' field, requires a sortBy, and its 'default'
+// must be a constant; it is a positional access (documents:[by, by]) rather than a windowed accumulator.
+func parseShift(elems []bson.RawElement, hasSortBy bool) (windowOutput, error) {
+	haveFunc := false
+	var out windowOutput
+	out.op = wopShift
+	out.shiftDefault = value.Null{}
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == "window":
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$shift does not accept a 'window' field")
+		case validWindowOps[key]:
+			if haveFunc {
+				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify multiple functions in window function spec")
+			}
+			haveFunc = true
+			sub, ok := e.Value().DocumentOK()
+			if !ok {
+				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Argument to $shift must be an object")
+			}
+			if err := parseShiftArgs(bson.Raw(sub), &out); err != nil {
+				return windowOutput{}, err
+			}
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
+		}
+	}
+	if !hasSortBy {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'$shift' requires a sortBy")
+	}
+	return out, nil
+}
+
+// parseShiftArgs parses the {output, by, default?} body of $shift (window_function_shift.cpp
+// parseShiftArgs): 'output' is the required expression, 'by' a required integer offset, 'default' an
+// optional constant (default null).
+func parseShiftArgs(sub bson.Raw, out *windowOutput) error {
+	elems, _ := sub.Elements()
+	haveOutput, haveBy := false, false
+	for _, e := range elems {
+		switch e.Key() {
+		case "output":
+			ex, err := expr.Parse(e.Value())
+			if err != nil {
+				return err
+			}
+			out.input, haveOutput = ex, true
+		case "by":
+			n, ok := value.Integral32(decodeOrMissing(e.Value()))
+			if !ok {
+				return mongoerr.New(mongoerr.CodeFailedToParse, "'$shift:by' field must be an integer")
+			}
+			out.shiftBy, haveBy = int(n), true
+		case "default":
+			ex, err := expr.Parse(e.Value())
+			if err != nil {
+				return err
+			}
+			cv, isConst := expr.ConstValue(ex)
+			if !isConst {
+				return mongoerr.New(mongoerr.CodeFailedToParse, "'$shift:default' expression must yield a constant value.")
+			}
+			out.shiftDefault = cv
+		default:
+			return mongoerr.New(mongoerr.CodeFailedToParse, "Unknown argument in $shift")
+		}
+	}
+	if !haveOutput {
+		return mongoerr.New(mongoerr.CodeFailedToParse, "$shift requires an 'output' expression.")
+	}
+	if !haveBy {
+		return mongoerr.New(mongoerr.CodeFailedToParse, "$shift requires 'by' as an integer value.")
+	}
+	return nil
+}
+
+// decodeOrMissing decodes a BSON value, returning Missing on a decode error (so a non-numeric 'by' fails
+// the Integral32 check cleanly rather than surfacing an internal error).
+func decodeOrMissing(rv bson.RawValue) value.Value {
+	v, err := value.Decode(rv)
+	if err != nil {
+		return value.Missing{}
+	}
+	return v
 }
 
 // parseWindowBounds parses a window function's 'window' argument into document-based bounds
@@ -507,8 +610,56 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowMinMax(in, o.bounds, true), nil
 	case wopPush:
 		return windowPush(in, o.bounds), nil
+	case wopFirst:
+		return windowEndpoint(in, o.bounds, false), nil
+	case wopLast:
+		return windowEndpoint(in, o.bounds, true), nil
+	case wopShift:
+		return windowShift(in, o.shiftBy, o.shiftDefault), nil
 	}
 	return nil, mongoerr.Internal("unreachable window operator")
+}
+
+// windowEndpoint computes $first (last=false) or $last (last=true): the input evaluated at the first or
+// last document of each window (window_function_exec_first_last.h). A missing input or an empty window
+// yields the default — null for $first/$last (an explicit null/undefined at the endpoint is kept).
+func windowEndpoint(in []value.Value, bounds docWindowBounds, last bool) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := windowSpan(j, m, bounds)
+		if a > b { // empty window
+			r[j] = value.Null{}
+			continue
+		}
+		k := a
+		if last {
+			k = b
+		}
+		if value.IsMissing(in[k]) {
+			r[j] = value.Null{}
+		} else {
+			r[j] = in[k]
+		}
+	}
+	return r
+}
+
+// windowShift computes $shift: the output evaluated at the document 'by' positions away in the sorted
+// partition (window_function_shift.cpp — a documents:[by, by] endpoint window). Out of the partition, or
+// a missing output at the shifted document, yields the constant default.
+func windowShift(in []value.Value, by int, def value.Value) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		k := j + by
+		if k < 0 || k >= m || value.IsMissing(in[k]) {
+			r[j] = def
+		} else {
+			r[j] = in[k]
+		}
+	}
+	return r
 }
 
 // guardNoDecimal loud-fails a $sum/$avg whose window sees a decimal input. Byte-exact decimal window

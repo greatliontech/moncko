@@ -5449,14 +5449,16 @@ func genWindowOutputField(t *rapid.T, op, arg string) bson.D {
 func genWindowSpec(t *rapid.T) any {
 	if rapid.IntRange(0, 9).Draw(t, "winvalid") == 0 {
 		return rapid.SampledFrom([]any{
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$nope", "$n")))))),                                                  // 9 unrecognized window function
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("$min", "$v")))))),                                 // 9 two functions
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("bogus", 1)))))),                                   // 9 unknown argument
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{1, -1})))))))), // 5339900 bounds out of order
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("a", bD(bE("$sum", "$n"))), bE("a.b", bD(bE("$sum", "$n")))))),                  // 6307900 conflicting output paths
-			bD(bE("partitionBy", "$g"), bE("sortBy", bD(bE("s", 1)))),                                                                           // 40414 missing output
-			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"))))), bE("bogus", 1)),                                   // 40415 unknown stage field
-			bD(bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{-1, 1})))))))),                               // 5339901 doc bounds require sortBy
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$nope", "$n")))))),                                                                                  // 9 unrecognized window function
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("$min", "$v")))))),                                                                 // 9 two functions
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("bogus", 1)))))),                                                                   // 9 unknown argument
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{1, -1})))))))),                                 // 5339900 bounds out of order
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("a", bD(bE("$sum", "$n"))), bE("a.b", bD(bE("$sum", "$n")))))),                                                  // 6307900 conflicting output paths
+			bD(bE("partitionBy", "$g"), bE("sortBy", bD(bE("s", 1)))),                                                                                                           // 40414 missing output
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"))))), bE("bogus", 1)),                                                                   // 40415 unknown stage field
+			bD(bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{-1, 1})))))))),                                                               // 5339901 doc bounds require sortBy
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$shift", bD(bE("output", "$v"), bE("by", 1))), bE("window", bD(bE("documents", bson.A{0, 0})))))))), // 9 $shift rejects a window
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$shift", bD(bE("output", "$v")))))))),                                                               // 9 $shift requires by
 		}).Draw(t, "wbad")
 	}
 	spec := bson.D{}
@@ -5472,11 +5474,19 @@ func genWindowSpec(t *rapid.T) any {
 	ops := []struct{ name, op, arg string }{
 		{"ws", "$sum", "$n"}, {"wa", "$avg", "$n"}, {"wmn", "$min", "$v"},
 		{"wmx", "$max", "$v"}, {"wp", "$push", "$v"}, {"wc", "$count", ""},
+		{"wf", "$first", "$v"}, {"wl", "$last", "$v"},
 	}
 	for _, o := range ops {
 		if rapid.Bool().Draw(t, "use_"+o.name) {
 			out = append(out, bE(o.name, genWindowOutputField(t, o.op, o.arg)))
 		}
+	}
+	if rapid.Bool().Draw(t, "use_wsh") { // $shift: positional, distinct {output, by, default} body
+		shiftArgs := bD(bE("output", "$v"), bE("by", rapid.SampledFrom([]int{-2, -1, 1, 2}).Draw(t, "shby")))
+		if rapid.Bool().Draw(t, "shhasdef") {
+			shiftArgs = append(shiftArgs, bE("default", rapid.SampledFrom([]any{0, "shd", nil}).Draw(t, "shdef")))
+		}
+		out = append(out, bE("wsh", bD(bE("$shift", shiftArgs))))
 	}
 	if len(out) == 0 {
 		out = append(out, bE("wc", genWindowOutputField(t, "$count", "")))
