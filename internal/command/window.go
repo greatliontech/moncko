@@ -2217,52 +2217,126 @@ func slideRemovableStdDev(in []value.Value, spans [][2]int, samp bool) []value.V
 }
 
 // windowCovariance computes $covariancePop (samp=false) / $covarianceSamp (samp=true) over each
-// document's window. Its input is a 2-element array [x, y]; mongod counts a document only when both
-// elements are numeric (window_function_covariance.cpp validateValue). The covariance is
-// sum((xᵢ-x̄)(yᵢ-ȳ)) / adjustedCount (pop: count, samp: count-1), recomputed two-pass over the window's
-// valid pairs — the result is always a Double (covariance's getValue is shared by the removable and
-// non-removable executors: a single-pair population covariance is Double(0.0), which the two-pass
-// formula also yields), so unlike $stdDev there is no executor-dependent type and both unbounded and
-// bounded windows are supported. The result is irrational, compared with a relative tolerance
-// (compareResultsApprox). Non-finite (NaN/±Inf) pair values are out of scope (the generator feeds finite
-// numerics — docs/issues/setwindowfields-operators.md).
+// document's window by replaying mongod's online single-pass covariance (window_function_covariance.cpp)
+// over the removable add/remove slide — NOT a fresh two-pass recompute, so the result is BYTE-IDENTICAL.
+// Its input is a 2-element array [x, y]; a document counts only when both elements are numeric
+// (validateValue), otherwise it is skipped. covariance's getValue is shared by the removable and
+// non-removable executors (always a Double; a single-pair population covariance is Double(0.0)), so both
+// window forms are supported with no executor-dependent type. Non-finite (NaN/±Inf) pair values are out
+// of scope (the generator feeds finite numerics — docs/issues/setwindowfields-operators.md).
 func windowCovariance(in []value.Value, spans [][2]int, samp bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
+	acc := &removableCovariance{isSamp: samp}
+	var fifo []value.Value
+	prevA, prevB := 0, -1
 	for j := 0; j < m; j++ {
 		a, b := spans[j][0], spans[j][1]
-		var xs, ys []float64
-		for k := a; k <= b; k++ {
-			arr, ok := in[k].(value.Array)
-			if !ok || len(arr) != 2 || !value.IsNumeric(arr[0]) || !value.IsNumeric(arr[1]) {
-				continue // validateValue: a pair counts only when both elements are numeric
+		switch {
+		case a > b: // window became empty — remove everything still in it
+			for len(fifo) > 0 {
+				acc.remove(fifo[0])
+				fifo = fifo[1:]
 			}
-			xs = append(xs, value.CoerceToDouble(arr[0]))
-			ys = append(ys, value.CoerceToDouble(arr[1]))
+			prevA, prevB = 0, -1
+		case prevA > prevB: // previous window was empty — add the whole [a, b]
+			for k := a; k <= b; k++ {
+				acc.add(in[k])
+				fifo = append(fifo, in[k])
+			}
+			prevA, prevB = a, b
+		default: // add the entered right (prevB, b], then remove the exited left [prevA, a)
+			for k := prevB + 1; k <= b; k++ {
+				acc.add(in[k])
+				fifo = append(fifo, in[k])
+			}
+			for k := prevA; k < a && len(fifo) > 0; k++ {
+				acc.remove(fifo[0])
+				fifo = fifo[1:]
+			}
+			prevA, prevB = a, b
 		}
-		count := len(xs)
-		adjusted := count
-		if samp {
-			adjusted = count - 1
-		}
-		if adjusted <= 0 {
-			r[j] = value.Null{}
-			continue
-		}
-		var meanX, meanY float64
-		for i := range xs {
-			meanX += xs[i]
-			meanY += ys[i]
-		}
-		meanX /= float64(count)
-		meanY /= float64(count)
-		var cxy float64
-		for i := range xs {
-			cxy += (xs[i] - meanX) * (ys[i] - meanY)
-		}
-		r[j] = value.Double(cxy / float64(adjusted))
+		r[j] = acc.getValue()
 	}
 	return r
+}
+
+// removableCovariance is the running $covariance state — a faithful port of WindowFunctionCovariance: two
+// removable means (_meanX/_meanY, each a RemovableSum + count, reusing moncko's removableSum) and a
+// DoubleDoubleSummation cXY of the online cross-product increments. The deltas are taken at mongod's exact
+// points (deltaX before adding x / after removing x; deltaY after adding y / before removing y), so the
+// compensated cXY sum is byte-identical. The corpus is finite numerics, so the non-finite branch is
+// omitted.
+type removableCovariance struct {
+	count  int64
+	meanX  removableSum
+	meanY  removableSum
+	cXY    value.DoubleDoubleSum
+	isSamp bool
+}
+
+// covPair extracts the [x, y] numeric pair from a $covariance input, reporting whether it is valid
+// (validateValue: a 2-element array of numerics). An invalid input is skipped (no impact on covariance).
+func covPair(v value.Value) (xVal, yVal value.Value, ok bool) {
+	arr, isArr := v.(value.Array)
+	if !isArr || len(arr) != 2 || !value.IsNumeric(arr[0]) || !value.IsNumeric(arr[1]) {
+		return nil, nil, false
+	}
+	return arr[0], arr[1], true
+}
+
+func (s *removableCovariance) add(v value.Value) {
+	xVal, yVal, ok := covPair(v)
+	if !ok {
+		return
+	}
+	prevCount := s.count
+	var deltaX float64
+	haveDX := prevCount > 0
+	if haveDX { // deltaX uses meanX BEFORE adding x (null when no prior value → cXY untouched)
+		deltaX = value.CoerceToDouble(xVal) - value.CoerceToDouble(s.meanX.avgValue(true))
+	}
+	s.meanX.add(xVal)
+	s.meanY.add(yVal)
+	s.count++
+	deltaY := value.CoerceToDouble(yVal) - value.CoerceToDouble(s.meanY.avgValue(true)) // meanY AFTER adding y
+	if haveDX {
+		s.cXY.AddDouble(deltaX * deltaY)
+	}
+}
+
+func (s *removableCovariance) remove(v value.Value) {
+	xVal, yVal, ok := covPair(v)
+	if !ok {
+		return
+	}
+	s.count--
+	if s.count == 0 { // removing the last pair resets every accumulator
+		s.meanX, s.meanY, s.cXY = removableSum{}, removableSum{}, value.DoubleDoubleSum{}
+		return
+	}
+	s.meanX.remove(xVal)
+	deltaX := value.CoerceToDouble(xVal) - value.CoerceToDouble(s.meanX.avgValue(true)) // meanX AFTER removing x
+	deltaY := value.CoerceToDouble(yVal) - value.CoerceToDouble(s.meanY.avgValue(true)) // meanY BEFORE removing y
+	s.cXY.AddDouble(-(deltaX * deltaY))
+	s.meanY.remove(yVal)
+}
+
+// getValue reads the running covariance (WindowFunctionCovariance::getValue): a single-pair population
+// covariance is Double(0.0), a sample covariance needs ≥2 pairs (else null), otherwise it is the running
+// cXY divided by the adjusted count — always a Double.
+func (s *removableCovariance) getValue() value.Value {
+	if s.count == 1 && !s.isSamp {
+		return value.Double(0)
+	}
+	adjusted := s.count
+	if s.isSamp {
+		adjusted = s.count - 1
+	}
+	if adjusted <= 0 {
+		return value.Null{}
+	}
+	return value.Double(s.cXY.GetDouble() / float64(adjusted))
 }
 
 // slideRemovableSum computes $sum (avg=false) or $avg (avg=true) over each document's window by

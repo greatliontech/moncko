@@ -6934,8 +6934,10 @@ func genWindowCovField(t *rapid.T, op string) bson.D {
 }
 
 // TestDiffWindowCovariance: random $covariancePop/$covarianceSamp over documents windows must agree with
-// the oracle within a relative tolerance (compareResultsApprox — covariance is irrational). Covariance's
-// getValue is shared by both executors and is always Double, so all window forms are exercised.
+// the oracle BYTE-EXACTLY (compareResultsLogical). windowCovariance replays mongod's online single-pass
+// add/remove covariance over the removable slide (the means as DoubleDouble RemovableSums, cXY a
+// DoubleDoubleSummation), so the compensated sums match bit-for-bit. Covariance's getValue is shared by
+// both executors and is always Double, so all window forms are exercised.
 func TestDiffWindowCovariance(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6978,7 +6980,7 @@ func TestDiffWindowCovariance(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
