@@ -6114,6 +6114,61 @@ func TestDiffGraphLookupRapid(t *testing.T) {
 	})
 }
 
+// --- $sortByCount differential. Desugars to {$group:{_id:<arg>,count:{$sum:1}}} then {$sort:{count:-1}}.
+// Documents carry a low-cardinality group field 'g' (so counts tie) and a value 'n'; the stage groups
+// by g (a field path) or by an expression ($mod). The {count:-1} sort leaves tied counts in an
+// unspecified order in both engines, so the test appends {count:-1,_id:1} for a total order. Parse
+// errors: object whose first field is not $-prefixed (40147), non-$ string (40148), non-string/object
+// (40149). ---
+
+func genSortByCountDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)),
+		bE("g", int32(rapid.IntRange(0, 3).Draw(t, "scg"))),
+		bE("n", int32(rapid.IntRange(0, 9).Draw(t, "scn"))))
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genSortByCountStage(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 5).Draw(t, "scinvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("$sortByCount", bD(bE("x", int32(1))))), // object, first field not $ → 40147
+			bD(bE("$sortByCount", "g")),                   // string not $-prefixed → 40148
+			bD(bE("$sortByCount", "$")),                   // bare "$" → 40148
+			bD(bE("$sortByCount", int32(5))),              // number → 40149
+			bD(bE("$sortByCount", bson.A{int32(1)})),      // array → 40149
+		}).Draw(t, "scbad")
+	}
+	if rapid.Bool().Draw(t, "scform") {
+		return bD(bE("$sortByCount", "$g")) // field path
+	}
+	return bD(bE("$sortByCount", bD(bE("$mod", bson.A{"$n", int32(3)})))) // expression
+}
+
+// TestDiffSortByCountRapid: a random $sortByCount must agree with the oracle (group keys and counts,
+// with a deterministic tie-break sort applied).
+func TestDiffSortByCountRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		if n := rapid.IntRange(0, 8).Draw(t, "ndocs"); n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genSortByCountDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		pipeline := bson.A{genSortByCountStage(t), bD(bE("$sort", bD(bE("count", int32(-1)), bE("_id", int32(1)))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

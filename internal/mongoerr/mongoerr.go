@@ -176,6 +176,28 @@ const (
 	CodeGraphLookupRestrictObject  Code = 40185 // restrictSearchWithMatch must be an object
 	CodeGraphLookupForeignNoID     Code = 40271 // a foreign document is missing _id (needed for de-duplication)
 
+	// $sortByCount (document_source_sort_by_count.cpp) — desugars to {$group:{_id:<arg>,count:{$sum:1}}}
+	// then {$sort:{count:-1}}.
+	CodeSortByCountBadObject Code = 40147 // object arg whose first field is not $-prefixed
+	CodeSortByCountBadString Code = 40148 // string arg not a $-prefixed path
+	CodeSortByCountBadType   Code = 40149 // arg neither a string nor an object
+
+	// $sample (document_source_sample.cpp).
+	CodeSampleSpecObject  Code = 28745 // the $sample stage specification must be an object
+	CodeSampleSizeNum     Code = 28746 // size argument to $sample must be a number
+	CodeSampleSizeNeg     Code = 28747 // size argument to $sample must not be negative
+	CodeSampleUnknownArg  Code = 28748 // unrecognized option to $sample
+	CodeSampleSizeMissing Code = 28749 // $sample stage must specify a size
+
+	// $redact (document_source_redact.cpp / redact_processor.cpp). The expression must return one of the
+	// system variables $$DESCEND/$$PRUNE/$$KEEP (the string sentinels descend/prune/keep).
+	CodeRedactBadReturn Code = 17053 // $redact's expression returned a value other than $$KEEP/$$DESCEND/$$PRUNE
+
+	// $documents / collectionless source stages. A first-only source elsewhere than the first stage is
+	// 40602; a non-array $documents argument rides $unwind's strict 5858203.
+	CodeStageFirstOnly  Code = 40602   // stage is only valid as the first stage in a pipeline
+	CodeDocumentsNonArr Code = 5858203 // $documents argument must evaluate to an array
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

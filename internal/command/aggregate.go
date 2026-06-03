@@ -118,7 +118,7 @@ var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
-	"$graphLookup": true, "$bucket": true, "$bucketAuto": true,
+	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -273,6 +273,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseLookup(pc, spec)
 	case "$graphLookup":
 		return parseGraphLookup(pc, spec)
+	case "$sortByCount":
+		return parseSortByCount(spec)
 	case "$bucket":
 		return parseBucket(spec)
 	case "$bucketAuto":
@@ -752,6 +754,67 @@ func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExp
 	return query.Parse(raw)
 }
 
+// parseSortByCount compiles $sortByCount (document_source_sort_by_count.cpp), which mongod desugars to
+// {$group: {_id: <arg>, count: {$sum: 1}}} then {$sort: {count: -1}}. The argument must be a $-prefixed
+// path string (40148) or an expression object whose first field is $-prefixed (40147); any other type
+// is 40149. The {count:-1} sort leaves tied counts in an unspecified order (as in mongod).
+func parseSortByCount(spec bson.RawValue) (stageFn, error) {
+	switch spec.Type {
+	case bson.TypeEmbeddedDocument:
+		d, _ := spec.DocumentOK()
+		e, err := bson.Raw(d).IndexErr(0)
+		if err != nil || !strings.HasPrefix(e.Key(), "$") {
+			return nil, mongoerr.New(mongoerr.CodeSortByCountBadObject,
+				"the sortByCount field must be defined as a $-prefixed path or an expression inside an object")
+		}
+	case bson.TypeString:
+		if s := spec.StringValue(); !(len(s) > 1 && s[0] == '$') {
+			return nil, mongoerr.New(mongoerr.CodeSortByCountBadString,
+				"the sortByCount field must be defined as a $-prefixed path or an expression inside an object")
+		}
+	default:
+		return nil, mongoerr.New(mongoerr.CodeSortByCountBadType,
+			"the sortByCount field must be specified as a string or as an object")
+	}
+	argVal, derr := value.Decode(spec)
+	if derr != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "invalid $sortByCount argument")
+	}
+	groupDoc := value.NewDocument()
+	groupDoc.Set("_id", argVal)
+	groupDoc.Set("count", bucketDoc("$sum", value.Int32(1)))
+	groupRaw, err := groupDoc.ToRaw()
+	if err != nil {
+		return nil, mongoerr.Internal("encode $sortByCount group: " + err.Error())
+	}
+	g, err := parseGroup(groupRaw, nil) // $sortByCount is not correlated
+	if err != nil {
+		return nil, err
+	}
+	sortDoc := value.NewDocument()
+	sortDoc.Set("count", value.Int32(-1))
+	sortRaw, err := sortDoc.ToRaw()
+	if err != nil {
+		return nil, mongoerr.Internal("encode $sortByCount sort: " + err.Error())
+	}
+	less, check, err := sortLess(sortRaw)
+	if err != nil {
+		return nil, err
+	}
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		grouped, gerr := g.stage(docs)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if ce := check(grouped); ce != nil {
+			return nil, ce
+		}
+		out := append([]bson.Raw(nil), grouped...)
+		sort.SliceStable(out, func(i, j int) bool { return less(out[i], out[j]) })
+		return out, nil
+	}, nil
+}
+
 // parseBucket compiles $bucket (document_source_bucket.cpp), which mongod desugars to a $group over a
 // $switch on the sorted boundaries followed by $sort {_id:1}. moncko builds the identical $group spec
 // (as a value tree, so the decoded constants round-trip) and reuses parseGroup; a value that falls
@@ -1188,7 +1251,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$redact": true, "$sortByCount": true, "$sample": true,
+	"$redact": true, "$sample": true,
 	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
