@@ -5459,6 +5459,9 @@ func genWindowSpec(t *rapid.T) any {
 			bD(bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{-1, 1})))))))),                                                               // 5339901 doc bounds require sortBy
 			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$shift", bD(bE("output", "$v"), bE("by", 1))), bE("window", bD(bE("documents", bson.A{0, 0})))))))), // 9 $shift rejects a window
 			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$shift", bD(bE("output", "$v")))))))),                                                               // 9 $shift requires by
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$rank", bD()), bE("window", bD(bE("documents", bson.A{0, 0})))))))),                                 // 5371601 rank takes no other args
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$rank", 5)))))),                                                                                     // 5371603 rank value must be {}
+			bD(bE("sortBy", bD(bE("s", 1), bE("_id", 1))), bE("output", bD(bE("w", bD(bE("$denseRank", bD())))))),                                                               // 5371602 rank requires a single-element sortBy
 		}).Draw(t, "wbad")
 	}
 	spec := bson.D{}
@@ -5488,11 +5491,78 @@ func genWindowSpec(t *rapid.T) any {
 		}
 		out = append(out, bE("wsh", bD(bE("$shift", shiftArgs))))
 	}
+	// Rank functions take {} and no window; under this test's unique sortBy key they reduce to the
+	// 1-based position (resetting per partition) — the tie behavior is exercised by TestDiffWindowRank.
+	rankOps := []struct{ name, op string }{{"wrk", "$rank"}, {"wdr", "$denseRank"}, {"wdn", "$documentNumber"}}
+	for _, o := range rankOps {
+		if rapid.Bool().Draw(t, "use_"+o.name) {
+			out = append(out, bE(o.name, bD(bE(o.op, bD()))))
+		}
+	}
 	if len(out) == 0 {
 		out = append(out, bE("wc", genWindowOutputField(t, "$count", "")))
 	}
 	spec = append(spec, bE("output", out))
 	return spec
+}
+
+// genWindowRankDoc builds a corpus document for the rank differential: a unique _id, a partition key g,
+// and a sort key s drawn from a SMALL range so sortBy ties are common. $rank/$denseRank assign equal
+// ranks to tied documents, so each document's result is deterministic regardless of the (unspecified)
+// order among tied documents — unlike $documentNumber, which is position-dependent and therefore not
+// included here.
+func genWindowRankDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "rg"))))
+	switch rapid.IntRange(0, 4).Draw(t, "rspresent") {
+	case 0:
+		// leave s missing (~1/5) — missing/null sort together and tie for ranking (nullish equality)
+	case 1:
+		d.Set("s", value.Null{})
+	default:
+		d.Set("s", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "rs"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowRank: $rank/$denseRank over a tie-heavy sortBy must produce the same per-document rank on
+// moncko and the oracle. The rank of a document depends only on its sortBy value (the count of smaller /
+// distinct-smaller values), so it is well-defined even though the order among tied documents is
+// unspecified; a trailing $sort on the unique _id orders the output for the compare.
+func TestDiffWindowRank(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowRankDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		spec := bson.D{}
+		if rapid.Bool().Draw(t, "rpart") {
+			spec = append(spec, bE("partitionBy", "$g"))
+		}
+		dir := 1
+		if rapid.Bool().Draw(t, "rdesc") {
+			dir = -1
+		}
+		spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+		spec = append(spec, bE("output", bD(bE("rk", bD(bE("$rank", bD()))), bE("dr", bD(bE("$denseRank", bD()))))))
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
 }
 
 // TestDiffWindowFields: a random $setWindowFields over a random corpus must produce the same per-document

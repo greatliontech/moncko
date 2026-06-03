@@ -1,18 +1,19 @@
 # $setWindowFields — deferred window operators, range windows, decimal sums
 
 Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan (range
-windows + $stdDevPop/$stdDevSamp/$addToSet; $rank/$denseRank/$documentNumber +
-$integral/$derivative/$expMovingAvg + range+unit windows; the N/top-bottom family + $linearFill/$locf),
-and "when window $sum/$avg over decimal (or mixed) is exercised" for the decimal gap.
+windows + $stdDevPop/$stdDevSamp/$addToSet; $integral/$derivative/$expMovingAvg + range+unit windows;
+the N/top-bottom family + $linearFill/$locf), and "when window $sum/$avg over decimal (or mixed) is
+exercised" for the decimal gap.
 
 ## Context
 
 `internal/command/window.go` (`parseSetWindowFields`) implements `$setWindowFields`: the stage spec
 (strict IDL partitionBy/sortBy/output), partition + within-partition sort, the **documents-based-window**
-accumulators `$sum`/`$avg`/`$min`/`$max`/`$count`/`$push`, the window endpoints `$first`/`$last`, and the
-positional `$shift` — faithful to mongod's `document_source_set_window_fields.cpp` desugar +
-`window_function/` executors, byte-exact for the floating sums via the replayed add/remove slide
-(`removableSum`). Differentially verified by `TestDiffWindowFields`.
+accumulators `$sum`/`$avg`/`$min`/`$max`/`$count`/`$push`, the window endpoints `$first`/`$last`, the
+positional `$shift`, and the rank functions `$rank`/`$denseRank`/`$documentNumber` — faithful to mongod's
+`document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for the
+floating sums via the replayed add/remove slide (`removableSum`). Differentially verified by
+`TestDiffWindowFields` and `TestDiffWindowRank`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
@@ -20,9 +21,9 @@ positional `$shift` — faithful to mongod's `document_source_set_window_fields.
    `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$addToSet`, `$stdDevPop`,
    `$stdDevSamp`, `$covariancePop`, `$covarianceSamp`, `$minN`, `$maxN`, `$firstN`, `$lastN`, `$top`,
    `$bottom`, `$topN`, `$bottomN`, `$median`, `$percentile`, `$derivative`, `$linearFill`,
-   `$expMovingAvg`, `$integral`, `$rank`, `$denseRank`, `$documentNumber`, `$locf`. (A name outside
-   `validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's
-   FailedToParse 9 "Unrecognized window function", matched exactly.)
+   `$expMovingAvg`, `$integral`, `$locf`. (A name outside `validWindowOps` — e.g. `$mergeObjects`, which
+   is not a v8.0 window function — is mongod's FailedToParse 9 "Unrecognized window function", matched
+   exactly.)
 
 2. **Range-based windows.** `{window: {range: [lo, hi]}}` and the time form `{range: […], unit: …}`
    loud-fail 115 (`parseWindowBounds`). mongod's `WindowFunctionExecNonRemovableRange` /

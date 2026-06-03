@@ -23,14 +23,16 @@ import (
 // is byte-identical.
 //
 // Implemented so far: the document-based-window accumulators $sum/$avg/$min/$max/$count/$push, the
-// window endpoints $first/$last, and the positional $shift. Every other v8.0 window operator and the
-// range-based window forms are recognized and loud-fail (CommandNotSupported 115) rather than silently
-// approximate — docs/issues/setwindowfields-operators.md.
+// window endpoints $first/$last, the positional $shift, and the rank functions
+// $rank/$denseRank/$documentNumber. Every other v8.0 window operator and the range-based window forms
+// are recognized and loud-fail (CommandNotSupported 115) rather than silently approximate —
+// docs/issues/setwindowfields-operators.md.
 type windowExec struct {
-	partitionBy expr.Expr                               // nil if absent; a constant non-array yields a single partition
-	sortLess    func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
-	sortCheck   func([]bson.Raw) *mongoerr.CommandError // parallel-array pre-check (nil if no sortBy)
-	outputs     []windowOutput
+	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
+	sortLess      func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
+	sortCheck     func([]bson.Raw) *mongoerr.CommandError // parallel-array pre-check (nil if no sortBy)
+	sortFieldExpr expr.Expr                               // "$<first sortBy field>" — the rank-function input (nil if no sortBy)
+	outputs       []windowOutput
 }
 
 // windowOutput is one compiled output field: a (possibly dotted) target path, the window operator, its
@@ -58,6 +60,9 @@ const (
 	wopFirst
 	wopLast
 	wopShift
+	wopRank
+	wopDenseRank
+	wopDocNumber
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -120,6 +125,13 @@ var validWindowOps = map[string]bool{
 var implementedWindowOps = map[string]windowOpKind{
 	"$sum": wopSum, "$avg": wopAvg, "$min": wopMin, "$max": wopMax, "$push": wopPush, "$count": wopCount,
 	"$first": wopFirst, "$last": wopLast, "$shift": wopShift,
+	"$rank": wopRank, "$denseRank": wopDenseRank, "$documentNumber": wopDocNumber,
+}
+
+// isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
+// implicit [unbounded, current] window — accumulator_rank.cpp).
+func isRankOp(k windowOpKind) bool {
+	return k == wopRank || k == wopDenseRank || k == wopDocNumber
 }
 
 // parseSetWindowFields compiles a $setWindowFields stage. The spec is a strict IDL struct
@@ -170,12 +182,22 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 	if !haveOutput {
 		return nil, mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field 'SetWindowFieldsSpec.output' is missing but a required field")
 	}
+	sortIsSingle := false
 	if sortRaw != nil {
 		less, check, err := sortLess(sortRaw) // the within-partition comparator = mongod's inserted $sort
 		if err != nil {
 			return nil, err
 		}
 		w.sortLess, w.sortCheck = less, check
+		sortElems, _ := sortRaw.Elements()
+		sortIsSingle = len(sortElems) == 1
+		if len(sortElems) > 0 { // the rank functions' input is the first sortBy field's value
+			fe, ferr := fieldPathExpr(sortElems[0].Key())
+			if ferr != nil {
+				return nil, ferr
+			}
+			w.sortFieldExpr = fe
+		}
 	}
 	hasSortBy := sortRaw != nil
 
@@ -191,7 +213,7 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 			}
 		}
 		seen = append(seen, comps)
-		o, err := parseWindowFunction(oe.Key(), oe.Value(), hasSortBy)
+		o, err := parseWindowFunction(oe.Key(), oe.Value(), hasSortBy, sortIsSingle)
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +227,7 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 // (WindowFunctionStatement::parse + window_function::Expression::parse). The operator is the first
 // $-prefixed field; an unknown operator is 9, a recognized-but-unimplemented one is the loud 115, and
 // the remaining fields are the operator argument, an optional 'window' bound, or an unknown-argument (9).
-func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowOutput, error) {
+func parseWindowFunction(name string, rv bson.RawValue, hasSortBy, sortIsSingle bool) (windowOutput, error) {
 	doc, ok := rv.DocumentOK()
 	if !ok {
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "The field '%s' must be an object", name)
@@ -234,6 +256,9 @@ func parseWindowFunction(name string, rv bson.RawValue, hasSortBy bool) (windowO
 	}
 	if kind == wopShift {
 		return parseShift(elems, hasSortBy)
+	}
+	if isRankOp(kind) {
+		return parseRank(kind, opName, elems, hasSortBy, sortIsSingle)
 	}
 
 	bounds := defaultDocBounds()
@@ -358,6 +383,24 @@ func decodeOrMissing(rv bson.RawValue) value.Value {
 		return value.Missing{}
 	}
 	return v
+}
+
+// parseRank parses a rank-style window function {<$rank|$denseRank|$documentNumber>: {}}
+// (ExpressionFromRankAccumulator::parse): it takes no other arguments (5371601), its value must be an
+// empty object (5371603), and it requires a single-element sortBy (5371602). The window is implicitly
+// [unbounded, current] and the rank input is the sortBy value, so no input/bounds are stored.
+func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, hasSortBy, sortIsSingle bool) (windowOutput, error) {
+	if len(elems) != 1 {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeWindowRankNoArgs, "Rank style window functions take no other arguments")
+	}
+	sub, ok := elems[0].Value().DocumentOK()
+	if se, _ := bson.Raw(sub).Elements(); !ok || len(se) != 0 {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeWindowRankEmptyValue, "%s must be specified with '{}' as the value", opName)
+	}
+	if !hasSortBy || !sortIsSingle {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeWindowRankSortBy, "%s must be specified with a top level sortBy expression with exactly one element", opName)
+	}
+	return windowOutput{op: kind}, nil
 }
 
 // parseWindowBounds parses a window function's 'window' argument into document-based bounds
@@ -580,11 +623,14 @@ func (w *windowExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
 	in := make([]value.Value, m)
-	if o.op == wopCount {
+	switch {
+	case isRankOp(o.op):
+		// rank functions read the sortBy value (via windowRank), not an input expression
+	case o.op == wopCount:
 		for j := range in {
 			in[j] = value.Int32(1) // $count is $sum of the constant 1 (window_function_count.cpp)
 		}
-	} else {
+	default:
 		for j, e := range part {
 			v, err := o.input.Eval(&expr.EvalCtx{Root: e.doc})
 			if err != nil {
@@ -616,8 +662,61 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowEndpoint(in, o.bounds, true), nil
 	case wopShift:
 		return windowShift(in, o.shiftBy, o.shiftDefault), nil
+	case wopRank, wopDenseRank, wopDocNumber:
+		return w.windowRank(o.op, part)
 	}
 	return nil, mongoerr.Internal("unreachable window operator")
+}
+
+// windowRank computes $rank/$denseRank/$documentNumber over a sorted partition (accumulator_rank.cpp).
+// $documentNumber is the 1-based position; $rank and $denseRank assign equal ranks to documents whose
+// sortBy value ties (ValueComparator equality, nullish values tying with each other), $rank leaving a
+// gap after a tie group and $denseRank not. The result is createIntOrLong of the rank.
+func (w *windowExec) windowRank(op windowOpKind, part []*windowEntry) ([]value.Value, error) {
+	m := len(part)
+	r := make([]value.Value, m)
+	if op == wopDocNumber {
+		for j := 0; j < m; j++ {
+			r[j] = value.IntOrLong(int64(j + 1))
+		}
+		return r, nil
+	}
+	var lastRank, numSame int64 = 0, 1
+	var lastInput value.Value
+	haveLast := false
+	for j := 0; j < m; j++ {
+		sv, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		if err != nil {
+			return nil, err
+		}
+		isNew := !haveLast || !rankSameValue(lastInput, sv)
+		if op == wopRank {
+			if isNew {
+				lastRank += numSame
+				numSame = 1
+				lastInput, haveLast = sv, true
+			} else {
+				numSame++
+			}
+		} else { // wopDenseRank
+			if isNew {
+				lastRank++
+				lastInput, haveLast = sv, true
+			}
+		}
+		r[j] = value.IntOrLong(lastRank)
+	}
+	return r, nil
+}
+
+// rankSameValue reports whether two sortBy values are the "same" for ranking (accumulator_rank.cpp
+// legacyIsSameValue): two nullish values tie, otherwise canonical value equality decides. (Array sortBy
+// keys, which mongod compares via the generated sort key, are not produced by the rank corpus.)
+func rankSameValue(a, b value.Value) bool {
+	if nullish(a) && nullish(b) {
+		return true
+	}
+	return value.Compare(a, b) == 0
 }
 
 // windowEndpoint computes $first (last=false) or $last (last=true): the input evaluated at the first or
