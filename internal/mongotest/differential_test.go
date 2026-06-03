@@ -7196,10 +7196,11 @@ func TestDiffGroupTopBottomRapid(t *testing.T) {
 }
 
 // --- $stdDevPop/$stdDevSamp differential. mongod accumulates via Welford's online algorithm
-// (accumulator_std_dev.cpp / sbe aggStdDevImpl — identical operations, same order), so moncko's
-// replication agrees to within a few ULPs; the irrational sqrt result is compared with a relative
-// tolerance (compareResultsApprox). $stdDevPop of an empty group and $stdDevSamp of <2 values are null;
-// non-numeric inputs are skipped. The leading $sort fixes the accumulation order. ---
+// (accumulator_std_dev.cpp / sbe aggStdDevImpl — identical operations, same order), which moncko
+// replicates operation-for-operation, so m2 and sqrt(m2/adjusted) are BYTE-IDENTICAL (the result is
+// compared exactly, compareResultsLogical — empirically the SBE path does not block-parallelize the
+// Welford here, so there is no ULP divergence). $stdDevPop of an empty group and $stdDevSamp of <2 values
+// are null; non-numeric inputs are skipped. The leading $sort fixes the accumulation order. ---
 
 func genStdDevDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
@@ -7261,7 +7262,7 @@ func TestDiffGroupStdDevRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
