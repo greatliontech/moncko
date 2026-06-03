@@ -25,8 +25,9 @@ import (
 // Implemented so far: the accumulators $sum/$avg/$min/$max/$count/$push, the window endpoints
 // $first/$last, the positional $shift, the rank functions $rank/$denseRank/$documentNumber,
 // $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
-// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, and the
-// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window) — over both
+// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
+// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
+// interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
 // documents-based AND numeric range-based windows. Every op is driven off the per-document window index
 // span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
@@ -77,6 +78,7 @@ const (
 	wopCovPop
 	wopCovSamp
 	wopLocf
+	wopLinearFill
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -147,7 +149,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$minN": wopNAcc, "$maxN": wopNAcc, "$firstN": wopNAcc, "$lastN": wopNAcc,
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
-	"$locf": wopLocf,
+	"$locf": wopLocf, "$linearFill": wopLinearFill,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -302,6 +304,9 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 	}
 	if kind == wopLocf {
 		return parseLocf(elems)
+	}
+	if kind == wopLinearFill {
+		return parseLinearFill(elems, si)
 	}
 
 	bounds := defaultDocBounds()
@@ -482,6 +487,40 @@ func parseLocf(elems []bson.RawElement) (windowOutput, error) {
 		}
 	}
 	return windowOutput{op: wopLocf, input: input, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
+}
+
+// parseLinearFill parses a $linearFill output statement {$linearFill: <expr>}
+// (window_function_expression.h ExpressionLinearFill::parse). Like $locf it rejects a 'window' field and
+// takes a single expression input, but it additionally requires a single-element top-level sortBy
+// (605001) — it interpolates the fill value against that sortBy value. The window bounds are the default
+// [unbounded, unbounded]; the executor scans the whole partition (window_function_exec_linear_fill.cpp),
+// so they are immaterial and the op is computed directly (computeOutput) rather than over a span.
+func parseLinearFill(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+	var input expr.Expr
+	haveFunc := false
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == "window":
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field is not allowed in $linearFill")
+		case validWindowOps[key]:
+			if haveFunc {
+				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
+			}
+			haveFunc = true
+			ex, err := expr.Parse(e.Value())
+			if err != nil {
+				return windowOutput{}, err
+			}
+			input = ex
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
+		}
+	}
+	if !si.present || !si.single {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeWindowLinearFillSortBy, "$linearFill must be specified with a top level sortBy expression with exactly one element")
+	}
+	return windowOutput{op: wopLinearFill, input: input, bounds: defaultDocBounds()}, nil
 }
 
 // parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
@@ -915,6 +954,9 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 	if isRankOp(o.op) { // rank functions take no window; they read the sortBy value incrementally
 		return w.windowRank(o.op, part)
 	}
+	if o.op == wopLinearFill { // $linearFill scans the whole partition; it reads both the fill and sortBy values
+		return w.windowLinearFill(o, part)
+	}
 	spans, err := w.windowSpans(o.bounds, part)
 	if err != nil {
 		return nil, err
@@ -1152,6 +1194,129 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 		r[j] = carry
 	}
 	return r
+}
+
+// windowLinearFill computes $linearFill (window_function_exec_linear_fill.cpp): for each document whose
+// fill value is nullish, it linearly interpolates against the sortBy value between the nearest preceding
+// known point (X1, Y1) and the nearest following known point (X2, Y2) in partition (sorted) order —
+// y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)). A nullish fill with no preceding known point (leading) or no
+// following known point (trailing) is null; a known point is returned as its exact fill value. The sortBy
+// value X may be numeric or a date (date differences are milliseconds, so the ratio is unit-independent).
+// Validation mirrors getNext's per-document checks in iteration order: the fill must be numeric or nullish
+// and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
+// value (6050106), and the sortBy type may not switch between numeric and date within a partition
+// (TypeMismatch). The interpolated result is irrational, so the differential compares it with a relative
+// tolerance (compareResultsApprox); known points are byte-exact. Decimal fill/sortBy values are deferred
+// with $group's decimal summation (docs/issues/setwindowfields-operators.md) — guarded out, never silently
+// approximated.
+func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]value.Value, error) {
+	m := len(part)
+	fill := make([]value.Value, m)
+	sortv := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		fv, err := o.input.Eval(&expr.EvalCtx{Root: part[j].doc})
+		if err != nil {
+			return nil, err
+		}
+		sv, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		if err != nil {
+			return nil, err
+		}
+		fill[j], sortv[j] = fv, sv
+	}
+	var prevSort value.Value
+	havePrev := false
+	for j := 0; j < m; j++ {
+		fv, sv := fill[j], sortv[j]
+		// getNext's per-document checks, in mongod's order: fill type, sortBy type, no-repeat, no-conflict.
+		// (A non-numeric fill consumed by a downstream interpolation surfaces the same TypeMismatch via
+		// ExpressionSubtract, so reporting it here at the offending document is code-faithful.)
+		if !value.IsNumeric(fv) && !nullish(fv) {
+			return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Value to be filled must be numeric or nullish, but found %s", valTypeName(fv))
+		}
+		if !value.IsNumeric(sv) && !isDateValue(sv) {
+			return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Value of the sortBy field must be numeric or a date, but found %s", valTypeName(sv))
+		}
+		if havePrev {
+			if value.Compare(sv, prevSort) == 0 {
+				return nil, mongoerr.New(mongoerr.CodeWindowLinearFillRepeatedKey, "There can be no repeated values in the sort field in the same partition")
+			}
+			bothDate := isDateValue(sv) && isDateValue(prevSort)
+			bothNum := value.IsNumeric(sv) && value.IsNumeric(prevSort)
+			if !bothDate && !bothNum {
+				return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Conflicting sort value types, previously received type %s, but found %s", valTypeName(prevSort), valTypeName(sv))
+			}
+		}
+		// Decimal fill/sortBy is deferred (mongod would interpolate in Decimal128; moncko's float64
+		// interpolation would silently diverge in type) — loud-fail rather than silently approximate.
+		// Checked after the real validation so a mongod-reported error (6050106 / type conflict) wins.
+		if _, ok := fv.(value.Decimal); ok {
+			return nil, mongoerr.Unimplemented("$setWindowFields $linearFill over a decimal value")
+		}
+		if _, ok := sv.(value.Decimal); ok {
+			return nil, mongoerr.Unimplemented("$setWindowFields $linearFill over a decimal sortBy value")
+		}
+		prevSort, havePrev = sv, true
+	}
+	r := make([]value.Value, m)
+	lastKnown := -1
+	for j := 0; j < m; j++ {
+		if !nullish(fill[j]) {
+			r[j] = fill[j] // a known point returns its exact fill value
+			lastKnown = j
+			continue
+		}
+		if lastKnown < 0 {
+			r[j] = value.Null{} // leading null: no preceding known point
+			continue
+		}
+		next := -1
+		for k := j + 1; k < m; k++ {
+			if !nullish(fill[k]) { // the sortBy value is guaranteed non-nullish by the validation pass
+				next = k
+				break
+			}
+		}
+		if next < 0 {
+			r[j] = value.Null{} // trailing null: no following known point
+			continue
+		}
+		r[j] = value.Double(linearFillInterpolate(sortv[lastKnown], fill[lastKnown], sortv[next], fill[next], sortv[j]))
+	}
+	return r, nil
+}
+
+// linearFillX renders a $linearFill sortBy value as a float64: a numeric is coerced directly, a date is
+// its epoch-millisecond count (the interpolation ratio is unit-independent, so milliseconds preserve
+// mongod's Date-subtraction arithmetic within the approx tolerance).
+func linearFillX(v value.Value) float64 {
+	if dt, ok := v.(value.Datetime); ok {
+		return float64(int64(dt))
+	}
+	return value.CoerceToDouble(v)
+}
+
+// linearFillInterpolate evaluates y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)) in float64 (the irrational
+// result is approx-compared). X2 != X1 is guaranteed by the no-repeated-sort-value check.
+func linearFillInterpolate(x1, y1, x2, y2, x value.Value) float64 {
+	X1, X2, X := linearFillX(x1), linearFillX(x2), linearFillX(x)
+	Y1, Y2 := value.CoerceToDouble(y1), value.CoerceToDouble(y2)
+	return Y1 + (X-X1)*((Y2-Y1)/(X2-X1))
+}
+
+// isDateValue reports whether v is a BSON Date (the only sortBy type $linearFill accepts besides numerics
+// in this corpus; mongod's coercibleToDate is broader but the differential generates only Date/numeric).
+func isDateValue(v value.Value) bool {
+	_, ok := v.(value.Datetime)
+	return ok
+}
+
+// valTypeName names a value's BSON type for an error message (missing is reported as "missing").
+func valTypeName(v value.Value) string {
+	if value.IsMissing(v) {
+		return "missing"
+	}
+	return v.Type().Name()
 }
 
 // guardNoDecimal loud-fails a $sum/$avg whose window sees a decimal input. Byte-exact decimal window

@@ -5790,6 +5790,124 @@ func TestDiffWindowLocf(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $linearFill (linear interpolation fill) ---
+
+// genWindowLinearFillDoc builds a corpus document for the $linearFill differential as a mutable
+// *value.Document (the test mutates it per error mode): a unique _id, a partition key g, a UNIQUE sort
+// key s (numeric or a date, per dateMode), and a fill field val that is ~2/5 nullish (missing or null,
+// to be interpolated) and otherwise a finite int32/int64/double (a known point). An interpolated result
+// is a double (approx-compared); a known point returns its exact fill value (byte-exact).
+func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Document {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fg"))))
+	if dateMode {
+		d.Set("s", value.Datetime(int64(s)*86400000)) // unique day offsets → a strictly increasing date key
+	} else {
+		d.Set("s", value.Int32(int32(s)))
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "fvk") {
+	case 0:
+		// val missing (nullish → interpolated/filled)
+	case 1:
+		d.Set("val", value.Null{}) // null (nullish → interpolated/filled)
+	case 2:
+		d.Set("val", value.Int32(int32(rapid.IntRange(-100, 100).Draw(t, "fvi"))))
+	case 3:
+		d.Set("val", value.Int64(int64(rapid.IntRange(-100, 100).Draw(t, "fvl"))))
+	default:
+		d.Set("val", value.Double(float64(rapid.IntRange(-100, 100).Draw(t, "fvd"))))
+	}
+	return d
+}
+
+// TestDiffWindowLinearFill: random $linearFill over a corpus must agree with the oracle within a relative
+// tolerance (compareResultsApprox — the interpolated value is irrational; known points are byte-exact).
+// The sortBy is the unique key s (numeric or a date) so the bracketing known points are deterministic;
+// $linearFill rejects an explicit window and requires a single-element top-level sortBy, and descending
+// sort is permitted (the interpolation is symmetric). A trailing $sort on _id orders the output for the
+// zip compare. Three error modes pin the codes: an invalid parse (rejected window / missing sortBy / two
+// functions / compound sortBy), a repeated sortBy value within a partition (6050106), and a non-numeric
+// fill (TypeMismatch — mongod surfaces this either at the document's own type-check or via the
+// interpolation's $subtract, both code 14).
+func TestDiffWindowLinearFill(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		mode := rapid.IntRange(0, 9).Draw(t, "fmode") // 0 badParse, 1 repeatedSort, 2 stringFill, else valid
+		dateMode := rapid.Bool().Draw(t, "fdate")
+		nlo := 1
+		if mode == 1 {
+			nlo = 2 // repeatedSort needs at least two documents to collide on a sortBy value
+		}
+		n := rapid.IntRange(nlo, 8).Draw(t, "fndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- { // Fisher-Yates: a unique sort key per document
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		ds := make([]*value.Document, n)
+		for i := range ds {
+			ds[i] = genWindowLinearFillDoc(t, i, perm[i], dateMode)
+		}
+		switch mode {
+		case 1: // repeatedSort: collapse to one partition and force two documents to share a sortBy value
+			for _, d := range ds {
+				d.Set("g", value.Int32(0))
+			}
+			sv, _ := ds[0].Get("s")
+			ds[1].Set("s", sv)
+		case 2: // stringFill: one document carries a non-numeric fill → TypeMismatch
+			idx := rapid.IntRange(0, n-1).Draw(t, "fsidx")
+			ds[idx].Set("val", value.Str(genStr(t, "fstr")))
+		}
+		docs := make([]bson.Raw, n)
+		for i := range ds {
+			raw, err := ds[i].ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if mode == 0 {
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("f", bD(bE("$linearFill", "$val"), bE("window", bD(bE("documents", bson.A{"unbounded", "unbounded"})))))))), // 9 $linearFill rejects a window
+				bD(bE("output", bD(bE("f", bD(bE("$linearFill", "$val")))))),                                                   // 605001 requires a sortBy
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("f", bD(bE("$linearFill", "$val"), bE("$sum", "$val")))))), // 9 two functions
+				bD(bE("sortBy", bD(bE("s", 1), bE("_id", 1))), bE("output", bD(bE("f", bD(bE("$linearFill", "$val")))))),       // 605001 requires a single-element sortBy
+			}).Draw(t, "fbad")
+		} else {
+			sp := bson.D{}
+			if rapid.Bool().Draw(t, "fpart") {
+				sp = append(sp, bE("partitionBy", "$g"))
+			}
+			dir := 1
+			if rapid.Bool().Draw(t, "fdesc") {
+				dir = -1
+			}
+			sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+			sp = append(sp, bE("output", bD(bE("filled", bD(bE("$linearFill", "$val"))))))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for

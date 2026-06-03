@@ -589,6 +589,11 @@ const (
 	CodeWindowRankNoArgs     Code = 5371601 // rank-style window functions take no other arguments
 	CodeWindowRankSortBy     Code = 5371602 // a rank-style function requires a single-element sortBy
 	CodeWindowRankEmptyValue Code = 5371603 // a rank-style function must be specified with '{}' as the value
+	// $linearFill (window_function_expression.h ExpressionLinearFill::parse + window_function_exec_linear_fill.cpp).
+	// A non-numeric fill / non-numeric-non-date sortBy / numeric-vs-date sortBy-type conflict is
+	// CodeTypeMismatch (14).
+	CodeWindowLinearFillSortBy      Code = 605001  // $linearFill requires a single-element top-level sortBy
+	CodeWindowLinearFillRepeatedKey Code = 6050106 // no repeated values in the sortBy field within a partition
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
