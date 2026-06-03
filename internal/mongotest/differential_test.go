@@ -6082,32 +6082,44 @@ func TestDiffWindowLinearFill(t *testing.T) {
 
 // --- $fill (desugar to $setWindowFields + $addFields) ---
 
-// genFillDoc builds a corpus document for the $fill differential: a unique _id, a partition key g, a
-// UNIQUE sort key s (numeric or a date, per dateMode, for a deterministic method-fill order), and three
-// independently-fillable fields. 'lin' is numeric-or-nullish within the exactly-representable-double
-// regime (|v| < 2^53), where $linearFill interpolation is byte-exact; 'loc' and 'vv' are any scalar or
-// nullish (locf carry-forward and the $ifNull value fill are byte-exact on every type). Each fill field is
-// ~1/4–1/5 nullish (missing or null) so both kinds of nullish input are exercised against real values.
+// genFillNumeric draws a numeric-or-nullish fill field within the exactly-representable-double regime
+// (|v| < 2^53), where $linearFill interpolation is byte-exact. The bool reports presence (false = missing,
+// a nullish input that gets interpolated/filled).
+func genFillNumeric(t *rapid.T, label string) (value.Value, bool) {
+	switch rapid.IntRange(0, 4).Draw(t, "fn_"+label) {
+	case 0:
+		return nil, false // missing (nullish)
+	case 1:
+		return value.Null{}, true // null (nullish)
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-100000, 100000).Draw(t, "fni_"+label))), true
+	case 3:
+		return value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "fnl_"+label))), true
+	default:
+		return value.Double(float64(rapid.IntRange(-1000000, 1000000).Draw(t, "fnd_"+label)) / 7.0), true // fractional
+	}
+}
+
+// genFillDoc builds a corpus document for the $fill differential: a unique _id, partition-key sources g
+// (flat) and h.k (nested, for a dotted partitionByFields path), a UNIQUE sort key s (numeric or a date,
+// per dateMode, for a deterministic method-fill order), and the fillable fields. 'lin' and the nested
+// 'nf.v' (a dotted output target) are numeric-or-nullish in the byte-exact-interpolation regime; 'loc' and
+// 'vv' are any scalar or nullish (locf carry-forward and the $ifNull value fill are byte-exact on every
+// type). Each fill field is ~1/4–1/5 nullish so both kinds of nullish input are exercised against values.
 func genFillDoc(t *rapid.T, id, s int, dateMode bool) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fg"))))
+	h := value.NewDocument()
+	h.Set("k", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fhk")))) // nested partition-key source
+	d.Set("h", h)
 	if dateMode {
 		d.Set("s", value.Datetime(int64(s)*86400000)) // strictly-increasing day offsets → a unique date key
 	} else {
 		d.Set("s", value.Int32(int32(s)))
 	}
-	switch rapid.IntRange(0, 4).Draw(t, "flin") {
-	case 0:
-		// lin missing (nullish → interpolated)
-	case 1:
-		d.Set("lin", value.Null{}) // null (nullish → interpolated)
-	case 2:
-		d.Set("lin", value.Int32(int32(rapid.IntRange(-100000, 100000).Draw(t, "flini"))))
-	case 3:
-		d.Set("lin", value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "flinl"))))
-	default:
-		d.Set("lin", value.Double(float64(rapid.IntRange(-1000000, 1000000).Draw(t, "flind"))/7.0)) // fractional
+	if v, ok := genFillNumeric(t, "lin"); ok {
+		d.Set("lin", v)
 	}
 	if rapid.IntRange(0, 3).Draw(t, "flocp") != 0 { // ~1/4 missing (does not update the locf carry)
 		d.Set("loc", genWindowScalar(t))
@@ -6115,6 +6127,11 @@ func genFillDoc(t *rapid.T, id, s int, dateMode bool) bson.Raw {
 	if rapid.IntRange(0, 3).Draw(t, "fvvp") != 0 {
 		d.Set("vv", genWindowScalar(t))
 	}
+	nf := value.NewDocument() // nf.v: a nested numeric-or-nullish field (a dotted OUTPUT target)
+	if v, ok := genFillNumeric(t, "nf"); ok {
+		nf.Set("v", v)
+	}
+	d.Set("nf", nf)
 	raw, err := d.ToRaw()
 	if err != nil {
 		panic(err)
@@ -6122,16 +6139,20 @@ func genFillDoc(t *rapid.T, id, s int, dateMode bool) bson.Raw {
 	return raw
 }
 
-// genFillValueConst draws a finite constant for a 'value' output field (the second $ifNull operand); a
-// finite scalar keeps the filled result byte-reproducible.
-func genFillValueConst(t *rapid.T) any {
-	switch rapid.IntRange(0, 2).Draw(t, "fvc") {
+// genFillValue draws a 'value' output field's fill (the second $ifNull operand): a finite constant or an
+// expression over the int32 field g (a field path or an $add), all byte-reproducible.
+func genFillValue(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "fv") {
 	case 0:
-		return int32(rapid.IntRange(-1000, 1000).Draw(t, "fvci"))
+		return int32(rapid.IntRange(-1000, 1000).Draw(t, "fvi"))
 	case 1:
-		return genStr(t, "fvcs")
+		return genStr(t, "fvs")
+	case 2:
+		return float64(rapid.IntRange(-1000, 1000).Draw(t, "fvd")) / 4.0
+	case 3:
+		return "$g" // a field-path expression
 	default:
-		return float64(rapid.IntRange(-1000, 1000).Draw(t, "fvcd")) / 4.0
+		return bD(bE("$add", bson.A{"$g", int32(rapid.IntRange(-10, 10).Draw(t, "fva"))})) // an operator expression
 	}
 }
 
@@ -6143,7 +6164,16 @@ func genFillValueConst(t *rapid.T) any {
 // byte-exact regime (|v| < 2^53, a unique sort key). Method fills need a deterministic order: linear
 // always carries a single-element sortBy (605001 otherwise); locf needs a sortBy whenever the stream is
 // partitioned (else its single-partition order is the leading-$sort input order, deterministic on both).
-// A trailing $sort on _id orders the output for the zip compare. mode 0 pins the parse-error codes.
+// A trailing $sort on _id orders the output for the zip compare.
+//
+// The valid path widens the desugar surface: every partition form (none / partitionBy string / partitionBy
+// object / partitionByFields flat / partitionByFields DOTTED / partitionByFields multi-field — exercising
+// the setNestedField-replicating object builder), value fills by both constant and EXPRESSION (the raw
+// element embedded into $ifNull), a dotted nested OUTPUT field (nf.v), and arbitrary mixes of all three
+// methods across fields. A dedicated value-only branch pins the subtlety that a value-only $fill discards
+// the $setWindowFields entirely — so a correctly-typed but invalid sortBy (direction 2) must NOT error.
+// mode 0 pins the parse-error codes (including 6050204 winning over 605001 when both partitions are given
+// with a sortBy-less linear field — the conflict check precedes the $setWindowFields parse).
 func TestDiffFill(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6173,37 +6203,77 @@ func TestDiffFill(t *testing.T) {
 				bD(bE("output", int32(5))),              // 14      'output' is not an object
 				bD(bE("output", bD())),                  // 6050203 empty output object
 				bD(bE("output", bD(bE("a", int32(5))))), // 6050200 output spec is not an object
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"), bE("value", 1)))))),                                                // 6050201 both method and value
-				bD(bE("output", bD(bE("a", bD(bE("method", "bogus")))))),                                                               // 6050202 method not locf/linear
-				bD(bE("output", bD(bE("a", bD(bE("nope", 1)))))),                                                                       // 40415   unknown output-spec field
-				bD(bE("output", bD(bE("a", bD(bE("method", int32(5))))))),                                                              // 14      'method' is not a string
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("bogus", 1)),                                                // 40415   unknown top-level field
-				bD(bE("sortBy", bD(bE("s", 1)))),                                                                                       // 40414   missing required 'output'
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", "$g"), bE("partitionByFields", bson.A{"g"})), // 6050204 both partitions
-				bD(bE("output", bD(bE("lin", bD(bE("method", "linear")))))),                                                            // 605001 linear requires a sortBy
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("sortBy", int32(5))),                                        // 14 sortBy not an object
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", int32(5))),                                   // 14 partitionBy neither object nor string
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", int32(5))),                             // 14 partitionByFields not an array
-				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", bson.A{int32(5)})),                     // 14 partitionByFields element not a string
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"), bE("value", 1)))))),                                                    // 6050201 both method and value
+				bD(bE("output", bD(bE("a", bD(bE("method", "bogus")))))),                                                                   // 6050202 method not locf/linear
+				bD(bE("output", bD(bE("a", bD(bE("nope", 1)))))),                                                                           // 40415   unknown output-spec field
+				bD(bE("output", bD(bE("a", bD(bE("method", int32(5))))))),                                                                  // 14      'method' is not a string
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("bogus", 1)),                                                    // 40415   unknown top-level field
+				bD(bE("sortBy", bD(bE("s", 1)))),                                                                                           // 40414   missing required 'output'
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", "$g"), bE("partitionByFields", bson.A{"g"})),     // 6050204 both partitions
+				bD(bE("output", bD(bE("lin", bD(bE("method", "linear"))))), bE("partitionBy", "$g"), bE("partitionByFields", bson.A{"g"})), // 6050204 wins over 605001 (conflict check precedes SWF parse)
+				bD(bE("output", bD(bE("lin", bD(bE("method", "linear")))))),                                                                // 605001 linear requires a sortBy
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("sortBy", int32(5))),                                            // 14 sortBy not an object
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionBy", int32(5))),                                       // 14 partitionBy neither object nor string
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", int32(5))),                                 // 14 partitionByFields not an array
+				bD(bE("output", bD(bE("a", bD(bE("method", "locf"))))), bE("partitionByFields", bson.A{int32(5)})),                         // 14 partitionByFields element not a string
 			}).Draw(t, "fbad")
+		} else if rapid.IntRange(0, 11).Draw(t, "fvonly") == 0 {
+			// A value-only $fill discards the $setWindowFields and ALL of its sortBy/partition validation:
+			// only the $addFields runs, so a correctly-typed but semantically-invalid sortBy (direction 2,
+			// which sortLess would reject if the SWF were built) must NOT error.
+			spec = bD(
+				bE("output", bD(bE("vv", bD(bE("value", genFillValue(t)))))),
+				bE("sortBy", bD(bE("s", 2))),
+			)
 		} else {
 			sp := bson.D{}
-			hasLinear := rapid.Bool().Draw(t, "fhlin")
-			hasLocf := rapid.Bool().Draw(t, "fhloc")
-			hasValue := rapid.Bool().Draw(t, "fhval")
-			if !hasLinear && !hasLocf && !hasValue {
-				hasValue = true // 'output' must contain at least one field
+			// Each fillable field picks an independent method valid for its value domain (linear only for the
+			// numeric-domain fields, which avoids a runtime type error). lin/nf.v are numeric; loc/vv are any.
+			targets := []struct {
+				field   string
+				numeric bool
+			}{{"lin", true}, {"loc", false}, {"vv", false}, {"nf.v", true}}
+			out := bson.D{}
+			var hasLinear, hasMethod bool
+			for _, tg := range targets {
+				if !rapid.Bool().Draw(t, "finc_"+tg.field) {
+					continue
+				}
+				methods := []string{"locf", "value"}
+				if tg.numeric {
+					methods = []string{"linear", "locf", "value"}
+				}
+				switch rapid.SampledFrom(methods).Draw(t, "fm_"+tg.field) {
+				case "linear":
+					out = append(out, bE(tg.field, bD(bE("method", "linear"))))
+					hasLinear, hasMethod = true, true
+				case "locf":
+					out = append(out, bE(tg.field, bD(bE("method", "locf"))))
+					hasMethod = true
+				case "value":
+					out = append(out, bE(tg.field, bD(bE("value", genFillValue(t)))))
+				}
 			}
-			part := rapid.IntRange(0, 2).Draw(t, "fpart") // 0 none, 1 partitionBy, 2 partitionByFields
-			// Method fills need a deterministic order: linear ALWAYS requires a single sortBy; locf needs one
-			// when the stream is partitioned (else its single-partition order = the leading-$sort input order).
+			if len(out) == 0 {
+				out = append(out, bE("vv", bD(bE("value", genFillValue(t))))) // 'output' must have >=1 field
+			}
+			part := rapid.IntRange(0, 5).Draw(t, "fpart")
+			// Method fills need a deterministic order: linear ALWAYS requires a single sortBy; any method
+			// (locf/linear) over a partitioned stream needs one too (else its single-partition order = the
+			// leading-$sort input order).
 			extraSort := rapid.Bool().Draw(t, "fsort")
-			useSort := hasLinear || (hasLocf && part != 0) || extraSort
+			useSort := hasLinear || (hasMethod && part != 0) || extraSort
 			switch part {
 			case 1:
-				sp = append(sp, bE("partitionBy", "$g"))
+				sp = append(sp, bE("partitionBy", "$g")) // string form
 			case 2:
-				sp = append(sp, bE("partitionByFields", bson.A{"g"}))
+				sp = append(sp, bE("partitionBy", bD(bE("x", "$g")))) // object expression form
+			case 3:
+				sp = append(sp, bE("partitionByFields", bson.A{"g"})) // flat
+			case 4:
+				sp = append(sp, bE("partitionByFields", bson.A{"h.k"})) // dotted (nested partition key)
+			case 5:
+				sp = append(sp, bE("partitionByFields", bson.A{"g", "h.k"})) // multi-field, one dotted
 			}
 			if useSort {
 				dir := 1
@@ -6211,16 +6281,6 @@ func TestDiffFill(t *testing.T) {
 					dir = -1
 				}
 				sp = append(sp, bE("sortBy", bD(bE("s", dir))))
-			}
-			out := bson.D{}
-			if hasLinear {
-				out = append(out, bE("lin", bD(bE("method", "linear"))))
-			}
-			if hasLocf {
-				out = append(out, bE("loc", bD(bE("method", "locf"))))
-			}
-			if hasValue {
-				out = append(out, bE("vv", bD(bE("value", genFillValueConst(t)))))
 			}
 			sp = append(sp, bE("output", out))
 			spec = sp
