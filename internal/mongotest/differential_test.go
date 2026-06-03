@@ -6247,6 +6247,75 @@ func TestDiffSampleRapid(t *testing.T) {
 	})
 }
 
+// --- $redact differential. The expression returns $$DESCEND/$$PRUNE/$$KEEP per (sub-)document, applied
+// recursively: documents carry a 'lvl' field at the top level, inside an array of sub-documents
+// ('items'), and inside a nested sub-document ('nested'), plus scalars ('tag'/'x') that DESCEND must
+// keep. The expression compares $lvl (which resolves against $$CURRENT, descending per level) to a
+// threshold and routes to PRUNE/DESCEND/KEEP. $redact is deterministic, so the comparison is exact (a
+// leading $sort {_id:1} fixes order; top-level $$PRUNE drops the whole document). An expression that
+// returns anything other than the three sentinels is 17053. ---
+
+func genRedactDoc(t *rapid.T, id int) bson.Raw {
+	sub := func(tag string) bson.D {
+		return bD(bE("lvl", int32(rapid.IntRange(0, 3).Draw(t, tag+"l"))), bE("x", int32(rapid.IntRange(0, 9).Draw(t, tag+"x"))))
+	}
+	items := bson.A{}
+	for k := 0; k < rapid.IntRange(0, 3).Draw(t, "rni"); k++ {
+		items = append(items, sub("rit"))
+	}
+	d := bD(
+		bE("_id", int32(id)),
+		bE("lvl", int32(rapid.IntRange(0, 3).Draw(t, "rtopl"))),
+		bE("tag", int32(rapid.IntRange(0, 9).Draw(t, "rtag"))),
+		bE("items", items),
+		bE("nested", sub("rnest")),
+	)
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genRedactStage(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 6).Draw(t, "rinvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("$redact", "$lvl")),    // returns an int → 17053
+			bD(bE("$redact", "keepish")), // returns a non-sentinel string → 17053
+			bD(bE("$redact", int32(1))),  // returns 1 → 17053
+		}).Draw(t, "rbad")
+	}
+	thr := int32(rapid.IntRange(0, 3).Draw(t, "rthr"))
+	switch rapid.IntRange(0, 2).Draw(t, "rform") {
+	case 0:
+		return bD(bE("$redact", bD(bE("$cond", bson.A{bD(bE("$eq", bson.A{"$lvl", thr})), "$$PRUNE", "$$DESCEND"}))))
+	case 1:
+		return bD(bE("$redact", bD(bE("$cond", bson.A{bD(bE("$lt", bson.A{"$lvl", thr})), "$$PRUNE", "$$KEEP"}))))
+	default:
+		return bD(bE("$redact", bD(bE("$cond", bson.A{bD(bE("$gte", bson.A{"$lvl", thr})), "$$DESCEND", "$$KEEP"}))))
+	}
+}
+
+// TestDiffRedactRapid: a random $redact over nested documents must agree with the oracle exactly.
+func TestDiffRedactRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		if n := rapid.IntRange(0, 6).Draw(t, "ndocs"); n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genRedactDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genRedactStage(t)}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

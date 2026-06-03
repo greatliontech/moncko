@@ -34,6 +34,10 @@ normally; only their *correlated* variant is deferred:
   builds a value tree, then `parseGroup`); `$bucketAuto` evaluates `groupBy` and the output
   accumulators directly. Threading the cell through their bespoke desugar/accumulator construction is
   separable work.
+- **`$redact`** — parses its expression with its OWN `expr.Vars` cell (the `$$DESCEND`/`$$PRUNE`/
+  `$$KEEP` sentinels). Correlation would require composing the outer `let` cell with that redact cell;
+  until then a `$$outerVar` in a redact expression would fail parse (17276), so the whole stage
+  loud-fails inside a correlated sub-pipeline.
 
 The no-expression stages (`$sort`/`$limit`/`$skip`/`$count`/`$unset`/`$unwind`) cannot reference
 `$$var`, so they are unaffected and run normally in a correlated sub-pipeline.

@@ -20,12 +20,24 @@ type Expr interface {
 	isExpr()
 }
 
-// EvalCtx is the evaluation environment: the root document ($$ROOT / $$CURRENT), $$NOW, and the
-// user-variable scope chain.
+// EvalCtx is the evaluation environment: the root document ($$ROOT), the current document ($$CURRENT
+// and bare field paths), $$NOW, and the user-variable scope chain. Current is nil for every ordinary
+// stage (where $$CURRENT ≡ $$ROOT ≡ the input document); only $redact rebinds it, descending $$CURRENT
+// through sub-documents while $$ROOT stays the top-level document.
 type EvalCtx struct {
-	Root *value.Document
-	Now  value.Value
-	vars *scope
+	Root    *value.Document
+	Current *value.Document
+	Now     value.Value
+	vars    *scope
+}
+
+// current is the document a bare field path / $$CURRENT resolves against — Current when $redact has
+// rebound it, else Root.
+func (c *EvalCtx) current() *value.Document {
+	if c.Current != nil {
+		return c.Current
+	}
+	return c.Root
 }
 
 type scope struct {

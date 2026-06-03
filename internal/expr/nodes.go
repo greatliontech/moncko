@@ -58,7 +58,9 @@ func (f *fieldPath) Optimize() (Expr, error) {
 func (f *fieldPath) Eval(c *EvalCtx) (value.Value, error) {
 	var base value.Value
 	switch f.variable {
-	case "", "CURRENT", "ROOT":
+	case "", "CURRENT":
+		base = c.current()
+	case "ROOT":
 		base = c.Root
 	case "REMOVE":
 		return value.Missing{}, nil

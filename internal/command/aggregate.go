@@ -120,6 +120,7 @@ var implementedStages = map[string]bool{
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
+	"$redact": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -133,6 +134,7 @@ var implementedStages = map[string]bool{
 // $unwind) cannot reference $$var and so never diverge.
 var correlatedUnsupported = map[string]bool{
 	"$unionWith": true, "$facet": true, "$lookup": true, "$graphLookup": true, "$bucket": true, "$bucketAuto": true,
+	"$redact": true,
 }
 
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
@@ -278,6 +280,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseSortByCount(spec)
 	case "$sample":
 		return parseSample(spec)
+	case "$redact":
+		return parseRedact(spec)
 	case "$bucket":
 		return parseBucket(spec)
 	case "$bucketAuto":
@@ -1314,7 +1318,6 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$redact":    true,
 	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
