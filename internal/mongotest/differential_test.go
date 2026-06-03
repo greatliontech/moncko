@@ -8428,3 +8428,65 @@ func TestDiffConvertBinRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// genHashOperand draws the argument expression for $toHashedIndexKey over the inserted field "v": the
+// field path itself, a missing field (→ null hash), $$ROOT (the whole document), an array operand (a
+// two-element array value — parseOperand treats it as ONE value, never an argument list), an object
+// literal operand, and a nested operator. These exercise the recursive walk over every value kind plus
+// the squash, and confirm the no-arity-check operand parse.
+func genHashOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "op") {
+	case 0:
+		return "$v"
+	case 1:
+		return "$nope" // missing → hashed as null
+	case 2:
+		return "$$ROOT"
+	case 3:
+		return bson.A{"$v", "$v"} // a single array value to hash, not two arguments
+	case 4:
+		return bD(bE("a", "$v"), bE("b", "$nope")) // object literal: a missing sub-field is dropped
+	default:
+		return bD(bE("$ifNull", bson.A{"$nope", "$v"})) // nested operator operand
+	}
+}
+
+// TestDiffToHashedIndexKeyRapid: $toHashedIndexKey (BSONElementHasher::hash64, seed 0) over the full
+// spread of stored value kinds must agree with the oracle. The SBE arm ($project) compares the emitted
+// NumberLong byte-for-byte — the exact hash. The classic arm (find with $expr) compares the hash to a
+// random int64 threshold so the match set depends on the exact hash, exercising the classic engine path
+// and confirming both mongod engines (and moncko's single engine) compute the same value.
+func TestDiffToHashedIndexKeyRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			d.Set("v", genValue(2).Draw(t, "v"))
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		// SBE: $project the exact hash.
+		operand := genHashOperand(t)
+		pipe := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", bD(bE("$toHashedIndexKey", operand))))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipe), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+
+		// Classic: find with $expr comparing the hash to a random threshold (match set depends on the value).
+		cmpOp := rapid.SampledFrom([]string{"$lt", "$lte", "$gt", "$gte", "$eq", "$ne"}).Draw(t, "cmp")
+		thr := rapid.SampledFrom([]int64{0, math.MinInt64, math.MaxInt64,
+			rapid.Int64().Draw(t, "thr_rand"), 2338878944348059895}).Draw(t, "thr")
+		filter := bson.D{bE("$expr", bD(bE(cmpOp, bson.A{bD(bE("$toHashedIndexKey", "$v")), thr})))}
+		compareResults(t, runFind(t, b.oracle, coll, filter), runFind(t, b.moncko, coll, filter))
+	})
+}

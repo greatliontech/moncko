@@ -190,6 +190,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSingleArg("$tsSecond", tsSecondOf)(rv, pc)
 	case "$tsIncrement":
 		return parseSingleArg("$tsIncrement", tsIncrementOf)(rv, pc)
+	case "$toHashedIndexKey":
+		return parseToHashedIndexKey(rv, pc)
 	case "$convert":
 		return parseConvert(rv, pc)
 	case "$toString":
@@ -952,10 +954,9 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"dateFromString":   true,
-	"expr":             true,
-	"function":         true,
-	"meta":             true,
-	"rand":             true,
-	"toHashedIndexKey": true,
+	"dateFromString": true,
+	"expr":           true,
+	"function":       true,
+	"meta":           true,
+	"rand":           true,
 }
