@@ -164,6 +164,18 @@ const (
 	CodeBucketAutoUnknownArg  Code = 40245 // unrecognized option to $bucketAuto
 	CodeBucketAutoMissing     Code = 40246 // $bucketAuto requires 'groupBy' and 'buckets'
 
+	// $graphLookup (document_source_graph_lookup.cpp). A per-input-document breadth-first transitive
+	// closure over the foreign collection. The spec-not-object / missing-or-non-string 'from' / invalid
+	// startWith ride CodeFailedToParse (9) and the expr parse codes.
+	CodeGraphLookupMaxDepthNum     Code = 40100 // maxDepth must be numeric
+	CodeGraphLookupMaxDepthNeg     Code = 40101 // maxDepth requires a nonnegative argument
+	CodeGraphLookupMaxDepthInt     Code = 40102 // maxDepth could not be represented as a long long
+	CodeGraphLookupFieldString     Code = 40103 // connectFromField/connectToField/as/depthField must be a string
+	CodeGraphLookupUnknownArg      Code = 40104 // unknown argument to $graphLookup
+	CodeGraphLookupMissingRequired Code = 40105 // requires from/as/startWith/connectFromField/connectToField
+	CodeGraphLookupRestrictObject  Code = 40185 // restrictSearchWithMatch must be an object
+	CodeGraphLookupForeignNoID     Code = 40271 // a foreign document is missing _id (needed for de-duplication)
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

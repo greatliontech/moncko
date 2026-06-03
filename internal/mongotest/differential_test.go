@@ -5959,6 +5959,161 @@ func TestDiffLookupPipelineRapid(t *testing.T) {
 	})
 }
 
+// --- $graphLookup differential. Per input document, a breadth-first transitive closure over a foreign
+// "graph" collection: startWith ("$start") seeds the frontier, each round matches foreign docs whose
+// connectToField "v" is in the frontier, and their connectFromField "link" (possibly an array →
+// multi-edge) seeds the next round; visited docs (dedup by _id) collect into "g". v/link/start range
+// over int / array / null / absent, over a small label space (0..3) so small collections form dense
+// graphs with cycles and diamonds. Exercises maxDepth (incl. 0), depthField, and restrictSearchWithMatch.
+// mongod assembles "g" from an unordered map, so its element ORDER is unspecified (testing.md §5): both
+// results are normalized by sorting "g" by element _id before comparison (the first-discovery depth is
+// order-independent, so depthField stays exact). Parse errors: spec non-object (9), maxDepth
+// non-numeric/negative/non-integral (40100/40101/40102), non-string field (40103), unknown arg (40104),
+// missing required (40105), restrict non-object (40185). ---
+
+func genGraphForeignDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)), bE("v", int32(rapid.IntRange(0, 3).Draw(t, "gfv"))))
+	switch rapid.IntRange(0, 4).Draw(t, "gflk") { // link = connectFromField (the out-edges)
+	case 0:
+		// absent
+	case 1:
+		d = append(d, bE("link", nil))
+	case 2:
+		d = append(d, bE("link", bson.A{int32(rapid.IntRange(0, 3).Draw(t, "gfla")), int32(rapid.IntRange(0, 3).Draw(t, "gflb"))}))
+	default:
+		d = append(d, bE("link", int32(rapid.IntRange(0, 3).Draw(t, "gflv"))))
+	}
+	d = append(d, bE("flag", rapid.Bool().Draw(t, "gff"))) // for restrictSearchWithMatch
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genGraphMainDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 4).Draw(t, "gms") { // start = the startWith seed
+	case 0:
+		// absent → startWith "$start" yields missing
+	case 1:
+		d = append(d, bE("start", nil))
+	case 2:
+		d = append(d, bE("start", bson.A{int32(rapid.IntRange(0, 3).Draw(t, "gmsa")), int32(rapid.IntRange(0, 3).Draw(t, "gmsb"))}))
+	default:
+		d = append(d, bE("start", int32(rapid.IntRange(0, 3).Draw(t, "gmsv"))))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func genGraphLookupStage(t *rapid.T, foreign string) bson.D {
+	if rapid.IntRange(0, 7).Draw(t, "ginvalid") == 0 {
+		base := func(extra ...bson.E) bson.D {
+			d := bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("connectToField", "v"), bE("as", "g"))
+			return append(d, extra...)
+		}
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("$graphLookup", int32(5))), // not object → 9
+			bD(bE("$graphLookup", bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("as", "g")))),                                 // missing connectToField → 40105
+			bD(bE("$graphLookup", base(bE("maxDepth", "x")))),                                                                                                         // maxDepth non-numeric → 40100
+			bD(bE("$graphLookup", base(bE("maxDepth", int32(-1))))),                                                                                                   // maxDepth negative → 40101
+			bD(bE("$graphLookup", base(bE("maxDepth", 1.5)))),                                                                                                         // maxDepth non-integral → 40102
+			bD(bE("$graphLookup", bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("connectToField", int32(5)), bE("as", "g")))), // connectToField not string → 40103
+			bD(bE("$graphLookup", base(bE("bad", int32(1))))),                                                                                                         // unknown arg → 40104
+			bD(bE("$graphLookup", base(bE("restrictSearchWithMatch", int32(5))))),                                                                                     // restrict non-object → 40185
+		}).Draw(t, "gbad")
+	}
+	gl := bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("connectToField", "v"), bE("as", "g"))
+	if rapid.Bool().Draw(t, "gmaxdepth") {
+		gl = append(gl, bE("maxDepth", int64(rapid.IntRange(0, 3).Draw(t, "gmd"))))
+	}
+	if rapid.Bool().Draw(t, "gdepthfield") {
+		gl = append(gl, bE("depthField", "d"))
+	}
+	switch rapid.IntRange(0, 2).Draw(t, "grestrict") {
+	case 1:
+		gl = append(gl, bE("restrictSearchWithMatch", bD(bE("flag", bD(bE("$ne", true))))))
+	case 2:
+		gl = append(gl, bE("restrictSearchWithMatch", bD(bE("v", bD(bE("$lt", int32(rapid.IntRange(0, 3).Draw(t, "grv"))))))))
+	}
+	return bD(bE("$graphLookup", gl))
+}
+
+// graphElemID returns a "g" element's _id for normalization (all foreign _ids are int32 here).
+func graphElemID(v value.Value) value.Value {
+	if doc, ok := v.(*value.Document); ok {
+		if id, ok := doc.Get("_id"); ok {
+			return id
+		}
+	}
+	return value.Null{}
+}
+
+// normalizeGraphResults sorts each result document's asField array by element _id, so the comparison
+// is order-insensitive over the array mongod assembles in unspecified order.
+func normalizeGraphResults(r findResult, asField string) {
+	if r.failed {
+		return
+	}
+	for i, raw := range r.docs {
+		d, err := value.FromRaw(raw)
+		if err != nil {
+			continue
+		}
+		av, ok := d.Get(asField)
+		arr, isArr := av.(value.Array)
+		if !ok || !isArr {
+			continue
+		}
+		sorted := append(value.Array{}, arr...)
+		slices.SortStableFunc(sorted, func(x, y value.Value) int { return value.Compare(graphElemID(x), graphElemID(y)) })
+		d.Set(asField, sorted)
+		if out, err := d.ToRaw(); err == nil {
+			r.docs[i] = out
+		}
+	}
+}
+
+// TestDiffGraphLookupRapid: a random $graphLookup over two reused collections must agree with the
+// oracle on the transitive-closure output (sorted by _id for the unspecified array order) and the
+// parse errors.
+func TestDiffGraphLookupRapid(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, main)
+		clearColl(t, b, foreign)
+		if nMain := rapid.IntRange(0, 4).Draw(t, "nmain"); nMain > 0 {
+			docs := make([]bson.Raw, nMain)
+			for i := range docs {
+				docs[i] = genGraphMainDoc(t, i)
+			}
+			insertBoth(t, b, main, docs)
+		}
+		if nForeign := rapid.IntRange(0, 6).Draw(t, "nfor"); nForeign > 0 {
+			docs := make([]bson.Raw, nForeign)
+			for i := range docs {
+				docs[i] = genGraphForeignDoc(t, 1000+i)
+			}
+			insertBoth(t, b, foreign, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genGraphLookupStage(t, foreign), bD(bE("$sort", bD(bE("_id", int32(1)))))}
+		cmd := bD(bE("aggregate", main), bE("pipeline", pipeline), bE("cursor", bD()))
+		o := runAggregate(t, b.oracle, cmd)
+		m := runAggregate(t, b.moncko, cmd)
+		normalizeGraphResults(o, "g")
+		normalizeGraphResults(m, "g")
+		compareResultsLogical(t, o, m)
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

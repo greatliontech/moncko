@@ -23,11 +23,13 @@ guard — rather than build an `EvalCtx` without the cell and resolve `$$var` to
 divergence the invariant forbids). At the top level (`pc.vars == nil`) every one of them runs
 normally; only their *correlated* variant is deferred:
 
-- **`$unionWith` / `$facet` / nested `$lookup`** — these embed their own child sub-pipelines. Faithful
-  correlation requires the outer `let` vars to remain visible inside the nested sub-pipeline (mongod's
-  scopes nest), i.e. threading the cell through `parseUnionWith`/`parseFacet`/`parseLookup` into their
-  recursive `parsePipeline`, plus deciding how a nested `$lookup`'s own `let` composes with the outer
-  scope. A distinct nested-scope feature, not a one-line thread.
+- **`$unionWith` / `$facet` / nested `$lookup` / `$graphLookup`** — these embed their own child
+  sub-pipeline or traversal. Faithful correlation requires the outer `let` vars to remain visible inside
+  the nested context (mongod's scopes nest), i.e. threading the cell through `parseUnionWith`/
+  `parseFacet`/`parseLookup` into their recursive `parsePipeline` and through `parseGraphLookup`'s
+  `startWith` (`expr.ParseWith(.., pc.vars)`) + `restrictSearchWithMatch` (`query.ParseInScope`), plus
+  deciding how a nested `$lookup`'s own `let` composes with the outer scope. A distinct nested-scope
+  feature, not a one-line thread.
 - **`$bucket` / `$bucketAuto`** — `$bucket` desugars to a `$group` over a `$switch` (`parseBucket`
   builds a value tree, then `parseGroup`); `$bucketAuto` evaluates `groupBy` and the output
   accumulators directly. Threading the cell through their bespoke desugar/accumulator construction is
