@@ -8174,3 +8174,53 @@ func TestDiffDateToStringRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// genTsFieldV draws a corpus field for $tsSecond/$tsIncrement: a Timestamp (incl. the uint32 extremes),
+// null, or a non-timestamp scalar (→ 5687301/5687302). Missing is the caller omitting the field.
+func genTsFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 6).Draw(t, "tsv") {
+	case 0, 1, 2, 3:
+		return value.Timestamp{T: rapid.Uint32().Draw(t, "T"), I: rapid.Uint32().Draw(t, "I")}
+	case 4:
+		return value.Null{}
+	case 5:
+		return value.Int32(rapid.Int32().Draw(t, "tsi"))
+	default:
+		return value.Datetime(rapid.Int64().Draw(t, "tsd"))
+	}
+}
+
+// TestDiffTsRapid: $tsSecond / $tsIncrement extract a Timestamp's seconds / increment field as a
+// NumberLong; a nullish argument is null and any non-timestamp is 5687301 / 5687302. Must agree with
+// the oracle byte-for-byte.
+func TestDiffTsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			for _, f := range []string{"a", "b"} {
+				if rapid.IntRange(0, 4).Draw(t, "p_"+f) != 0 {
+					d.Set(f, genTsFieldV(t))
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+		op := rapid.SampledFrom([]string{"$tsSecond", "$tsIncrement"}).Draw(t, "op")
+		operand := rapid.SampledFrom([]any{"$a", "$b", "$nope", "$$ROOT"}).Draw(t, "operand")
+		expr := bD(bE(op, operand))
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

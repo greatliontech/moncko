@@ -186,6 +186,10 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseDateTrunc(rv, pc)
 	case "$dateToString":
 		return parseDateToString(rv, pc)
+	case "$tsSecond":
+		return parseSingleArg("$tsSecond", tsSecondOf)(rv, pc)
+	case "$tsIncrement":
+		return parseSingleArg("$tsIncrement", tsIncrementOf)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -937,5 +941,5 @@ var unimplementedExprOps = map[string]bool{
 	"toBool":         true, "toDate": true, "toDecimal": true, "toDouble": true,
 	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
 	"toString": true,
-	"toUUID":   true, "tsIncrement": true, "tsSecond": true,
+	"toUUID":   true,
 }

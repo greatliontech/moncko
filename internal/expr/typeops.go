@@ -74,6 +74,32 @@ func binarySizeOf(v value.Value) (value.Value, error) {
 	}
 }
 
+// tsSecondOf is $tsSecond (ExpressionTsSecond): the seconds (T) field of a BSON Timestamp as a NumberLong;
+// a nullish argument is null, any non-timestamp errors (5687301).
+func tsSecondOf(v value.Value) (value.Value, error) {
+	if isNullish(v) {
+		return value.Null{}, nil
+	}
+	ts, ok := v.(value.Timestamp)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeTsSecondType, " Argument to $tsSecond must be a timestamp, but is %s", typeName(v))
+	}
+	return value.Int64(int64(ts.T)), nil
+}
+
+// tsIncrementOf is $tsIncrement (ExpressionTsIncrement): the increment (I) field of a BSON Timestamp as a
+// NumberLong; a nullish argument is null, any non-timestamp errors (5687302).
+func tsIncrementOf(v value.Value) (value.Value, error) {
+	if isNullish(v) {
+		return value.Null{}, nil
+	}
+	ts, ok := v.(value.Timestamp)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeTsIncrementType, " Argument to $tsIncrement must be a timestamp, but is %s", typeName(v))
+	}
+	return value.Int64(int64(ts.I)), nil
+}
+
 // bsonSizeOf is $bsonSize (ExpressionBsonSize): the serialized BSON size of a document. A nullish argument
 // is null; any non-document errors (31393).
 func bsonSizeOf(v value.Value) (value.Value, error) {

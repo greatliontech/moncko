@@ -311,6 +311,10 @@ const (
 	CodeDateFormatInvalid      Code = 18536 // invalid format character after '%'
 	CodeDateToStringRange      Code = 18537 // a date component is outside the printable range [0, 9999]
 
+	// $tsSecond / $tsIncrement (ExpressionTsSecond / ExpressionTsIncrement): argument is not a timestamp.
+	CodeTsSecondType    Code = 5687301
+	CodeTsIncrementType Code = 5687302
+
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
 	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'
