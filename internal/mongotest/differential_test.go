@@ -6290,15 +6290,17 @@ func genWindowExpMovingAvgDoc(t *rapid.T, id, s int) bson.Raw {
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "emag"))))
 	d.Set("s", value.Int32(int32(s)))
-	switch rapid.IntRange(0, 5).Draw(t, "emaxk") {
+	switch rapid.IntRange(0, 6).Draw(t, "emaxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
 		d.Set("x", value.Null{}) // non-numeric → skipped
 	case 2:
-		d.Set("x", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "emax64"))))
+		d.Set("x", value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "emax64"))))
 	case 3:
-		d.Set("x", value.Double(float64(rapid.IntRange(-200, 200).Draw(t, "emaxf"))/10.0)) // a fractional double
+		d.Set("x", value.Double(float64(rapid.IntRange(-10000000, 10000000).Draw(t, "emaxf"))/7.0)) // a fractional double
+	case 4: // a large int64 (>2^53)
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 58, -(int64(1) << 58), math.MaxInt64}).Draw(t, "emaxb")))
 	default:
 		d.Set("x", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "emax32"))))
 	}
