@@ -5703,6 +5703,106 @@ func TestDiffWindowStdDev(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields bounded-window $stdDevPop/$stdDevSamp (removable executor) ---
+
+// genWindowStdDevBoundedDoc mirrors genWindowStdDevDoc but draws the numeric field x from a SMALL range
+// [-3, 3], so repeated values are common — frequent all-equal windows exercise the removable executor's
+// degenerate path, where the m2 slide's floating error decides between NumberInt 0 and a Double (the
+// non-removable form never produces NumberInt 0). Only finite numerics; missing/null are skipped.
+func genWindowStdDevBoundedDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "sbg"))))
+	d.Set("s", value.Int32(int32(s)))
+	switch rapid.IntRange(0, 5).Draw(t, "sbxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, "sbx64"))))
+	case 3:
+		d.Set("x", value.Double(float64(rapid.IntRange(-3, 3).Draw(t, "sbxd"))))
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "sbx32"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// boundedStdDevSpecs are bounded (removable-executor) document windows — every lower bound is non-unbounded
+// (a position offset or 'current'), so $stdDev runs through the removable WindowFunctionStdDev slide.
+// Single-document windows ([current,current] / [0,0]) and all-equal windows pin the degenerate NumberInt 0
+// (population) and null (sample, adjustedCount 0).
+var boundedStdDevSpecs = []bson.D{
+	bD(bE("documents", bson.A{"current", "current"})),
+	bD(bE("documents", bson.A{0, 0})),
+	bD(bE("documents", bson.A{-1, 0})),
+	bD(bE("documents", bson.A{0, 1})),
+	bD(bE("documents", bson.A{-2, 0})),
+	bD(bE("documents", bson.A{0, 2})),
+	bD(bE("documents", bson.A{-1, 1})),
+	bD(bE("documents", bson.A{-2, 2})),
+	bD(bE("documents", bson.A{1, 3})),
+	bD(bE("documents", bson.A{-3, -1})),
+	bD(bE("documents", bson.A{"current", 2})),
+	bD(bE("documents", bson.A{-1, "current"})),
+}
+
+// TestDiffWindowStdDevBounded: random $stdDevPop/$stdDevSamp over BOUNDED documents windows must agree
+// with the oracle (compareResultsApprox — the std-dev value is irrational, but the degenerate-zero is the
+// exact NumberInt 0 and so its type must match). moncko replays the removable executor's exact add/remove
+// m2 slide, so the floating m2 sign — which decides NumberInt 0 vs Double — matches mongod's. A unique
+// sortBy key makes the windows deterministic; a trailing $sort on _id orders the output.
+func TestDiffWindowStdDevBounded(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowStdDevBoundedDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		spec := bson.D{}
+		if rapid.Bool().Draw(t, "sbpart") {
+			spec = append(spec, bE("partitionBy", "$g"))
+		}
+		dir := 1
+		if rapid.Bool().Draw(t, "sbdesc") {
+			dir = -1
+		}
+		spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+		out := bson.D{}
+		if rapid.Bool().Draw(t, "sbuse_sp") {
+			out = append(out, bE("sp", bD(bE("$stdDevPop", "$x"), bE("window", rapid.SampledFrom(boundedStdDevSpecs).Draw(t, "sbw_sp")))))
+		}
+		if rapid.Bool().Draw(t, "sbuse_ss") || len(out) == 0 {
+			out = append(out, bE("ss", bD(bE("$stdDevSamp", "$x"), bE("window", rapid.SampledFrom(boundedStdDevSpecs).Draw(t, "sbw_ss")))))
+		}
+		spec = append(spec, bE("output", out))
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields $locf (last-observation-carried-forward fill) ---
 
 // genWindowLocfDoc builds a corpus document for the $locf differential: a unique _id, a partition key g,

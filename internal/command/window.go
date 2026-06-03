@@ -24,7 +24,9 @@ import (
 //
 // Implemented so far: the accumulators $sum/$avg/$min/$max/$count/$push, the window endpoints
 // $first/$last, the positional $shift, the rank functions $rank/$denseRank/$documentNumber,
-// $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
+// $stdDevPop/$stdDevSamp (the non-removable Welford recompute for left-unbounded windows, and the
+// faithful removable add/remove slide for bounded windows so the degenerate-zero NumberInt 0 reproduces),
+// the N / top-bottom family
 // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
 // set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the exact
 // nearest-rank $percentile/$median, the left-unbounded exponential moving average $expMovingAvg, the
@@ -365,13 +367,6 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 		default:
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
 		}
-	}
-	// $stdDev over a bounded (removable) window is deferred: mongod's removable executor slides an
-	// incremental sum-of-squares whose floating error decides the degenerate-zero result TYPE (NumberInt
-	// 0 vs the non-removable NumberDouble 0.0), which a fresh recompute cannot reproduce. The
-	// left-unbounded (non-removable) form is byte/type-faithful — docs/issues/setwindowfields-operators.md.
-	if isStdDev(kind) && bounds.lower.kind != bUnbounded {
-		return windowOutput{}, mongoerr.Unimplemented("$setWindowFields " + opName + " over a bounded (removable) window")
 	}
 	return windowOutput{op: kind, input: input, bounds: bounds}, nil
 }
@@ -1307,8 +1302,14 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 	case wopDerivative:
 		return w.windowDerivative(o, part, in, spans)
 	case wopStdDevPop:
+		if removable {
+			return slideRemovableStdDev(in, spans, false), nil
+		}
 		return windowStdDev(in, spans, false), nil
 	case wopStdDevSamp:
+		if removable {
+			return slideRemovableStdDev(in, spans, true), nil
+		}
 		return windowStdDev(in, spans, true), nil
 	case wopCovPop:
 		return windowCovariance(in, spans, false), nil
@@ -1996,9 +1997,8 @@ func windowPush(in []value.Value, spans [][2]int) []value.Value {
 // std-dev ≥2 (else null), and the result is always Double(sqrt(m2/adjusted)) — a single-element
 // population window is Double(0.0). The incremental accumulation order matches mongod's (pure adds in
 // partition order), and the result is compared with a relative tolerance (compareResultsApprox) since the
-// std-dev is irrational. (Bounded/removable windows loud-fail at parse — see parseWindowFunction; a
-// non-finite value would there flip the result to null, which is out of scope for the left-unbounded
-// finite corpus.)
+// std-dev is irrational. (Bounded/removable windows use slideRemovableStdDev instead — their executor
+// diverges; a non-finite value would there flip the result to null, out of scope for the finite corpus.)
 func windowStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
@@ -2026,6 +2026,116 @@ func windowStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {
 		} else {
 			r[j] = value.Double(math.Sqrt(m2 / float64(adjusted)))
 		}
+	}
+	return r
+}
+
+// removableStdDev is the removable (bounded-window) $stdDev state — a faithful port of
+// WindowFunctionStdDev (window_function_stddev.h): two DoubleDoubleSummations (_sum and _m2) slid by an
+// incremental add/remove update, plus a value count and a non-finite count. Unlike the non-removable
+// Welford recompute (windowStdDev), the floating error of the m2 slide decides the degenerate-zero result
+// TYPE (NumberInt 0 vs a Double), so the exact slide is replayed; getValue mutates (resets _m2) in the
+// degenerate case — a side effect that persists into the next window's slide.
+type removableStdDev struct {
+	sum       value.DoubleDoubleSum
+	m2        value.DoubleDoubleSum
+	isSamp    bool
+	count     int64
+	nonfinite int
+}
+
+func (s *removableStdDev) add(v value.Value)    { s.update(v, 1) }
+func (s *removableStdDev) remove(v value.Value) { s.update(v, -1) }
+
+// update applies value v with quantity q (+1 add, -1 remove), mirroring WindowFunctionStdDev::update: a
+// non-numeric is ignored; a non-finite double is diverted to the non-finite count; the first value only
+// seeds _sum; removing the last value resets everything; otherwise the incremental sum/m2 are slid (the
+// denominator count·(count∓1) is computed in int64, then to double, to match mongod's promotion).
+func (s *removableStdDev) update(v value.Value, q int) {
+	if !value.IsNumeric(v) {
+		return
+	}
+	if d, ok := v.(value.Double); ok && (math.IsNaN(float64(d)) || math.IsInf(float64(d), 0)) {
+		s.nonfinite += q
+		s.count += int64(q)
+		return
+	}
+	if s.count == 0 { // the first value is always an add; it only seeds _sum
+		s.count++
+		s.sum.AddDouble(value.CoerceToDouble(v))
+		return
+	}
+	if s.count+int64(q) == 0 { // removing the last value empties the window
+		s.sum, s.m2 = value.DoubleDoubleSum{}, value.DoubleDoubleSum{}
+		s.count, s.nonfinite = 0, 0
+		return
+	}
+	x := float64(s.count)*value.CoerceToDouble(v) - s.sum.GetDouble()
+	s.count += int64(q)
+	s.sum.AddDouble(value.CoerceToDouble(v) * float64(q))
+	s.m2.AddDouble(x * x * float64(q) / float64(s.count*(s.count-int64(q))))
+}
+
+// getValue reads the running std-dev (WindowFunctionStdDev::getValue): a non-finite value in the window
+// yields null, a sample std-dev needs ≥2 values, and a negative m2 (floating error) or a single-element
+// population std-dev is the degenerate zero — NumberInt 0, resetting _m2 (mongod's in-getValue side
+// effect). Otherwise it is Double(sqrt(m2/adjusted)).
+func (s *removableStdDev) getValue() value.Value {
+	if s.nonfinite > 0 {
+		return value.Null{}
+	}
+	adjusted := s.count
+	if s.isSamp {
+		adjusted = s.count - 1
+	}
+	if adjusted <= 0 {
+		return value.Null{}
+	}
+	if sq := s.m2.GetDouble(); sq < 0 || (!s.isSamp && s.count == 1) {
+		s.m2 = value.DoubleDoubleSum{} // mongod resets _m2 in the degenerate branch
+		return value.Int32(0)
+	}
+	return value.Double(math.Sqrt(s.m2.GetDouble() / float64(adjusted)))
+}
+
+// slideRemovableStdDev computes $stdDevPop/$stdDevSamp over each BOUNDED (removable) window by replaying
+// mongod's removable executor's exact add-then-remove slide (the same sequence slideRemovableSum replays),
+// so the incremental _sum/_m2 DoubleDoubleSummations are byte-identical to mongod's — which is what makes
+// the degenerate-zero NumberInt 0 (vs the non-removable Double 0.0) reproduce. A left-unbounded window
+// uses windowStdDev (the non-removable Welford recompute) instead.
+func slideRemovableStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	acc := &removableStdDev{isSamp: samp}
+	var fifo []value.Value
+	prevA, prevB := 0, -1
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		switch {
+		case a > b: // window became empty — remove everything still in it
+			for len(fifo) > 0 {
+				acc.remove(fifo[0])
+				fifo = fifo[1:]
+			}
+			prevA, prevB = 0, -1
+		case prevA > prevB: // previous window was empty — add the whole [a, b]
+			for k := a; k <= b; k++ {
+				acc.add(in[k])
+				fifo = append(fifo, in[k])
+			}
+			prevA, prevB = a, b
+		default: // add the entered right (prevB, b], then remove the exited left [prevA, a)
+			for k := prevB + 1; k <= b; k++ {
+				acc.add(in[k])
+				fifo = append(fifo, in[k])
+			}
+			for k := prevA; k < a && len(fifo) > 0; k++ {
+				acc.remove(fifo[0])
+				fifo = fifo[1:]
+			}
+			prevA, prevB = a, b
+		}
+		r[j] = acc.getValue()
 	}
 	return r
 }

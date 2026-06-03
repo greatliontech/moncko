@@ -1,8 +1,8 @@
-# $setWindowFields — deferred window operators, range windows, decimal sums
+# $setWindowFields — decimal sums (residual deferral)
 
-Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
-(bounded-window $stdDev), and "when window $sum/$avg over decimal (or mixed) is exercised" for the
-decimal gap.
+Lands: "when window $sum/$avg over decimal (or mixed) is exercised" — the decimal gap, which resolves
+with `docs/issues/group-sum-double-summation.md`. Every v8.0 window operator and window form is now
+implemented; this issue's only open deferral is decimal `$sum`/`$avg`.
 
 ## Context
 
@@ -10,7 +10,10 @@ decimal gap.
 (strict IDL partitionBy/sortBy/output), partition + within-partition sort, the **documents-based-window**
 accumulators `$sum`/`$avg`/`$min`/`$max`/`$count`/`$push`, the window endpoints `$first`/`$last`, the
 positional `$shift`, the rank functions `$rank`/`$denseRank`/`$documentNumber`,
-`$stdDevPop`/`$stdDevSamp` over left-unbounded windows, the N / top-bottom family
+`$stdDevPop`/`$stdDevSamp` (the non-removable Welford recompute over left-unbounded windows, and the
+faithful removable add/remove m2 slide over bounded windows so the degenerate-zero `NumberInt 0` —
+distinct from the non-removable `Double 0.0` — reproduces, `window_function_stddev.h`), the N / top-bottom
+family
 `$minN`/`$maxN`/`$firstN`/`$lastN`/`$top`/`$bottom`/`$topN`/`$bottomN` (reusing the `$group`
 accumulator machinery, with window functions' classic `validateN` codes), and
 `$covariancePop`/`$covarianceSamp` (all window forms — covariance's `getValue` is shared by both
@@ -46,27 +49,21 @@ removable executors reduce to one diff over the span). Differentially verified b
 `TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
 `TestDiffWindowTopBottom`, `TestDiffWindowCovariance`, `TestDiffWindowLocf`,
 `TestDiffWindowLinearFill`, `TestDiffWindowAddToSet`, `TestDiffWindowPercentile`,
-`TestDiffWindowExpMovingAvg`, `TestDiffWindowIntegralDerivative`, and `TestDiffWindowRangeUnit`.
+`TestDiffWindowExpMovingAvg`, `TestDiffWindowIntegralDerivative`, `TestDiffWindowRangeUnit`, and
+`TestDiffWindowStdDevBounded`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
 All v8.0 window operators and both window forms (documents and range, including the time-`unit` range)
-are now implemented; the loud-fail (115) surface is the bounded-window `$stdDev` form and decimal
-`$sum`/`$avg`. (A name outside `validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window
-function — is mongod's FailedToParse 9 "Unrecognized window function", matched exactly.)
+are now implemented; the only loud-fail (115) surface is decimal `$sum`/`$avg`. (A name outside
+`validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
+"Unrecognized window function", matched exactly.)
 
-1a. **Bounded-window `$stdDevPop`/`$stdDevSamp`.** Only the left-unbounded (non-removable) form is
-   implemented. A bounded (removable) window loud-fails 115 (`parseWindowFunction`): mongod's removable
-   `WindowFunctionStdDev` slides an incremental sum-of-squares whose floating error decides the
-   degenerate-zero result *type* (`NumberInt 0` vs the non-removable `NumberDouble 0.0`), which a fresh
-   recompute cannot reproduce — it needs the faithful incremental add/remove slide (as `removableSum`
-   does for `$sum`).
-
-3. **Decimal window `$sum`/`$avg`.** A decimal input reaching `$sum`/`$avg` loud-fails 115
+1. **Decimal window `$sum`/`$avg`.** A decimal input reaching `$sum`/`$avg` loud-fails 115
    (`guardNoDecimal`), as `$group`'s decimal summation is deferred
    (`docs/issues/group-sum-double-summation.md`). The non-decimal int/long/double total is byte-exact.
 
-4. **Cross-type tie-break of window `$min`/`$max` (latent, untested).** When two window inputs are
+2. **Cross-type tie-break of window `$min`/`$max` (latent, untested).** When two window inputs are
    value-equal but byte-different (e.g. `Int32(5)` vs `Int64(5)`), the kept representative is
    executor-dependent: the removable (bounded) executor's `std::multiset` keeps `$min`=first /
    `$max`=last inserted, while the non-removable (left-unbounded) executor's classic `AccumulatorMinMax`
@@ -75,7 +72,7 @@ function — is mongod's FailedToParse 9 "Unrecognized window function", matched
    keep-first, max keep-last) is not differentially pinned for that case (it is immaterial whenever
    value-equality implies byte-equality).
 
-5. **Window `$percentile` with `p == 1.0` (oracle bug, excluded from the differential).** moncko returns
+3. **Window `$percentile` with `p == 1.0` (oracle bug, excluded from the differential).** moncko returns
    the spec-correct maximum for `p == 1.0` (`percentileRank`: `p>=1 → n-1`). The pinned `mongo:8.0`
    release (digest `b3f7ad20…`) computes the window percentile via `computeTrueRank` **without** the
    `p>=1.0 → n-1` guard that landed later on the `v8.0` branch, so `p == 1.0` advances one past the end of
@@ -85,14 +82,14 @@ function — is mongod's FailedToParse 9 "Unrecognized window function", matched
 
 ## Demonstrated fault
 
-`{$stdDevPop: "$x", window: {documents: [-1, 0]}}` (a bounded `$stdDev`) and a `$sum`/`$avg` over a
-`NumberDecimal` field run on mongod but are CommandNotSupported (115) on moncko — the remaining loud-fail
-surface. Every implemented operator and window form is verified by the `TestDiffWindow*` differentials.
+A `$sum`/`$avg` over a `NumberDecimal` field runs on mongod but is CommandNotSupported (115) on moncko —
+the only remaining loud-fail surface (it rides `docs/issues/group-sum-double-summation.md`). Every
+implemented operator and window form is verified by the `TestDiffWindow*` differentials.
 
 ## Resolution
 
-As each chunk lands its operators / window forms, move them from the loud-fail path into
-`implementedWindowOps` (and add the range executors / `$stdDev` removable state / rank machinery / N
-states), extend `TestDiffWindowFields` (and add the cross-type tie probe and the range/`$stdDev` approx
-compares), and trim this issue's deferred list. The decimal gap resolves with
-`group-sum-double-summation.md`. Delete this issue once the surface is empty.
+All operators and window forms have landed (each in `implementedWindowOps` with its executor, verified by
+a `TestDiffWindow*` differential). The sole remaining deferral — decimal window `$sum`/`$avg` — resolves
+with `group-sum-double-summation.md`: when that lands, drop `guardNoDecimal` and delete this issue (the
+cross-type tie-break and the `p == 1.0` oracle-bug notes are latent-test observations, not loud-fails, and
+move to a code comment if this file is deleted before the decimal gap closes).
