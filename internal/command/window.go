@@ -31,12 +31,12 @@ import (
 // trapezoidal $integral and endpoint-slope $derivative (with an optional time unit over a Date sortBy),
 // the carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
 // interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
-// documents-based AND numeric range-based windows. Every op is driven off the per-document window index
-// span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
+// documents-based AND numeric/time range-based windows. Every op is driven off the per-document window
+// index span (windowSpans), position-based for documents bounds and value-based for range bounds (a time
+// 'unit' range computes its boundaries with calendar dateAdd over a Date sortBy), so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
-// span) and the recompute logic are shared. The remaining v8.0 window operators, range windows with a
-// time unit, and bounded-window $stdDev are recognized and loud-fail (CommandNotSupported 115) rather
-// than silently approximate — docs/issues/setwindowfields-operators.md.
+// span) and the recompute logic are shared. The remaining loud-fail (CommandNotSupported 115) surface is
+// the bounded-window $stdDev form and decimal $sum/$avg — docs/issues/setwindowfields-operators.md.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
 	sortLess      func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
@@ -111,7 +111,8 @@ type winBound struct {
 }
 
 type docWindowBounds struct {
-	isRange      bool // false: documents (position) bounds; true: range (sortBy-value) bounds
+	isRange      bool   // false: documents (position) bounds; true: range (sortBy-value) bounds
+	unit         string // range+unit time window: the time unit (empty = numeric range or documents)
 	lower, upper winBound
 }
 
@@ -891,16 +892,16 @@ func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]
 	return r, nil
 }
 
-// parseWindowBounds parses a window function's 'window' argument into document-based bounds
-// (window_bounds.cpp WindowBounds::parse). Range-based bounds (range:[…][, unit]) are recognized but
-// loud-fail (115) in chunk 1 — docs/issues/setwindowfields-operators.md.
+// parseWindowBounds parses a window function's 'window' argument into document-based or range-based
+// bounds (window_bounds.cpp WindowBounds::parse). Range-based bounds are by sortBy value; the time form
+// {range: [...], unit: ...} computes its boundaries with calendar dateAdd over a Date sortBy.
 func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 	argObj, ok := rv.DocumentOK()
 	if !ok {
 		return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field must be an object")
 	}
 	elems, _ := bson.Raw(argObj).Elements()
-	var docsRV, rangeRV bson.RawValue
+	var docsRV, rangeRV, unitRV bson.RawValue
 	var haveDocs, haveRange, haveUnit bool
 	for _, e := range elems {
 		switch e.Key() {
@@ -909,7 +910,7 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 		case "range":
 			rangeRV, haveRange = e.Value(), true
 		case "unit":
-			haveUnit = true
+			unitRV, haveUnit = e.Value(), true
 		}
 	}
 	if haveDocs && haveRange {
@@ -925,7 +926,7 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 		return defaultDocBounds(), nil
 	}
 	if haveRange {
-		return parseRangeBounds(rangeRV, haveUnit, len(elems), si)
+		return parseRangeBounds(rangeRV, unitRV, haveUnit, len(elems), si)
 	}
 	// document-based bounds
 	if len(elems) != 1 {
@@ -953,30 +954,53 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 	return bounds, nil
 }
 
-// parseRangeBounds parses range-based window bounds {range: [lo, hi]} (window_bounds.cpp RangeBased).
-// The time form {range: [...], unit: ...} is deferred (loud-fail 115) — it needs calendar arithmetic
-// over Date sortBy values. A numeric range requires a single ascending sortBy field (5339902/8947401).
-func parseRangeBounds(rangeRV bson.RawValue, haveUnit bool, nFields int, si sortInfo) (docWindowBounds, error) {
-	if haveUnit {
-		return docWindowBounds{}, mongoerr.Unimplemented("$setWindowFields range-based window with a time unit")
-	}
-	if nFields != 1 {
-		return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field that specifies range cannot have other fields besides 'unit'")
-	}
+// parseRangeBounds parses range-based window bounds {range: [lo, hi][, unit]} (window_bounds.cpp
+// RangeBased). A numeric range (no unit) takes numeric (possibly fractional) offsets; the time form
+// {range: [...], unit: ...} takes INTEGER offsets and a unit (any unit, including the calendar months/
+// years — parseTimeUnit, unlike $integral/$derivative's week-or-smaller restriction), and its boundaries
+// are computed with calendar dateAdd over a Date sortBy at runtime. Both require a single ascending sortBy
+// field (5339902/8947401).
+func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int, si sortInfo) (docWindowBounds, error) {
 	lo, hi, err := unpackBoundPair(rangeRV)
 	if err != nil {
 		return docWindowBounds{}, err
 	}
-	lower, err := parseRangeBound(lo)
-	if err != nil {
-		return docWindowBounds{}, err
-	}
-	upper, err := parseRangeBound(hi)
-	if err != nil {
-		return docWindowBounds{}, err
-	}
-	if err := checkRangeBoundsForward(lower, upper); err != nil {
-		return docWindowBounds{}, err
+	var lower, upper winBound
+	unit := ""
+	if haveUnit {
+		if nFields != 2 { // {range, unit} only
+			return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field that specifies unit cannot have other fields besides 'range'")
+		}
+		if unitRV.Type != bson.TypeString {
+			return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'unit' must be a string")
+		}
+		if lower, err = parseRangeBoundInt(lo); err != nil {
+			return docWindowBounds{}, err
+		}
+		if upper, err = parseRangeBoundInt(hi); err != nil {
+			return docWindowBounds{}, err
+		}
+		if err := checkRangeBoundsForward(lower, upper); err != nil {
+			return docWindowBounds{}, err
+		}
+		u := unitRV.StringValue()
+		if !expr.IsTimeUnit(u) {
+			return docWindowBounds{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "unknown time unit value: %s", u)
+		}
+		unit = u
+	} else {
+		if nFields != 1 {
+			return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field that specifies range cannot have other fields besides 'unit'")
+		}
+		if lower, err = parseRangeBound(lo); err != nil {
+			return docWindowBounds{}, err
+		}
+		if upper, err = parseRangeBound(hi); err != nil {
+			return docWindowBounds{}, err
+		}
+		if err := checkRangeBoundsForward(lower, upper); err != nil {
+			return docWindowBounds{}, err
+		}
 	}
 	if !si.present || !si.single {
 		return docWindowBounds{}, mongoerr.New(mongoerr.CodeWindowRangeNeedsSort, "Range-based bounds require sortBy a single field")
@@ -984,7 +1008,35 @@ func parseRangeBounds(rangeRV bson.RawValue, haveUnit bool, nFields int, si sort
 	if !si.ascending {
 		return docWindowBounds{}, mongoerr.New(mongoerr.CodeWindowRangeNeedsAsc, "Range-based bounds require an ascending sortBy")
 	}
-	return docWindowBounds{isRange: true, lower: lower, upper: upper}, nil
+	return docWindowBounds{isRange: true, unit: unit, lower: lower, upper: upper}, nil
+}
+
+// parseRangeBoundInt parses one time-range bound: the string 'unbounded'/'current', or a constant INTEGER
+// offset (window_bounds.cpp parseBound + parseInt — with a unit, fractional offsets are rejected).
+func parseRangeBoundInt(rv bson.RawValue) (winBound, error) {
+	if rv.Type == bson.TypeString {
+		switch rv.StringValue() {
+		case "unbounded":
+			return winBound{kind: bUnbounded}, nil
+		case "current":
+			return winBound{kind: bCurrent}, nil
+		default:
+			return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "Window bounds must be 'unbounded', 'current', or a number.")
+		}
+	}
+	e, err := expr.Parse(rv)
+	if err != nil {
+		return winBound{}, err
+	}
+	cv, isConst := expr.ConstValue(e)
+	if !isConst {
+		return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "Window bounds expression must be a constant.")
+	}
+	n, ok := value.Integral32(cv)
+	if !ok {
+		return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "With 'unit', range-based bounds must be an integer")
+	}
+	return winBound{kind: bNum, v: value.Int32(n)}, nil
 }
 
 // parseRangeBound parses one range bound: the string 'unbounded'/'current', or a constant number
@@ -1298,43 +1350,78 @@ func (w *windowExec) windowSpans(bounds docWindowBounds, part []*windowEntry) ([
 		sv[j] = v
 	}
 	for j := 0; j < m; j++ {
-		spans[j] = rangeSpan(j, sv, bounds)
+		// Per-document sortBy-type check (getEndpointsRangeBased): a 'unit' range needs a Date, a unitless
+		// range a numeric value. (A uniform-type corpus never trips this; it pins the mismatch codes.)
+		if bounds.unit != "" {
+			if !isDateValue(sv[j]) {
+				return nil, mongoerr.Newf(mongoerr.CodeWindowRangeUnitNeedsDate, "Invalid range: Expected the sortBy field to be a Date, but it was %s", valTypeName(sv[j]))
+			}
+		} else {
+			if isDateValue(sv[j]) {
+				return nil, mongoerr.New(mongoerr.CodeWindowRangeNumNeedsUnit, "Invalid range: For windows that involve date or time ranges, a unit must be provided.")
+			}
+			if !value.IsNumeric(sv[j]) {
+				return nil, mongoerr.Newf(mongoerr.CodeWindowRangeNeedsNumber, "Invalid range: Expected the sortBy field to be a number, but it was %s", valTypeName(sv[j]))
+			}
+		}
+		span, err := rangeSpan(j, sv, bounds)
+		if err != nil {
+			return nil, err
+		}
+		spans[j] = span
 	}
 	return spans, nil
 }
 
 // rangeSpan computes the value-based window interval for document j: the first index whose sortBy value
-// is >= vⱼ+lower and the last whose value is <= vⱼ+upper. The sortBy values sv are non-decreasing (the
-// partition is sorted ascending), so a linear scan from each end finds the contiguous interval.
-func rangeSpan(j int, sv []value.Value, bounds docWindowBounds) [2]int {
+// is >= boundary(lower) and the last whose value is <= boundary(upper). The sortBy values sv are
+// non-decreasing (the partition is sorted ascending), so a linear scan from each end finds the contiguous
+// interval. The boundary is vⱼ+offset for a numeric range and dateAdd(vⱼ, unit, offset) for a time range.
+func rangeSpan(j int, sv []value.Value, bounds docWindowBounds) ([2]int, error) {
 	m := len(sv)
 	a := 0
 	if bounds.lower.kind != bUnbounded {
-		lowerT := rangeTarget(sv[j], bounds.lower)
+		lowerT, err := rangeTarget(sv[j], bounds.lower, bounds.unit)
+		if err != nil {
+			return [2]int{}, err
+		}
 		for a < m && value.Compare(sv[a], lowerT) < 0 {
 			a++
 		}
 	}
 	b := m - 1
 	if bounds.upper.kind != bUnbounded {
-		upperT := rangeTarget(sv[j], bounds.upper)
+		upperT, err := rangeTarget(sv[j], bounds.upper, bounds.unit)
+		if err != nil {
+			return [2]int{}, err
+		}
 		for b >= 0 && value.Compare(sv[b], upperT) > 0 {
 			b--
 		}
 	}
 	if a > b {
-		return [2]int{0, -1}
+		return [2]int{0, -1}, nil
 	}
-	return [2]int{a, b}
+	return [2]int{a, b}, nil
 }
 
 // rangeTarget returns the boundary value for a range bound relative to the current sortBy value: the
-// value itself for 'current', or value + offset for a numeric bound.
-func rangeTarget(sortVal value.Value, b winBound) value.Value {
+// value itself for 'current', value + offset for a numeric bound, or dateAdd(value, unit, offset) for a
+// time bound (calendar arithmetic over a Date sortBy, in UTC — partition_iterator.cpp).
+func rangeTarget(sortVal value.Value, b winBound, unit string) (value.Value, error) {
 	if b.kind == bCurrent {
-		return sortVal
+		return sortVal, nil
 	}
-	return value.AddNumeric([]value.Value{sortVal, b.v}) // bNum
+	if unit != "" { // bNum offset is an integer (parseRangeBoundInt); sortVal is a Date (windowSpans checked)
+		dt := sortVal.(value.Datetime)
+		off, _ := value.Integral32(b.v)
+		ms, err := expr.DateAddMillis(int64(dt), unit, int64(off))
+		if err != nil {
+			return nil, err
+		}
+		return value.Datetime(ms), nil
+	}
+	return value.AddNumeric([]value.Value{sortVal, b.v}), nil // bNum
 }
 
 // windowRank computes $rank/$denseRank/$documentNumber over a sorted partition (accumulator_rank.cpp).

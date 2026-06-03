@@ -6667,6 +6667,118 @@ func TestDiffWindowRange(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields range windows with a time 'unit' (calendar dateAdd boundaries) ---
+
+// genWindowRangeUnitDoc mirrors genWindowRangeDoc but with a Date sortBy s (passed in, strictly
+// increasing) — the corpus for time-unit range windows. n is the byte-exact $sum/$avg input, v the
+// $min/$max/$push scalar.
+func genWindowRangeUnitDoc(t *rapid.T, id int, sMillis int64) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "ruwg"))))
+	d.Set("s", value.Datetime(sMillis))
+	if rapid.IntRange(0, 3).Draw(t, "ruwnp") != 0 {
+		d.Set("n", genSumInput(t))
+	}
+	if rapid.IntRange(0, 9).Draw(t, "ruwvp") != 0 {
+		d.Set("v", genWindowScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowRangeUnit: time-unit range windows ({range: [lo,hi], unit: U}) over an ascending Date
+// sortBy must agree with the oracle per-document (value-exact, field-order-insensitive — the window is
+// selected by calendar-dateAdd boundaries, so membership and the byte-exact $sum slide depend on moncko's
+// dateAdd matching mongod's). The Date keys are day-spaced with varied gaps and the units span fixed
+// (day/week) and calendar (month/quarter/year) lengths. Error modes pin: the parse codes (fractional/
+// bogus/non-string unit, bounds out of order, an extra window field) and the runtime 5429413 for a
+// unitless range over a Date sortBy.
+func TestDiffWindowRangeUnit(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	unitRangeSpecs := []bson.D{
+		bD(bE("range", bson.A{"unbounded", "unbounded"}), bE("unit", "day")),
+		bD(bE("range", bson.A{"unbounded", "current"}), bE("unit", "week")),
+		bD(bE("range", bson.A{"current", "unbounded"}), bE("unit", "month")),
+		bD(bE("range", bson.A{-1, 1}), bE("unit", "week")),
+		bD(bE("range", bson.A{-2, 0}), bE("unit", "week")),
+		bD(bE("range", bson.A{0, 1}), bE("unit", "month")),
+		bD(bE("range", bson.A{-1, 0}), bE("unit", "month")),
+		bD(bE("range", bson.A{-1, 1}), bE("unit", "month")),
+		bD(bE("range", bson.A{0, 1}), bE("unit", "quarter")),
+		bD(bE("range", bson.A{-1, 0}), bE("unit", "year")),
+		bD(bE("range", bson.A{"current", "current"}), bE("unit", "day")),
+		bD(bE("range", bson.A{-5, 5}), bE("unit", "day")),
+	}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		mode := rapid.IntRange(0, 9).Draw(t, "ruwmode") // 0 badParse, 1 noUnitOnDate, else valid
+		n := rapid.IntRange(1, 8).Draw(t, "ruwndocs")
+		base := int64(1577836800000) // 2020-01-01T00:00:00Z
+		cum := int64(0)
+		docs := make([]bson.Raw, n)
+		for i := 0; i < n; i++ {
+			cum += int64(rapid.IntRange(1, 12).Draw(t, "ruwgap")) // strictly increasing, varied day gaps
+			docs[i] = genWindowRangeUnitDoc(t, i, base+cum*86400000)
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		switch mode {
+		case 0: // parse-error probes
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1.5, 1}), bE("unit", "day")))))))),               // 9 must be an integer
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1}), bE("unit", "fortnight")))))))),           // 9 unknown unit
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1}), bE("unit", 5)))))))),                     // 9 unit not a string
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{2, -2}), bE("unit", "day")))))))),                 // 5339900 bounds out of order
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1}), bE("unit", "day"), bE("bogus", 1)))))))), // 9 unit cannot have other fields besides range
+			}).Draw(t, "ruwbad")
+		case 1: // a unitless range over a Date sortBy parses, then fails at runtime
+			spec = bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1}))))))))
+		default:
+			sp := bson.D{}
+			if rapid.Bool().Draw(t, "ruwpart") {
+				sp = append(sp, bE("partitionBy", "$g"))
+			}
+			sp = append(sp, bE("sortBy", bD(bE("s", 1)))) // range requires an ascending sortBy
+			out := bson.D{}
+			ops := []struct{ name, op, arg string }{
+				{"ws", "$sum", "$n"}, {"wa", "$avg", "$n"}, {"wmn", "$min", "$v"}, {"wmx", "$max", "$v"},
+				{"wp", "$push", "$v"}, {"wc", "$count", ""}, {"wf", "$first", "$v"}, {"wl", "$last", "$v"},
+			}
+			for _, o := range ops {
+				if rapid.Bool().Draw(t, "ruwuse_"+o.name) {
+					var body bson.D
+					if o.op == "$count" {
+						body = bD(bE(o.op, bD()))
+					} else {
+						body = bD(bE(o.op, o.arg))
+					}
+					body = append(body, bE("window", rapid.SampledFrom(unitRangeSpecs).Draw(t, "ruwwin_"+o.name)))
+					out = append(out, bE(o.name, body))
+				}
+			}
+			if len(out) == 0 {
+				out = append(out, bE("wc", bD(bE("$count", bD()), bE("window", rapid.SampledFrom(unitRangeSpecs).Draw(t, "ruwwin0")))))
+			}
+			sp = append(sp, bE("output", out))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields $covariancePop/$covarianceSamp over documents windows ---
 
 // genWindowCovNum draws a finite numeric (int32/int64/finite double, small range) for a covariance

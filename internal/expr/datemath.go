@@ -38,6 +38,26 @@ var timeUnitNames = map[string]timeUnit{
 	"millisecond": unitMillisecond,
 }
 
+// IsTimeUnit reports whether name is a recognized time-unit string (year … millisecond) — the parse-time
+// validation for the $setWindowFields range-based window 'unit', which (unlike $integral/$derivative)
+// accepts any unit, including the calendar units.
+func IsTimeUnit(name string) bool {
+	_, ok := timeUnitNames[name]
+	return ok
+}
+
+// DateAddMillis adds 'amount' of the named time unit to the epoch-millisecond instant 'millis' in UTC,
+// returning the resulting instant — mongod's dateAdd with the default (UTC) timezone, used to compute the
+// boundary of a $setWindowFields range-based window with a time 'unit' (partition_iterator.cpp). The unit
+// is expected to be pre-validated (IsTimeUnit); an unknown unit is FailedToParse.
+func DateAddMillis(millis int64, unitName string, amount int64) (int64, error) {
+	u, ok := timeUnitNames[unitName]
+	if !ok {
+		return 0, mongoerr.Newf(mongoerr.CodeFailedToParse, "unknown time unit value: %s", unitName)
+	}
+	return dateAddUnit(millis, u, amount, time.UTC)
+}
+
 // dayOfWeek is timelib's DayOfWeek: Monday=1 .. Sunday=7.
 type dayOfWeek int
 

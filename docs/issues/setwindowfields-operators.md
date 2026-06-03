@@ -1,8 +1,8 @@
 # $setWindowFields — deferred window operators, range windows, decimal sums
 
 Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
-(bounded-window $stdDev; range+unit (time) windows),
-and "when window $sum/$avg over decimal (or mixed) is exercised" for the decimal gap.
+(bounded-window $stdDev), and "when window $sum/$avg over decimal (or mixed) is exercised" for the
+decimal gap.
 
 ## Context
 
@@ -36,21 +36,24 @@ the time-rate `$integral` (trapezoidal-rule area) and `$derivative` (endpoint sl
 Date sortBy with an optional week-or-smaller time `unit` ($derivative requires explicit window bounds; a
 single-document no-unit `$integral` is the exact `NumberInt 0` per `RemovableSum`'s empty getValue, all other
 results are doubles compared with a relative tolerance — `window_function_integral.cpp` /
-`window_function_exec_derivative.cpp`). Faithful
+`window_function_exec_derivative.cpp`) — over documents-based, numeric range-based, AND **time `unit`
+range** windows (whose boundaries are computed with calendar `dateAdd` over a Date sortBy in UTC —
+`partition_iterator.cpp`; the per-document sortBy type is checked: a unit range needs a Date (5429513), a
+unitless range a numeric value (5429413/5429414)). Faithful
 to mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
 the floating sums via the replayed add-then-remove slide (`removableSum`; the document and range
 removable executors reduce to one diff over the span). Differentially verified by `TestDiffWindowFields`,
 `TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
 `TestDiffWindowTopBottom`, `TestDiffWindowCovariance`, `TestDiffWindowLocf`,
 `TestDiffWindowLinearFill`, `TestDiffWindowAddToSet`, `TestDiffWindowPercentile`,
-`TestDiffWindowExpMovingAvg`, and `TestDiffWindowIntegralDerivative`.
+`TestDiffWindowExpMovingAvg`, `TestDiffWindowIntegralDerivative`, and `TestDiffWindowRangeUnit`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
-All v8.0 window operators are now implemented; the loud-fail (115) surface is the bounded-window
-`$stdDev` form, range windows with a time `unit`, and decimal `$sum`/`$avg`. (A name outside
-`validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
-"Unrecognized window function", matched exactly.)
+All v8.0 window operators and both window forms (documents and range, including the time-`unit` range)
+are now implemented; the loud-fail (115) surface is the bounded-window `$stdDev` form and decimal
+`$sum`/`$avg`. (A name outside `validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window
+function — is mongod's FailedToParse 9 "Unrecognized window function", matched exactly.)
 
 1a. **Bounded-window `$stdDevPop`/`$stdDevSamp`.** Only the left-unbounded (non-removable) form is
    implemented. A bounded (removable) window loud-fails 115 (`parseWindowFunction`): mongod's removable
@@ -58,10 +61,6 @@ All v8.0 window operators are now implemented; the loud-fail (115) surface is th
    degenerate-zero result *type* (`NumberInt 0` vs the non-removable `NumberDouble 0.0`), which a fresh
    recompute cannot reproduce — it needs the faithful incremental add/remove slide (as `removableSum`
    does for `$sum`).
-
-2. **Range windows with a time `unit`.** Numeric range windows `{window: {range: [lo, hi]}}` are
-   implemented (value-based span). The time form `{range: […], unit: …}` loud-fails 115
-   (`parseRangeBounds`) — it needs the timelib-equivalent calendar arithmetic over Date sortBy values.
 
 3. **Decimal window `$sum`/`$avg`.** A decimal input reaching `$sum`/`$avg` loud-fails 115
    (`guardNoDecimal`), as `$group`'s decimal summation is deferred
@@ -86,10 +85,9 @@ All v8.0 window operators are now implemented; the loud-fail (115) surface is th
 
 ## Demonstrated fault
 
-`aggregate([{$setWindowFields: {sortBy: {s:1}, output: {r: {$rank: {}}}}}])` runs on mongod but is
-CommandNotSupported (115) on moncko; likewise `{$sum: "$x", window: {range: [-1, 1]}}` (range window)
-and a `$sum` over a `NumberDecimal` field. The implemented documents-window
-`$sum`/`$avg`/`$min`/`$max`/`$count`/`$push` are verified by `TestDiffWindowFields`.
+`{$stdDevPop: "$x", window: {documents: [-1, 0]}}` (a bounded `$stdDev`) and a `$sum`/`$avg` over a
+`NumberDecimal` field run on mongod but are CommandNotSupported (115) on moncko — the remaining loud-fail
+surface. Every implemented operator and window form is verified by the `TestDiffWindow*` differentials.
 
 ## Resolution
 

@@ -584,6 +584,11 @@ const (
 	CodeWindowDocBoundsNeedSort Code = 5339901 // document-based bounds require a sortBy
 	CodeWindowRangeNeedsSort    Code = 5339902 // range-based bounds require a single-field sortBy
 	CodeWindowRangeNeedsAsc     Code = 8947401 // range-based bounds require an ascending sortBy
+	// Range-based window runtime sortBy-type checks (partition_iterator.cpp getEndpointsRangeBased): a
+	// 'unit' range needs a Date sortBy; a unitless range needs a numeric one.
+	CodeWindowRangeUnitNeedsDate Code = 5429513 // range 'unit' window expects the sortBy field to be a Date
+	CodeWindowRangeNumNeedsUnit  Code = 5429413 // a Date sortBy in a range window requires a 'unit'
+	CodeWindowRangeNeedsNumber   Code = 5429414 // a unitless range window expects the sortBy field to be numeric
 	// $rank/$denseRank/$documentNumber (accumulator_rank.cpp + window_function_expression.h
 	// ExpressionFromRankAccumulator::parse): they take no arguments and require a single-element sortBy.
 	CodeWindowRankNoArgs     Code = 5371601 // rank-style window functions take no other arguments
