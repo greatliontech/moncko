@@ -6296,18 +6296,20 @@ func TestDiffFill(t *testing.T) {
 	})
 }
 
-// --- $densify (explicit integer bounds; full/partition/date deferred — densify-modes.md) ---
+// --- $densify (explicit integer + 'partition' bounds; full/date deferred — densify-modes.md) ---
 
-// TestDiffDensify: random $densify with explicit INTEGER bounds must agree with the oracle byte-exactly
-// (compareResultsLogical). $densify desugars to a $sort + a generative $_internalDensify that fills gaps
-// in the numeric `field` on the grid lo, lo+step, … < hi (hi exclusive) per partition: every input doc
-// passes through, and each grid point not coincident (ValueComparator) with a real doc spawns a generated
-// doc carrying the partition key + that grid value. The integer grid is byte-exact (value.AddNumeric
-// replays ExpressionAdd; incr(decr(lo)) == lo for integers, so the double/decimal first-grid-value
-// path-dependence — deferred — does not bite). The corpus exercises gaps, on-grid coincidence (dedup),
-// off-grid / out-of-bounds reals, nullish pass-through, and EMPTY input (non-partitioned empty input
-// still generates the full grid). A trailing $sort by (v[, p], _id) gives a total order for the zip
-// compare; generated docs lack _id but are uniquely keyed by (v, p). mode 0 pins the parse-error codes.
+// TestDiffDensify: random $densify must agree with the oracle byte-exactly (compareResultsLogical).
+// $densify desugars to a $sort + a generative $_internalDensify that fills gaps in the numeric `field` on
+// a step grid per partition: every input doc passes through, and each grid point not coincident
+// (ValueComparator) with a real doc spawns a generated doc carrying the partition key + that grid value.
+// The grid is byte-exact (value.AddNumeric replays ExpressionAdd). Two bounds modes are exercised:
+// explicit [lo,hi) (INTEGER only — incr(decr(lo)) == lo for integers, sidestepping the deferred
+// double/decimal first-grid-value path-dependence) and 'partition' (each partition's own [min, max),
+// anchored at the real min with no rangeStart decrement, so it is byte-exact for any non-decimal type).
+// The corpus exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish
+// pass-through, and EMPTY input (non-partitioned explicit empty input still generates the full grid). A
+// trailing $sort by (v[, p], _id) gives a total order for the zip compare; generated docs lack _id but are
+// uniquely keyed by (v, p). mode 0 pins the parse-error codes.
 func TestDiffDensify(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6315,16 +6317,23 @@ func TestDiffDensify(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		errorMode := rapid.IntRange(0, 4).Draw(t, "dmode") == 0
-		partitioned := rapid.Bool().Draw(t, "dpart")
+		partBounds := !errorMode && rapid.Bool().Draw(t, "dpb")    // bounds: "partition" vs explicit [lo,hi]
+		partitioned := partBounds || rapid.Bool().Draw(t, "dpart") // 'partition' bounds REQUIRE partitionByFields
 		useInt64 := rapid.Bool().Draw(t, "dint64")
 		step := rapid.IntRange(1, 4).Draw(t, "dstep")
 		lo := rapid.IntRange(-4, 4).Draw(t, "dlo")
-		hi := lo + step*rapid.IntRange(1, 6).Draw(t, "dk") // hi > lo, grid ≤ 6 points
+		hi := lo + step*rapid.IntRange(1, 6).Draw(t, "dk") // hi > lo, explicit grid ≤ 6 points
 
-		// Distinct v candidates in [lo-3, hi+3] (shuffled) so every real densify value is unique → the
-		// trailing (v, p, _id) sort is a total order. Some land on the grid (dedup), some off / out of bounds.
-		cands := make([]int, 0, hi+3-(lo-3)+1)
-		for x := lo - 3; x <= hi+3; x++ {
+		// Distinct v candidates (shuffled) so every real densify value is unique → the trailing (v, p, _id)
+		// sort is a total order. For explicit bounds the candidates straddle [lo-3, hi+3] so some land on the
+		// grid (dedup) and some fall off / out of bounds; for 'partition' bounds the grid is each partition's
+		// own [min, max), so a wider fixed range suffices.
+		candLo, candHi := lo-3, hi+3
+		if partBounds {
+			candLo, candHi = -10, 10
+		}
+		cands := make([]int, 0, candHi-candLo+1)
+		for x := candLo; x <= candHi; x++ {
 			cands = append(cands, x)
 		}
 		for i := len(cands) - 1; i > 0; i-- {
@@ -6394,7 +6403,11 @@ func TestDiffDensify(t *testing.T) {
 			if partitioned {
 				sp = append(sp, bE("partitionByFields", bson.A{"p"}))
 			}
-			sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", bson.A{typed(lo), typed(hi)}))))
+			if partBounds {
+				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", "partition"))))
+			} else {
+				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", bson.A{typed(lo), typed(hi)}))))
+			}
 			spec = sp
 		}
 

@@ -31,17 +31,19 @@ const (
 // (ValueComparator) with a real doc}, then sort by the desugar's sort pattern. The grid is produced by a
 // chain of ExpressionAdd increments, replayed byte-exactly with value.AddNumeric.
 //
-// CHUNK 1 implements explicit INTEGER bounds (int32/int64) only — non-partitioned and partitioned. The
-// 'full'/'partition' bounds modes, date (unit) densification, and double/decimal explicit bounds loud-fail
-// (CommandNotSupported 115) and are tracked in docs/issues/densify-modes.md. (Integer grids make the
-// gap-front vs minOverride first-grid-value paths coincide — incr(decr(lo)) == lo exactly — so the grid is
-// simply lo, lo+step, … < hi; the double/decimal path-dependent first value is the deferred subtlety.)
+// Implemented so far: explicit INTEGER bounds (int32/int64) — the grid is lo, lo+step, … < hi (integers
+// make the gap-front vs minOverride first-grid-value paths coincide, incr(decr(lo)) == lo, so it is
+// byte-exact); and 'partition' bounds for any non-decimal type — each partition's grid runs from its real
+// min to its real max (exclusive), anchored at min with NO rangeStart decrement, so there is no path
+// subtlety and double values are byte-exact too. Still deferred (loud-fail 115, docs/issues/densify-modes.md):
+// 'full' bounds, date (unit) densification, double/decimal explicit bounds, and decimal partition values.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned
 	partExpr   expr.Expr // partition-key expression ({a:"$a", x:{y:"$x.y"}}); nil if non-partitioned
 	step       value.Value
-	lo, hi     value.Value // explicit bounds
+	boundsKind densifyBoundsKind
+	lo, hi     value.Value // explicit bounds only
 	sortLess   func(a, b bson.Raw) bool
 }
 
@@ -120,21 +122,31 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			"One cannot specify the bounds as 'partition' without specifying a non-empty array of partitionByFields. You may have meant to specify 'full' bounds.")
 	}
 
-	// --- mode dispatch: chunk 1 implements explicit numeric (int32/int64) only ---
+	// --- mode dispatch: explicit integer (chunk 1) and 'partition' (chunk 2) execute; the rest loud-fail
+	// (docs/issues/densify-modes.md). Date densification spans all modes (the grid increments by dateAdd),
+	// so 'unit' present is deferred wholesale.
 	if haveUnit {
-		return nil, mongoerr.Unimplemented("$densify date (unit) densification") // docs/issues/densify-modes.md
+		return nil, mongoerr.Unimplemented("$densify date (unit) densification")
 	}
 	switch bk {
 	case densifyFull:
 		return nil, mongoerr.Unimplemented("$densify 'full' bounds")
+	case densifyExplicit:
+		// Explicit double/decimal bounds: the first grid value is path-dependent (incr(decr(lo)) for the
+		// gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
+		if t := lo.Type(); t == value.TypeDouble || t == value.TypeDecimal128 {
+			return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
+		}
 	case densifyPartition:
-		return nil, mongoerr.Unimplemented("$densify 'partition' bounds")
-	}
-	if t := lo.Type(); t == value.TypeDouble || t == value.TypeDecimal128 {
-		return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
+		// Partition mode anchors the grid at the partition's real min and increments — no rangeStart
+		// decrement, so it is byte-exact for any non-decimal type. A decimal step (or, at runtime, a decimal
+		// min) would diverge by a ULP (ericlagergren — decimal-math-ops.md), so loud-fail decimal here.
+		if densifyDecimal(step) {
+			return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal step")
+		}
 	}
 
-	ex := &densifyExec{field: fieldPath, partitions: partitionByFields, step: step, lo: lo, hi: hi}
+	ex := &densifyExec{field: fieldPath, partitions: partitionByFields, step: step, boundsKind: bk, lo: lo, hi: hi}
 	if len(partitionByFields) > 0 {
 		pe, perr := expr.Parse(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: fillPartitionByFieldsObj(partitionByFields)})
 		if perr != nil {
@@ -367,8 +379,32 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 
 	generated := 0
 	for _, g := range groups {
-		cur := ex.lo
-		for value.Compare(cur, ex.hi) < 0 { // grid lo, lo+step, … strictly below hi
+		// Per-mode grid bounds: explicit uses the fixed [lo, hi); partition uses the partition's own
+		// [min, max) — min/max by ValueComparator over its real values. (min is always a real doc, so the
+		// grid point at min is suppressed by the coincidence dedup, matching mongod generating from min+step.)
+		var glo, ghi value.Value
+		switch ex.boundsKind {
+		case densifyExplicit:
+			glo, ghi = ex.lo, ex.hi
+		case densifyPartition:
+			if len(g.realVal) == 0 {
+				continue // a partition is discovered only from real values; none → nothing to densify
+			}
+			glo, ghi = g.realVal[0], g.realVal[0]
+			for _, v := range g.realVal[1:] {
+				if value.Compare(v, glo) < 0 {
+					glo = v
+				}
+				if value.Compare(v, ghi) > 0 {
+					ghi = v
+				}
+			}
+			if densifyDecimal(glo) { // a decimal grid anchor would diverge by a ULP (decimal-math-ops.md)
+				return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal densify value")
+			}
+		}
+		cur := glo
+		for value.Compare(cur, ghi) < 0 { // grid glo, glo+step, … strictly below ghi
 			if !densifyHasReal(g.realVal, cur) {
 				if generated++; generated > densifyMaxDocs {
 					return nil, mongoerr.Newf(mongoerr.CodeDensifyTooManyDocs,
@@ -392,6 +428,10 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 	sort.SliceStable(out, func(i, j int) bool { return ex.sortLess(out[i], out[j]) })
 	return out, nil
 }
+
+// densifyDecimal reports whether v is a NumberDecimal (whose increment would be a ULP off mongod's
+// Intel-BID arithmetic via ericlagergren — decimal-math-ops.md).
+func densifyDecimal(v value.Value) bool { return v.Type() == value.TypeDecimal128 }
 
 // densifyHasReal reports whether any real densify value coincides with grid value g (ValueComparator).
 func densifyHasReal(reals []value.Value, g value.Value) bool {

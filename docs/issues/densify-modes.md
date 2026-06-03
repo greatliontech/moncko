@@ -13,13 +13,13 @@ emits, per partition, `realDocs ∪ {grid chain within bounds, suppressing grid 
 
 The **full parse and validation** (every Location and IDL error code — 5733401/6586400/5733403/5733402/
 5733409/5733406/5876900/5733405/5733410/5946800/5946802/5733404/5733408/8993000, plus the runtime
-5733201/6053600/5897900) is implemented for ALL modes; only the **execution** of the modes below is
-deferred. Differentially verified for explicit integer bounds by `TestDiffDensify`.
+5733201/6053600/5897900) is implemented for ALL modes. **Done:** explicit INTEGER bounds (chunk 1) and
+`bounds: "partition"` for any non-decimal type (chunk 2 — anchored at the real min, no rangeStart
+decrement, so doubles are byte-exact too). Differentially verified by `TestDiffDensify`. Only the
+**execution** of the modes below remains.
 
 ## Deferred (loud-fail CommandNotSupported 115 at parse, after full validation)
 
-- **`bounds: "partition"`** — densify each partition over its own [min, max). The per-partition min/max is
-  the only delta over the explicit machinery. (chunk 2)
 - **`bounds: "full"`** — densify every partition over the GLOBAL [min, max] (max inclusive), grid anchored
   at the global min; the desugar sort drops the partition fields (full reorders across partitions), so the
   output is globally densify-ordered with partitions interleaved. (chunk 3)
@@ -32,6 +32,9 @@ deferred. Differentially verified for explicit integer bounds by `TestDiffDensif
   these coincide (`incr(decr(lo)) == lo`), so chunk 1 is byte-exact; for doubles they differ by up to a ULP
   and propagate through the whole chain. Decimal additionally rides decimal-math-ops.md (ericlagergren is
   1 ULP off mongod). Implement with the path-exact first-value distinction. (chunk 5)
+- **Decimal in 'partition'/'full' bounds** — a decimal step (loud-failed at parse) or a decimal grid anchor
+  (the partition/global min — loud-failed at runtime) would diverge by a ULP (ericlagergren, decimal-math-ops.md).
+  (chunk 5, or rides decimal-math-ops.md permanently)
 - **`maxDocs` boundary (5897900)** — the limit is enforced (default 500000), but the exact mongod boundary
   (it returns the (maxDocs+1)th generated document, THEN errors on the next pull) is only adversarially
   pinned in the widening pass. (chunk 5)
