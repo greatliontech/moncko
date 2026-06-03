@@ -231,6 +231,17 @@ func valLogicalEqual(a, b bson.RawValue) bool {
 			}
 		}
 		return true
+	case bson.TypeDouble:
+		// A NaN double's bit pattern (sign + payload) is NOT contractual: an aggregation that yields NaN
+		// ($sum/$avg/arithmetic over a NaN or Inf+-Inf input) propagates whichever NaN the accumulation
+		// happens to encounter first, and mongod does not guarantee $group accumulates in the input
+		// order — so two NaN results are logically equal regardless of payload (cf. the $convert NaN
+		// precedent). Finite values, ±0, and ±Inf remain byte-exact.
+		x, y := a.Double(), b.Double()
+		if math.IsNaN(x) && math.IsNaN(y) {
+			return true
+		}
+		return bytes.Equal(a.Value, b.Value)
 	default:
 		return bytes.Equal(a.Value, b.Value) // value-exact for scalars
 	}
