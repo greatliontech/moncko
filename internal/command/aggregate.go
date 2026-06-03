@@ -2,6 +2,7 @@ package command
 
 import (
 	"math"
+	"math/rand/v2"
 	"sort"
 	"strings"
 
@@ -118,7 +119,7 @@ var implementedStages = map[string]bool{
 	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
-	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true,
+	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -275,6 +276,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseGraphLookup(pc, spec)
 	case "$sortByCount":
 		return parseSortByCount(spec)
+	case "$sample":
+		return parseSample(spec)
 	case "$bucket":
 		return parseBucket(spec)
 	case "$bucketAuto":
@@ -815,6 +818,66 @@ func parseSortByCount(spec bson.RawValue) (stageFn, error) {
 	}, nil
 }
 
+// parseSample compiles $sample (document_source_sample.cpp): {size: N} returns a random sample of
+// min(N, |input|) distinct documents (without replacement). mongod assigns each document a random sort
+// key ($rand) and takes the top N; moncko shuffles and truncates — both yield a uniform random subset,
+// so the contract (size, distinctness, subset) is what the differential checks, not the order/identity.
+// Validation: spec an object (28745); 'size' present (28749), numeric (28746, safeNumberLong-truncated),
+// nonnegative (28747); any other field 28748.
+func parseSample(spec bson.RawValue) (stageFn, error) {
+	doc, ok := spec.DocumentOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeSampleSpecObject, "the $sample stage specification must be an object")
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	var size int64
+	haveSize := false
+	for _, e := range elems {
+		if e.Key() != "size" {
+			return nil, mongoerr.Newf(mongoerr.CodeSampleUnknownArg, "unrecognized option to $sample: %s", e.Key())
+		}
+		n, ok := sampleSize(e.Value())
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeSampleSizeNum, "size argument to $sample must be a number")
+		}
+		size, haveSize = n, true
+	}
+	if !haveSize {
+		return nil, mongoerr.New(mongoerr.CodeSampleSizeMissing, "$sample stage must specify a size")
+	}
+	if size < 0 {
+		return nil, mongoerr.New(mongoerr.CodeSampleSizeNeg, "size argument to $sample must not be negative")
+	}
+	return func(docs []bson.Raw) ([]bson.Raw, error) {
+		if size == 0 || len(docs) == 0 {
+			return nil, nil
+		}
+		out := append([]bson.Raw(nil), docs...)
+		rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		if int64(len(out)) > size {
+			out = out[:size]
+		}
+		return out, nil
+	}, nil
+}
+
+// sampleSize reads the $sample 'size' as a long (safeNumberLong: a double truncates toward zero, NaN→0).
+func sampleSize(rv bson.RawValue) (int64, bool) {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return int64(rv.Int32()), true
+	case bson.TypeInt64:
+		return rv.Int64(), true
+	case bson.TypeDouble:
+		d := rv.Double()
+		if math.IsNaN(d) {
+			return 0, true
+		}
+		return int64(d), true
+	}
+	return 0, false
+}
+
 // parseBucket compiles $bucket (document_source_bucket.cpp), which mongod desugars to a $group over a
 // $switch on the sorted boundaries followed by $sort {_id:1}. moncko builds the identical $group spec
 // (as a value tree, so the decoded constants round-trip) and reuses parseGroup; a value that falls
@@ -1251,7 +1314,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$redact": true, "$sample": true,
+	"$redact":    true,
 	"$documents": true, "$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,

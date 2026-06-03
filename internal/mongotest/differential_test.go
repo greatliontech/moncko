@@ -6169,6 +6169,84 @@ func TestDiffSortByCountRapid(t *testing.T) {
 	})
 }
 
+// --- $sample differential. {size:N} returns a random sample of min(N,|coll|) DISTINCT documents.
+// Being non-deterministic, the differential checks the CONTRACT on each side independently — result
+// size = min(N,n), every result _id drawn from the input, no duplicates — rather than comparing which
+// documents (moncko and the oracle draw independently). A fractional size truncates (safeNumberLong),
+// it does not reject. Parse errors share exact codes: spec non-object (28745), size non-numeric (28746),
+// negative (28747), unknown field (28748), missing size (28749). ---
+
+func checkSample(t *rapid.T, who string, r findResult, n, want int) {
+	if r.failed {
+		t.Errorf("$sample %s unexpectedly failed (code=%d)", who, r.code)
+		return
+	}
+	if len(r.docs) != want {
+		t.Errorf("$sample %s size = %d, want %d (n=%d)", who, len(r.docs), want, n)
+		return
+	}
+	seen := make(map[int32]bool, len(r.docs))
+	for _, raw := range r.docs {
+		id, ok := raw.Lookup("_id").Int32OK()
+		if !ok {
+			t.Errorf("$sample %s result _id missing/wrong type", who)
+			continue
+		}
+		if id < 0 || int(id) >= n {
+			t.Errorf("$sample %s returned _id %d not in input [0,%d)", who, id, n)
+		}
+		if seen[id] {
+			t.Errorf("$sample %s returned duplicate _id %d", who, id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestDiffSampleRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 6).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				raw, err := bson.Marshal(bD(bE("_id", int32(i)), bE("v", int32(rapid.IntRange(0, 9).Draw(t, "sv")))))
+				if err != nil {
+					panic(err)
+				}
+				docs[i] = bson.Raw(raw)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		if rapid.IntRange(0, 4).Draw(t, "sinvalid") == 0 {
+			stage := rapid.SampledFrom([]bson.D{
+				bD(bE("$sample", int32(5))),                                      // not object → 28745
+				bD(bE("$sample", bD())),                                          // missing size → 28749
+				bD(bE("$sample", bD(bE("size", "x")))),                           // size non-numeric → 28746
+				bD(bE("$sample", bD(bE("size", int32(-1))))),                     // negative → 28747
+				bD(bE("$sample", bD(bE("size", int32(2)), bE("bad", int32(1))))), // unknown field → 28748
+			}).Draw(t, "sbad")
+			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			return
+		}
+		k := rapid.IntRange(0, n+2).Draw(t, "ssize")
+		var sizeVal any = int32(k)
+		if rapid.Bool().Draw(t, "sfrac") {
+			sizeVal = float64(k) + 0.5 // truncates to k (safeNumberLong), not rejected
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sample", bD(bE("size", sizeVal))))}), bE("cursor", bD()))
+		want := k
+		if want > n {
+			want = n
+		}
+		checkSample(t, "oracle", runAggregate(t, b.oracle, cmd), n, want)
+		checkSample(t, "moncko", runAggregate(t, b.moncko, cmd), n, want)
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066
