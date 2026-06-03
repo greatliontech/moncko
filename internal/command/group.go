@@ -666,10 +666,11 @@ func newAccumulator(k accumKind) accumulator {
 	}
 }
 
-// sumAcc sums the numeric inputs (non-numeric ignored), with int→long→double widening
-// (value.AddNumeric == AddState); an empty sum is Int32(0). Double/decimal inputs are excluded from
-// the differential — byte-exact double/decimal summation needs mongo's DoubleDoubleSummation /
-// decimal accumulation (docs/issues/group-sum-double-summation.md).
+// sumAcc sums the numeric inputs (non-numeric ignored); an empty sum is Int32(0). The non-decimal
+// total uses mongo's DoubleDoubleSummation (value.SumNonDecimalDD) so int/long/double sums are
+// byte-exact with the oracle — int/long recovered exactly, double compensated. A group containing any
+// decimal input falls back to value.AddNumeric (value-exact per-step decimal128 add); byte-exact
+// decimal/mixed summation is still deferred (docs/issues/group-sum-double-summation.md).
 type sumAcc struct{ nums []value.Value }
 
 func (a *sumAcc) add(v value.Value) error {
@@ -678,10 +679,16 @@ func (a *sumAcc) add(v value.Value) error {
 	}
 	return nil
 }
-func (a *sumAcc) result() value.Value { return value.AddNumeric(a.nums) }
+func (a *sumAcc) result() value.Value {
+	if anyDecimal(a.nums) {
+		return value.AddNumeric(a.nums) // decimal/mixed: deferred (group-sum-double-summation.md)
+	}
+	return value.SumNonDecimalDD(a.nums)
+}
 
-// avgAcc averages the numeric inputs (non-numeric ignored); an empty group is null. The result is a
-// double = sum/count (mongo's nonDecimalTotal.getDouble()/count for non-decimal inputs).
+// avgAcc averages the numeric inputs (non-numeric ignored); an empty group is null. For non-decimal
+// inputs the result is a double = DoubleDoubleSummation total / count (mongo's
+// nonDecimalTotal.getDouble()/count). A group containing any decimal stays on the deferred decimal path.
 type avgAcc struct {
 	nums  []value.Value
 	count int64
@@ -698,11 +705,29 @@ func (a *avgAcc) result() value.Value {
 	if a.count == 0 {
 		return value.Null{}
 	}
-	return value.Double(numToFloat(value.AddNumeric(a.nums)) / float64(a.count))
+	if anyDecimal(a.nums) {
+		return value.Double(numToFloat(value.AddNumeric(a.nums)) / float64(a.count)) // decimal: deferred
+	}
+	var dd value.DoubleDoubleSum
+	for _, v := range a.nums {
+		dd.AddNumeric(v)
+	}
+	return value.Double(dd.GetDouble() / float64(a.count))
+}
+
+// anyDecimal reports whether any value is a NumberDecimal — the guard that routes $sum/$avg to the
+// deferred decimal path (the non-decimal path is the byte-exact DoubleDoubleSummation).
+func anyDecimal(nums []value.Value) bool {
+	for _, v := range nums {
+		if _, ok := v.(value.Decimal); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // numToFloat converts an integral/double numeric value to float64. Decimal is part of the deferred
-// double/decimal-summation gap and is not reached by the differential.
+// decimal-summation gap and is not reached by the differential.
 func numToFloat(v value.Value) float64 {
 	switch x := v.(type) {
 	case value.Int32:

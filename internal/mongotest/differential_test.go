@@ -5147,20 +5147,16 @@ func TestDiffProjectRapid(t *testing.T) {
 // --- $group differential ---
 
 // genGroupDoc builds a corpus document for $group: a unique _id, an always-present small-int group
-// key g (so the group key is a sortable scalar — off the multikey-sort gap), an integer accumulator
-// input n (int32/int64/missing — $sum/$avg are exact over integers; double/decimal summation is
-// deferred, docs/issues/group-sum-double-summation.md), and an arbitrary scalar v for the
-// comparison/collection accumulators ($min/$max/$first/$last/$push).
+// key g (so the group key is a sortable scalar — off the multikey-sort gap), an accumulator input n
+// (int32/int64/double/missing — $sum/$avg are byte-exact over the non-decimal numeric types via
+// DoubleDoubleSummation; decimal summation stays deferred, docs/issues/group-sum-double-summation.md),
+// and an arbitrary scalar v for the comparison/collection accumulators ($min/$max/$first/$last/$push).
 func genGroupDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "g"))))
-	switch rapid.IntRange(0, 3).Draw(t, "nkind") {
-	case 1:
-		d.Set("n", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "n64"))))
-	case 2, 3:
-		d.Set("n", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "n32"))))
-		// case 0: n missing
+	if rapid.IntRange(0, 3).Draw(t, "npresent") != 0 { // ~1/4 missing
+		d.Set("n", genSumInput(t))
 	}
 	if rapid.IntRange(0, 9).Draw(t, "vpresent") != 0 {
 		d.Set("v", genGroupScalar(t))
@@ -5170,6 +5166,36 @@ func genGroupDoc(t *rapid.T, id int) bson.Raw {
 		panic(err)
 	}
 	return raw
+}
+
+// sumDoubles is a magnitude-spread double corpus for the $sum/$avg accumulator: fractions that compound
+// rounding (0.1/0.2/0.3), values straddling the 2^53 exact-integer boundary, far-apart magnitudes
+// (1e16 vs 0.1 — where naive left-to-right summation loses the small term but DoubleDoubleSummation
+// keeps it), overflow-to-Inf magnitudes, and the NaN/±Inf/−0 specials.
+var sumDoubles = []float64{
+	0, 0.1, 0.2, 0.3, -0.1, 1.5, -2.5, 1, -1, 3.14159, 1e16, -1e16, 1e15, 1e8, 1e-8, 123456.789,
+	9007199254740992, 9007199254740993, math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64,
+	math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1),
+}
+
+// genSumInput draws a non-decimal numeric accumulator input: small/large int32 and int64 (exercising
+// the exact getLong recovery and the int64-overflow→double path) and doubles from the magnitude-spread
+// corpus plus fully random doubles (exercising the DoubleDoubleSummation compensation).
+func genSumInput(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 6).Draw(t, "nkind") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "n32")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "n64")))
+	case 2:
+		return value.Int32(rapid.Int32().Draw(t, "n32big"))
+	case 3:
+		return value.Int64(rapid.Int64().Draw(t, "n64big"))
+	case 4, 5:
+		return value.Double(rapid.SampledFrom(sumDoubles).Draw(t, "ndbl"))
+	default:
+		return value.Double(genFloat(t))
+	}
 }
 
 // genGroupScalar draws an accumulator-value scalar from the real BSON types. It omits only the
@@ -5202,7 +5228,7 @@ func genGroupScalar(t *rapid.T) value.Value {
 }
 
 // genGroupSpec builds a $group specification: an _id group key ("$g", null, or a constant) and a
-// random subset of the implemented accumulators ($sum/$avg over the integer field n, $min/$max/
+// random subset of the implemented accumulators ($sum/$avg over the non-decimal numeric field n, $min/$max/
 // $first/$last/$push over the scalar field v, $count, and a constant $sum). Occasionally it emits a
 // deliberately invalid spec to pin the parse-error codes (missing _id 15955, _id twice 15948,
 // accumulator-not-object 40234, two accumulators 40238, unknown accumulator 15952, $count-with-args
