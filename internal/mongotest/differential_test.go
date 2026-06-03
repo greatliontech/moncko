@@ -5640,27 +5640,34 @@ func TestDiffWindowFields(t *testing.T) {
 	})
 }
 
-// genWindowStdDevDoc builds a corpus document for the window std-dev differential: a unique _id, a
-// partition key g, a UNIQUE sort key s (a permutation value, for deterministic windows), and a finite
-// numeric field x (sometimes missing/null → skipped). Only finite numerics are used: a non-finite value
-// would expose the removable-vs-non-removable null/NaN divergence (windowStdDev's note), which is out of
-// scope here.
+// genWindowStdDevDoc builds a corpus document for the left-unbounded window std-dev differential: a unique
+// _id, a partition key g, a UNIQUE sort key s (a permutation value, for deterministic windows), and a
+// numeric field x (sometimes missing/null → skipped). The non-removable Welford coerces every value to
+// double immediately, so large int64 / fractional / non-finite values are all exercised: a non-finite
+// value flows into the Welford and yields NaN (compareResultsLogical is NaN-tolerant) — there is no
+// removable executor in this test, so no null-vs-NaN divergence to avoid.
 func genWindowStdDevDoc(t *rapid.T, id, s int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "swg"))))
 	d.Set("s", value.Int32(int32(s)))
-	switch rapid.IntRange(0, 5).Draw(t, "swxk") {
+	switch rapid.IntRange(0, 8).Draw(t, "swxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
 		d.Set("x", value.Null{}) // non-numeric → skipped
-	case 2:
-		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "swx64"))))
-	case 3:
-		d.Set("x", value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "swxd")))) // a finite double
-	default:
+	case 2, 3:
 		d.Set("x", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "swx32"))))
+	case 4:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "swx64"))))
+	case 5: // a large int64 (>2^53)
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 60, -(int64(1) << 60), math.MaxInt64, math.MinInt64}).Draw(t, "swx64b")))
+	case 6:
+		d.Set("x", value.Double(float64(rapid.IntRange(-1000, 1000).Draw(t, "swxf"))/7.0)) // a fractional double
+	case 7:
+		d.Set("x", value.Double(float64(rapid.IntRange(-500, 500).Draw(t, "swxd"))))
+	default: // a non-finite double → NaN result (Welford)
+		d.Set("x", value.Double(rapid.SampledFrom([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}).Draw(t, "swxnf")))
 	}
 	raw, err := d.ToRaw()
 	if err != nil {
@@ -5757,17 +5764,23 @@ func genWindowStdDevBoundedDoc(t *rapid.T, id, s int) bson.Raw {
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "sbg"))))
 	d.Set("s", value.Int32(int32(s)))
-	switch rapid.IntRange(0, 5).Draw(t, "sbxk") {
+	switch rapid.IntRange(0, 9).Draw(t, "sbxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
 		d.Set("x", value.Null{}) // non-numeric → skipped
-	case 2:
-		d.Set("x", value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, "sbx64"))))
-	case 3:
-		d.Set("x", value.Double(float64(rapid.IntRange(-3, 3).Draw(t, "sbxd"))))
-	default:
+	case 2, 3, 4: // a small range — frequent all-equal windows exercise the degenerate-zero path
 		d.Set("x", value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "sbx32"))))
+	case 5:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, "sbx64s"))))
+	case 6: // a large int64 (>2^53): pins the type-exact _sum seed (AddLong, not a rounded AddDouble)
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 60, -(int64(1) << 60), math.MaxInt64, math.MinInt64, (int64(1) << 53) + 1}).Draw(t, "sbx64b")))
+	case 7: // a fractional double
+		d.Set("x", value.Double(float64(rapid.IntRange(-1000, 1000).Draw(t, "sbxf"))/7.0))
+	case 8: // a moderate-magnitude double
+		d.Set("x", value.Double(float64(rapid.IntRange(-500, 500).Draw(t, "sbxd"))))
+	default: // a non-finite double → the whole window is null (nonfinite diversion)
+		d.Set("x", value.Double(rapid.SampledFrom([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}).Draw(t, "sbxnf")))
 	}
 	raw, err := d.ToRaw()
 	if err != nil {

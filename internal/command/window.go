@@ -2124,9 +2124,10 @@ func (s *removableStdDev) add(v value.Value)    { s.update(v, 1) }
 func (s *removableStdDev) remove(v value.Value) { s.update(v, -1) }
 
 // update applies value v with quantity q (+1 add, -1 remove), mirroring WindowFunctionStdDev::update: a
-// non-numeric is ignored; a non-finite double is diverted to the non-finite count; the first value only
-// seeds _sum; removing the last value resets everything; otherwise the incremental sum/m2 are slid (the
-// denominator count·(count∓1) is computed in int64, then to double, to match mongod's promotion).
+// non-numeric is ignored; a non-finite double is diverted to the non-finite count; the first value seeds
+// _sum type-exactly (mongod's _sum->process(value) — AddLong keeps a large int64 exact, while later adds
+// are pre-coerced doubles); removing the last value resets everything; otherwise the incremental sum/m2
+// are slid (the denominator count·(count∓1) is computed in int64, then to double, to match mongod).
 func (s *removableStdDev) update(v value.Value, q int) {
 	if !value.IsNumeric(v) {
 		return
@@ -2136,9 +2137,13 @@ func (s *removableStdDev) update(v value.Value, q int) {
 		s.count += int64(q)
 		return
 	}
-	if s.count == 0 { // the first value is always an add; it only seeds _sum
+	if s.count == 0 { // the first value seeds _sum, kept type-exact like mongod's _sum->process(value)
 		s.count++
-		s.sum.AddDouble(value.CoerceToDouble(v))
+		if _, ok := v.(value.Decimal); ok {
+			s.sum.AddDouble(value.CoerceToDouble(v)) // decimal stddev is out of scope; coerce like the Welford path
+		} else {
+			s.sum.AddNumeric(v) // AddLong keeps a large int64 (>2^53) exact, matching mongod's typed seed
+		}
 		return
 	}
 	if s.count+int64(q) == 0 { // removing the last value empties the window
