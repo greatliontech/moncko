@@ -193,21 +193,23 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$convert":
 		return parseConvert(rv, pc)
 	case "$toString":
-		return parseConvertAlias("$toString", "string", "auto")(rv, pc)
+		return parseConvertAlias("$toString", "string", "auto", -1)(rv, pc)
 	case "$toBool":
-		return parseConvertAlias("$toBool", "bool", "")(rv, pc)
+		return parseConvertAlias("$toBool", "bool", "", -1)(rv, pc)
 	case "$toInt":
-		return parseConvertAlias("$toInt", "int", "")(rv, pc)
+		return parseConvertAlias("$toInt", "int", "", -1)(rv, pc)
 	case "$toLong":
-		return parseConvertAlias("$toLong", "long", "")(rv, pc)
+		return parseConvertAlias("$toLong", "long", "", -1)(rv, pc)
 	case "$toDouble":
-		return parseConvertAlias("$toDouble", "double", "")(rv, pc)
+		return parseConvertAlias("$toDouble", "double", "", -1)(rv, pc)
 	case "$toDecimal":
-		return parseConvertAlias("$toDecimal", "decimal", "")(rv, pc)
+		return parseConvertAlias("$toDecimal", "decimal", "", -1)(rv, pc)
 	case "$toDate":
-		return parseConvertAlias("$toDate", "date", "")(rv, pc)
+		return parseConvertAlias("$toDate", "date", "", -1)(rv, pc)
 	case "$toObjectId":
-		return parseConvertAlias("$toObjectId", "objectId", "")(rv, pc)
+		return parseConvertAlias("$toObjectId", "objectId", "", -1)(rv, pc)
+	case "$toUUID":
+		return parseConvertAlias("$toUUID", "binData", "uuid", 4)(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -956,5 +958,4 @@ var unimplementedExprOps = map[string]bool{
 	"meta":             true,
 	"rand":             true,
 	"toHashedIndexKey": true,
-	"toUUID":           true, // BinData/UUID target — the $convert BinData cells land in a later chunk
 }

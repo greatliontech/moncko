@@ -1,11 +1,14 @@
 package expr
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
@@ -16,12 +19,10 @@ import (
 // conversion is looked up in convTable by (inputType, targetType) and applied; a ConversionFailure
 // (code 241) is caught by onError; a nullish input returns onNull; a nullish 'to' returns null.
 //
-// The matrix is being ported in chunks. Cells that mongod supports but moncko has not yet implemented
-// return a loud Unimplemented (115) — distinct from mongod's ConversionFailure (241) for genuinely
-// unsupported cells — so a deferred cell is never a silent wrong result. Currently deferred:
-// string→{number,objectId,date,binData}, all BinData cells, and the decimal↔double cells.
-// string→date is permanently deferred (it shares $dateFromString's free-form parser,
-// docs/issues/datefromstring.md).
+// The whole matrix is implemented except the single string→date cell, which shares $dateFromString's
+// free-form timelib parser and stays loud-unimplemented (115, distinct from mongod's ConversionFailure
+// 241) — never a silent wrong result (docs/issues/datefromstring.md). double→decimal's NaN payload is a
+// documented non-contractual difference (docs/issues/decimal-update-bytes.md).
 
 // targetTypeMissing represents a 'to' of "missing" (mongod's EOO target): it has no conversion cell, so
 // any conversion to it is a ConversionFailure — matching mongod.
@@ -393,11 +394,8 @@ var convTable = map[convKey]convFn{
 	{value.TypeString, value.TypeInt32}:      parseStringToInt,
 	{value.TypeString, value.TypeInt64}:      parseStringToLong,
 	{value.TypeString, value.TypeDecimal128}: parseStringToDecimal,
-	{value.TypeString, value.TypeBinData}:    deferredConv,
-
-	// from binData
-	{value.TypeBinData, value.TypeBinData}: deferredConv,
-	{value.TypeBinData, value.TypeString}:  deferredConv,
+	// string→BinData and the BinData→ cells need the format/subtype arguments, so they are handled
+	// directly in performConversion rather than via this (value-only) table.
 
 	// from objectId
 	{value.TypeObjectID, value.TypeString}: func(v value.Value) (value.Value, error) {
@@ -506,20 +504,52 @@ func oidHex(o value.ObjectID) string {
 	return string(b[:])
 }
 
-// performConversion dispatches to the table; target Bool is a uniform coerceToBool over any non-nullish
-// input; MinKey/MaxKey participate only as a Bool target. Anything with no cell is ConversionFailure.
-func performConversion(targetType value.Type, input value.Value) (value.Value, error) {
+// performConversion dispatches a conversion. Target Bool is a uniform coerceToBool over any non-nullish
+// input; the BinData cells (which need the format/subtype arguments) are handled inline; everything else
+// goes through the value-only table. MinKey/MaxKey participate only as a Bool target; anything with no
+// cell is ConversionFailure.
+func performConversion(targetType value.Type, subtype value.Value, input value.Value, format binDataFormat, formatPresent bool) (value.Value, error) {
 	inType := input.Type()
 	if targetType == value.TypeBool {
 		return value.Bool(value.CoerceToBool(input)), nil
 	}
+	unsupported := func() error {
+		return convFail("Unsupported conversion from %s to %s in $convert with no onError value", typeName(input), targetType.Name())
+	}
+	// BinData cells: string→BinData and BinData→BinData need a subtype; string→BinData and BinData→string
+	// need a format (4341115 if absent — NOT a ConversionFailure).
+	switch {
+	case targetType == value.TypeBinData && inType == value.TypeString:
+		if !formatPresent {
+			return nil, mongoerr.New(mongoerr.CodeConvertFormatMissing, "Format must be specified when converting from 'string' to 'binData'")
+		}
+		st, err := computeBinDataType(subtype)
+		if err != nil {
+			return nil, err
+		}
+		return stringToBinData(string(input.(value.Str)), format, st)
+	case targetType == value.TypeBinData && inType == value.TypeBinData:
+		st, err := computeBinDataType(subtype)
+		if err != nil {
+			return nil, err
+		}
+		b := input.(value.Binary)
+		return value.Binary{Subtype: st, Data: b.Data}, nil
+	case inType == value.TypeBinData && targetType == value.TypeString:
+		if !formatPresent {
+			return nil, mongoerr.New(mongoerr.CodeConvertFormatMissing, "Format must be specified when converting from 'binData' to 'string'")
+		}
+		return binDataToString(input.(value.Binary), format)
+	case targetType == value.TypeBinData || inType == value.TypeBinData:
+		return nil, unsupported() // any other BinData combo (e.g. int→binData) has no cell
+	}
 	if inType == value.TypeMinKey || inType == value.TypeMaxKey ||
 		targetType == value.TypeMinKey || targetType == value.TypeMaxKey {
-		return nil, convFail("Unsupported conversion from %s to %s in $convert with no onError value", typeName(input), targetType.Name())
+		return nil, unsupported()
 	}
 	fn, ok := convTable[convKey{inType, targetType}]
 	if !ok {
-		return nil, convFail("Unsupported conversion from %s to %s in $convert with no onError value", typeName(input), targetType.Name())
+		return nil, unsupported()
 	}
 	return fn(input)
 }
@@ -554,44 +584,175 @@ func computeTargetType(v value.Value) (value.Type, error) {
 }
 
 // parseConvertTarget is ConvertTargetTypeInfo::parse: nullish 'to' → no target (→ null result); an
-// object form reads its 'type' field; else the scalar is the type. (The 'subtype' field is only used by
-// the BinData cells, which are deferred.)
-func parseConvertTarget(toVal value.Value) (value.Type, bool, error) {
+// object form reads its 'type' and 'subtype' fields (subtype defaults to BinDataGeneral=0, consumed
+// only by the BinData cells); else the scalar is the type.
+func parseConvertTarget(toVal value.Value) (targetType value.Type, subtype value.Value, haveTarget bool, err error) {
 	if isNullish(toVal) {
-		return 0, false, nil
+		return 0, nil, false, nil
 	}
 	typeVal := toVal
+	subtype = value.Value(value.Int32(0))
 	if doc, ok := toVal.(*value.Document); ok {
-		typeVal, _ = doc.Get("type")
-		if typeVal == nil {
+		if typeVal, ok = doc.Get("type"); !ok {
 			typeVal = value.Missing{}
+		}
+		if st, ok := doc.Get("subtype"); ok {
+			subtype = st
 		}
 	}
 	t, err := computeTargetType(typeVal)
 	if err != nil {
-		return 0, false, err
+		return 0, nil, false, err
 	}
-	return t, true, nil
+	return t, subtype, true, nil
 }
 
-// parseBinDataFormat validates the 'format' argument (mongod's parseBinDataFormat): nullish → none; a
-// non-string is 4341114; an unrecognized format string is 4341125. The value is only consumed by the
-// BinData cells (deferred), but the validation runs for every $convert.
-func validateBinDataFormat(formatVal value.Value) error {
+// binDataFormat is mongod's BinDataFormat: how a BinData is decoded from / encoded to a string.
+type binDataFormat int
+
+const (
+	fmtAuto binDataFormat = iota
+	fmtBase64
+	fmtBase64Url
+	fmtHex
+	fmtUtf8
+	fmtUuid
+)
+
+// parseBinDataFormat is mongod's parseBinDataFormat: nullish → not present; a non-string is 4341114; an
+// unrecognized format string is 4341125. Validation runs for every $convert though only BinData cells
+// consume the result.
+func parseBinDataFormat(formatVal value.Value) (binDataFormat, bool, error) {
 	if isNullish(formatVal) {
-		return nil
+		return 0, false, nil
 	}
 	s, ok := formatVal.(value.Str)
 	if !ok {
-		return mongoerr.Newf(mongoerr.CodeConvertFormatType,
+		return 0, false, mongoerr.Newf(mongoerr.CodeConvertFormatType,
 			"$convert requires that 'format' be a string, found: %s", typeName(formatVal))
 	}
-	switch string(s) {
-	case "auto", "base64", "base64url", "hex", "utf8", "uuid":
-		return nil
-	default:
-		return mongoerr.Newf(mongoerr.CodeConvertFormatInvalid, "Invalid 'format' argument for $convert: %s", string(s))
+	m := map[string]binDataFormat{"auto": fmtAuto, "base64": fmtBase64, "base64url": fmtBase64Url, "hex": fmtHex, "utf8": fmtUtf8, "uuid": fmtUuid}
+	f, ok := m[string(s)]
+	if !ok {
+		return 0, false, mongoerr.Newf(mongoerr.CodeConvertFormatInvalid, "Invalid 'format' argument for $convert: %s", string(s))
 	}
+	return f, true, nil
+}
+
+// computeBinDataType is ExpressionConvert::ConversionTable::computeBinDataType: the target BinData
+// subtype, which must be an integral number in 0–8 (predefined) or 128–255 (user-defined). It is read
+// only when the target is BinData; its errors (4341106/4341107/4341108) are NOT ConversionFailure.
+func computeBinDataType(v value.Value) (byte, error) {
+	if !value.IsNumeric(v) {
+		return 0, mongoerr.Newf(mongoerr.CodeConvertSubtypeType,
+			"For BinData, $convert's 'subtype' argument must be a number, but is %s", typeName(v))
+	}
+	n, ok := value.Integral32(v)
+	if !ok {
+		return 0, mongoerr.New(mongoerr.CodeConvertSubtypeNotInt, "In $convert, numeric 'subtype' argument is not an integer")
+	}
+	// isValidBinDataType (0–9 predefined, incl. Vector=9) ∪ isValidUserDefinedBinDataType (128–255).
+	if !((n >= 0 && n <= 9) || (n >= 128 && n <= 255)) {
+		return 0, mongoerr.Newf(mongoerr.CodeConvertSubtypeRange,
+			"In $convert, numeric value for 'subtype' does not correspond to a BinData type: %d", n)
+	}
+	return byte(n), nil
+}
+
+const binSubtypeUUID = 4 // BinDataType::newUUID
+
+// stringToBinData decodes a string into a BinData of the target subtype per the format (mongod's
+// parseStringToBinData). The UUID format requires the newUUID subtype and vice versa (a mismatch, and
+// any decode failure, surface as ConversionFailure).
+func stringToBinData(s string, format binDataFormat, subtype byte) (value.Value, error) {
+	if (format == fmtUuid) != (subtype == binSubtypeUUID) {
+		return nil, convFail("Failed to parse BinData '%s' in $convert with no onError value: "+
+			"Only the 'uuid' format is allowed with the UUID subtype", s)
+	}
+	var data []byte
+	var err error
+	switch format {
+	case fmtBase64:
+		data, err = base64.StdEncoding.DecodeString(s)
+	case fmtBase64Url:
+		data, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+	case fmtHex:
+		data, err = hex.DecodeString(s)
+	case fmtUtf8:
+		if !utf8.ValidString(s) {
+			err = errInvalidUTF8
+		} else {
+			data = []byte(s)
+		}
+	case fmtUuid:
+		data, err = uuidParse(s)
+	default: // fmtAuto is not a valid string→BinData format
+		err = errInvalidFormat
+	}
+	if err != nil {
+		return nil, convFail("Failed to parse BinData '%s' in $convert with no onError value", s)
+	}
+	return value.Binary{Subtype: subtype, Data: data}, nil
+}
+
+// binDataToString encodes a BinData to a string per the format (mongod's performConvertBinDataToString).
+func binDataToString(b value.Binary, format binDataFormat) (value.Value, error) {
+	isUUID := b.Subtype == binSubtypeUUID && len(b.Data) == 16
+	switch format {
+	case fmtAuto:
+		if isUUID {
+			return value.Str(uuidFormat(b.Data)), nil
+		}
+		return value.Str(base64.StdEncoding.EncodeToString(b.Data)), nil
+	case fmtBase64:
+		return value.Str(base64.StdEncoding.EncodeToString(b.Data)), nil
+	case fmtBase64Url:
+		return value.Str(base64.RawURLEncoding.EncodeToString(b.Data)), nil
+	case fmtHex:
+		return value.Str(strings.ToUpper(hex.EncodeToString(b.Data))), nil // mongod's hexblob::encode is uppercase
+	case fmtUtf8:
+		if !utf8.Valid(b.Data) {
+			return nil, convFail("Failed to convert BinData to string in $convert with no onError value: BinData does not represent a valid UTF-8 string")
+		}
+		return value.Str(string(b.Data)), nil
+	case fmtUuid:
+		if !isUUID {
+			return nil, convFail("Failed to convert BinData to string in $convert with no onError value: BinData does not represent a valid UUID")
+		}
+		return value.Str(uuidFormat(b.Data)), nil
+	}
+	return nil, convFail("invalid BinData format")
+}
+
+var errInvalidUTF8 = mongoerr.New(mongoerr.CodeBadValue, "invalid UTF-8")
+var errInvalidFormat = mongoerr.New(mongoerr.CodeBadValue, "invalid format")
+
+// uuidParse parses the canonical 8-4-4-4-12 hex UUID string into 16 bytes.
+func uuidParse(s string) ([]byte, error) {
+	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "Invalid UUID string: %s", s)
+	}
+	b := make([]byte, 16)
+	j := 0
+	for i := 0; i < 36; i++ {
+		if s[i] == '-' {
+			continue
+		}
+		hi, ok1 := hexNibble(s[i])
+		i++
+		lo, ok2 := hexNibble(s[i])
+		if !ok1 || !ok2 {
+			return nil, mongoerr.Newf(mongoerr.CodeBadValue, "Invalid UUID string: %s", s)
+		}
+		b[j] = hi<<4 | lo
+		j++
+	}
+	return b, nil
+}
+
+func uuidFormat(b []byte) string {
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 func isConversionFailure(err error) bool {
@@ -627,7 +788,7 @@ func (e *convertExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	// Parse 'to' and 'format' before the input-nullish short-circuit's converse: mongod parses the
 	// target (which can throw FailedToParse), then short-circuits a nullish input to onNull, then a
 	// nullish target to null, then validates format, then converts (catching ConversionFailure).
-	targetType, haveTarget, err := parseConvertTarget(toVal)
+	targetType, subtype, haveTarget, err := parseConvertTarget(toVal)
 	if err != nil {
 		return nil, err
 	}
@@ -640,10 +801,11 @@ func (e *convertExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if !haveTarget {
 		return value.Null{}, nil
 	}
-	if err := validateBinDataFormat(formatVal); err != nil {
+	format, formatPresent, err := parseBinDataFormat(formatVal)
+	if err != nil {
 		return nil, err
 	}
-	res, cerr := performConversion(targetType, inputVal)
+	res, cerr := performConversion(targetType, subtype, inputVal, format, formatPresent)
 	if cerr != nil {
 		if e.onError != nil && isConversionFailure(cerr) {
 			return e.onError.Eval(ctx)
@@ -720,8 +882,18 @@ func parseConvert(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 }
 
 // parseConvertAlias parses a $to* shorthand: a single argument (singleton array or unwrapped, 50723)
-// desugared to $convert with a fixed 'to' (and, for $toString, the implicit "auto" format).
-func parseConvertAlias(op, to, format string) func(bson.RawValue, *parseCtx) (Expr, error) {
+// desugared to $convert with a fixed 'to' (and, for $toString/$toUUID, an implicit format). When
+// subtype ≥ 0 (only $toUUID), 'to' is the {type, subtype} object form.
+func parseConvertAlias(op, to, format string, subtype int) func(bson.RawValue, *parseCtx) (Expr, error) {
+	var toConst Expr
+	if subtype >= 0 {
+		d := value.NewDocument()
+		d.Set("type", value.Str(to))
+		d.Set("subtype", value.Int32(int32(subtype)))
+		toConst = &constant{d}
+	} else {
+		toConst = &constant{value.Str(to)}
+	}
 	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		args, err := parseArgs(rv, pc)
 		if err != nil {
@@ -731,7 +903,7 @@ func parseConvertAlias(op, to, format string) func(bson.RawValue, *parseCtx) (Ex
 			return nil, mongoerr.Newf(mongoerr.CodeConvertAliasArity,
 				"%s requires a single argument, got %d", op, len(args))
 		}
-		e := &convertExpr{input: args[0], to: &constant{value.Str(to)}}
+		e := &convertExpr{input: args[0], to: toConst}
 		if format != "" {
 			e.format = &constant{value.Str(format)}
 		}

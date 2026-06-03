@@ -8358,3 +8358,73 @@ func TestDiffConvertRapid(t *testing.T) {
 }
 
 func isStrV(v value.Value) bool { _, ok := v.(value.Str); return ok }
+
+// convBinFormats / convBin*Subtypes / convBinStrings drive the BinData $convert differential. Subtypes
+// are kept to those accepting arbitrary bytes without mongod's per-subtype output/insert validation
+// (general 0 / user-defined 128,255) plus the invalid cases; 4=newUUID is used only where the data is a
+// valid 16-byte UUID. The full valid-subtype range (incl. 5/8/9) is pinned by a probe, not here.
+var convBinFormats = []any{"auto", "base64", "base64url", "hex", "utf8", "uuid", "bogus", int32(5), nil}
+var convBinStrSubtypes = []any{int32(0), int32(4), int32(128), int32(255), int32(10), int32(127), int32(-1), 2.5, "x"}
+var convBinBinSubtypes = []any{int32(0), int32(128), int32(255), int32(10), int32(127), int32(-1), 2.5, "x"}
+var convBinStrings = []string{"AQIDBAU=", "AQIDBAU", "0102030405", "hello", "01234567-89ab-cdef-0123-456789abcdef",
+	"not-a-uuid", "!!!bad", "0G", "", "AB-_", "f0f0"}
+
+// TestDiffConvertBinRapid: the BinData $convert cells — string→BinData and BinData→string (formats
+// base64/base64url/hex/utf8/uuid/auto) and BinData→BinData (subtype change) plus $toUUID — must agree
+// with the oracle byte-for-byte: the encoded/decoded value, the format-required error (4341115), the
+// subtype validation (4341106/4341107/4341108), the uuid/subtype mismatch and decode failures
+// (ConversionFailure 241), and onError.
+func TestDiffConvertBinRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("bin", value.Binary{Subtype: byte(rapid.SampledFrom([]int{0, 128, 255}).Draw(t, "binsub")), Data: rapid.SliceOfN(rapid.Byte(), 0, 18).Draw(t, "bindata")})
+		d.Set("uuid", value.Binary{Subtype: 4, Data: rapid.SliceOfN(rapid.Byte(), 16, 16).Draw(t, "uuiddata")})
+		d.Set("s", value.Str(rapid.SampledFrom(convBinStrings).Draw(t, "s")))
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		insertBoth(t, b, coll, []bson.Raw{raw})
+
+		var expr bson.D
+		switch rapid.IntRange(0, 4).Draw(t, "shape") {
+		case 0: // string → BinData {type, subtype} with format
+			to := bson.D{{"type", "binData"}, {"subtype", rapid.SampledFrom(convBinStrSubtypes).Draw(t, "st")}}
+			args := bson.D{bE("input", "$s"), bE("to", to)}
+			if rapid.Bool().Draw(t, "hf") {
+				args = append(args, bE("format", rapid.SampledFrom(convBinFormats).Draw(t, "f")))
+			}
+			if rapid.Bool().Draw(t, "hoe") {
+				args = append(args, bE("onError", "ERR"))
+			}
+			expr = bD(bE("$convert", args))
+		case 1: // BinData → string with format
+			args := bson.D{bE("input", rapid.SampledFrom([]string{"$bin", "$uuid"}).Draw(t, "bi")), bE("to", "string")}
+			if rapid.Bool().Draw(t, "hf") {
+				args = append(args, bE("format", rapid.SampledFrom(convBinFormats).Draw(t, "f")))
+			}
+			if rapid.Bool().Draw(t, "hoe") {
+				args = append(args, bE("onError", "ERR"))
+			}
+			expr = bD(bE("$convert", args))
+		case 2: // BinData → BinData (subtype change)
+			to := bson.D{{"type", "binData"}, {"subtype", rapid.SampledFrom(convBinBinSubtypes).Draw(t, "st")}}
+			expr = bD(bE("$convert", bson.D{bE("input", rapid.SampledFrom([]string{"$bin", "$uuid"}).Draw(t, "bi")), bE("to", to)}))
+		case 3: // $toUUID
+			if rapid.Bool().Draw(t, "arr") {
+				expr = bD(bE("$toUUID", bson.A{"$s"}))
+			} else {
+				expr = bD(bE("$toUUID", "$s"))
+			}
+		default: // BinData → bool / numeric code targets
+			expr = bD(bE("$convert", bson.D{bE("input", "$bin"), bE("to", rapid.SampledFrom([]any{"bool", "int", "string", int32(5)}).Draw(t, "tt"))}))
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}

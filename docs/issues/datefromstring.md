@@ -18,19 +18,21 @@ free-form mode; the format mode could be done later if needed)
   is more bounded but still carries timelib parsing quirks (whitespace handling, out-of-range component
   acceptance, the time-zone-in-string rejection rules, the missing-element `ConversionFailure`).
 
-Per the Quality bar and the `$convert` precedent (docs/issues/convert-expr.md), shipping a partial
-parser that silently disagrees is worse than a loud failure. moncko therefore loud-fails
-`$dateFromString` with `Unimplemented` (code 115, the recognized-but-unimplemented marker) — never a
-wrong result.
+Per the Quality bar, shipping a partial parser that silently disagrees is worse than a loud failure, so
+moncko loud-fails `$dateFromString` with `Unimplemented` (code 115, the recognized-but-unimplemented
+marker) — never a wrong result. The same free-form parser backs `$convert`'s **string→date** cell
+(`table[String][Date]` → `TimeZoneDatabase::fromString`), so that one `$convert` cell is loud-failed
+(115) too; the rest of the `$convert` matrix is implemented (convert.go).
 
 The output direction, `$dateToString`, IS implemented and verified (it is a closed strftime layer, not
 a free-form parser).
 
 ## Handling (until/unless this lands)
 
-`$dateFromString` stays in `unimplementedExprOps` (operators.go), so it parses to a loud
-`Unimplemented` error. No differential exercises it (its result would be a real date on the oracle vs
-115 on moncko — the deliberate unimplemented-loud state, not a silent divergence).
+`$dateFromString` stays in `unimplementedExprOps` (operators.go), and `$convert`'s string→date cell
+returns `Unimplemented` from the conversion table, so both parse/evaluate to a loud `Unimplemented`
+error. No differential exercises them (the result would be a real date on the oracle vs 115 on moncko —
+the deliberate unimplemented-loud state, not a silent divergence).
 
 ## Resolution
 
