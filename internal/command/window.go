@@ -23,10 +23,10 @@ import (
 // is byte-identical.
 //
 // Implemented so far: the document-based-window accumulators $sum/$avg/$min/$max/$count/$push, the
-// window endpoints $first/$last, the positional $shift, and the rank functions
-// $rank/$denseRank/$documentNumber. Every other v8.0 window operator and the range-based window forms
-// are recognized and loud-fail (CommandNotSupported 115) rather than silently approximate —
-// docs/issues/setwindowfields-operators.md.
+// window endpoints $first/$last, the positional $shift, the rank functions $rank/$denseRank/
+// $documentNumber, and $stdDevPop/$stdDevSamp over left-unbounded windows. Every other v8.0 window
+// operator, the range-based window forms, and bounded-window $stdDev are recognized and loud-fail
+// (CommandNotSupported 115) rather than silently approximate — docs/issues/setwindowfields-operators.md.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
 	sortLess      func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
@@ -63,6 +63,8 @@ const (
 	wopRank
 	wopDenseRank
 	wopDocNumber
+	wopStdDevPop
+	wopStdDevSamp
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -126,12 +128,18 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$sum": wopSum, "$avg": wopAvg, "$min": wopMin, "$max": wopMax, "$push": wopPush, "$count": wopCount,
 	"$first": wopFirst, "$last": wopLast, "$shift": wopShift,
 	"$rank": wopRank, "$denseRank": wopDenseRank, "$documentNumber": wopDocNumber,
+	"$stdDevPop": wopStdDevPop, "$stdDevSamp": wopStdDevSamp,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
 // implicit [unbounded, current] window — accumulator_rank.cpp).
 func isRankOp(k windowOpKind) bool {
 	return k == wopRank || k == wopDenseRank || k == wopDocNumber
+}
+
+// isStdDev reports whether a kind is $stdDevPop/$stdDevSamp.
+func isStdDev(k windowOpKind) bool {
+	return k == wopStdDevPop || k == wopStdDevSamp
 }
 
 // parseSetWindowFields compiles a $setWindowFields stage. The spec is a strict IDL struct
@@ -293,6 +301,13 @@ func parseWindowFunction(name string, rv bson.RawValue, hasSortBy, sortIsSingle 
 		default:
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
 		}
+	}
+	// $stdDev over a bounded (removable) window is deferred: mongod's removable executor slides an
+	// incremental sum-of-squares whose floating error decides the degenerate-zero result TYPE (NumberInt
+	// 0 vs the non-removable NumberDouble 0.0), which a fresh recompute cannot reproduce. The
+	// left-unbounded (non-removable) form is byte/type-faithful — docs/issues/setwindowfields-operators.md.
+	if isStdDev(kind) && bounds.lower.kind != bUnbounded {
+		return windowOutput{}, mongoerr.Unimplemented("$setWindowFields " + opName + " over a bounded (removable) window")
 	}
 	return windowOutput{op: kind, input: input, bounds: bounds}, nil
 }
@@ -656,6 +671,10 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowMinMax(in, o.bounds, true), nil
 	case wopPush:
 		return windowPush(in, o.bounds), nil
+	case wopStdDevPop:
+		return windowStdDev(in, o.bounds, false), nil
+	case wopStdDevSamp:
+		return windowStdDev(in, o.bounds, true), nil
 	case wopFirst:
 		return windowEndpoint(in, o.bounds, false), nil
 	case wopLast:
@@ -865,6 +884,46 @@ func windowPush(in []value.Value, bounds docWindowBounds) []value.Value {
 			}
 		}
 		r[j] = arr
+	}
+	return r
+}
+
+// windowStdDev computes $stdDevPop (samp=false) / $stdDevSamp (samp=true) over each LEFT-UNBOUNDED
+// document window by recomputing Welford's running variance over the window's numeric values. This is the
+// non-removable executor (AccumulatorStdDev::getValue): a population std-dev needs ≥1 value, a sample
+// std-dev ≥2 (else null), and the result is always Double(sqrt(m2/adjusted)) — a single-element
+// population window is Double(0.0). The incremental accumulation order matches mongod's (pure adds in
+// partition order), and the result is compared with a relative tolerance (compareResultsApprox) since the
+// std-dev is irrational. (Bounded/removable windows loud-fail at parse — see parseWindowFunction; a
+// non-finite value would there flip the result to null, which is out of scope for the left-unbounded
+// finite corpus.)
+func windowStdDev(in []value.Value, bounds docWindowBounds, samp bool) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := windowSpan(j, m, bounds)
+		var count int64
+		var mean, m2 float64
+		for k := a; k <= b; k++ {
+			v := in[k]
+			if !value.IsNumeric(v) {
+				continue
+			}
+			f := value.CoerceToDouble(v)
+			count++
+			delta := f - mean
+			mean += delta / float64(count)
+			m2 += delta * (f - mean)
+		}
+		adjusted := count
+		if samp {
+			adjusted = count - 1
+		}
+		if adjusted <= 0 {
+			r[j] = value.Null{}
+		} else {
+			r[j] = value.Double(math.Sqrt(m2 / float64(adjusted)))
+		}
 	}
 	return r
 }

@@ -5599,6 +5599,110 @@ func TestDiffWindowFields(t *testing.T) {
 	})
 }
 
+// genWindowStdDevDoc builds a corpus document for the window std-dev differential: a unique _id, a
+// partition key g, a UNIQUE sort key s (a permutation value, for deterministic windows), and a finite
+// numeric field x (sometimes missing/null → skipped). Only finite numerics are used: a non-finite value
+// would expose the removable-vs-non-removable null/NaN divergence (windowStdDev's note), which is out of
+// scope here.
+func genWindowStdDevDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "swg"))))
+	d.Set("s", value.Int32(int32(s)))
+	switch rapid.IntRange(0, 5).Draw(t, "swxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "swx64"))))
+	case 3:
+		d.Set("x", value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "swxd")))) // a finite double
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "swx32"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// leftUnboundedWindowSpecs are the left-unbounded document windows (plus nil = the default
+// [unbounded, unbounded]). $stdDev uses only these: mongod runs them through the non-removable
+// AccumulatorStdDev, which a fresh Welford recompute matches in both value (within tolerance) and result
+// type — a bounded/removable window instead slides an incremental sum-of-squares whose floating error
+// decides the degenerate-zero type (NumberInt vs NumberDouble), and moncko loud-fails it
+// (docs/issues/setwindowfields-operators.md).
+var leftUnboundedWindowSpecs = []any{
+	nil,
+	bD(bE("documents", bson.A{"unbounded", "unbounded"})),
+	bD(bE("documents", bson.A{"unbounded", "current"})),
+	bD(bE("documents", bson.A{"unbounded", 0})),
+	bD(bE("documents", bson.A{"unbounded", 2})),
+	bD(bE("documents", bson.A{"unbounded", -1})),
+}
+
+// genStdDevField builds a $stdDevPop/$stdDevSamp output statement over the field x with a random
+// left-unbounded window.
+func genStdDevField(t *rapid.T, op string) bson.D {
+	body := bD(bE(op, "$x"))
+	if w := rapid.SampledFrom(leftUnboundedWindowSpecs).Draw(t, "sw_"+op); w != nil {
+		body = append(body, bE("window", w))
+	}
+	return body
+}
+
+// TestDiffWindowStdDev: random $stdDevPop/$stdDevSamp over left-unbounded documents windows must agree
+// within a relative tolerance (compareResultsApprox — the std-dev is irrational and its last bits are
+// not contractually reproducible across mongod's executors). A unique sortBy key makes the windows
+// deterministic; a trailing $sort on _id orders the output for the compare.
+func TestDiffWindowStdDev(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowStdDevDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		spec := bson.D{}
+		if rapid.Bool().Draw(t, "swpart") {
+			spec = append(spec, bE("partitionBy", "$g"))
+		}
+		dir := 1
+		if rapid.Bool().Draw(t, "swdesc") {
+			dir = -1
+		}
+		spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+		out := bson.D{}
+		if rapid.Bool().Draw(t, "use_sp") {
+			out = append(out, bE("sp", genStdDevField(t, "$stdDevPop")))
+		}
+		if rapid.Bool().Draw(t, "use_ss") || len(out) == 0 {
+			out = append(out, bE("ss", genStdDevField(t, "$stdDevSamp")))
+		}
+		spec = append(spec, bE("output", out))
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- N-accumulators ($minN/$maxN/$firstN/$lastN) differential. The input field x is a single numeric
 // type (int32) plus null/missing, so $minN/$maxN ordering ties are byte-identical (which equal
 // instance is kept is then immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep order and map
