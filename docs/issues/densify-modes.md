@@ -13,16 +13,22 @@ emits, per partition, `realDocs ∪ {grid chain within bounds, suppressing grid 
 
 The **full parse and validation** (every Location and IDL error code — 5733401/6586400/5733403/5733402/
 5733409/5733406/5876900/5733405/5733410/5946800/5946802/5733404/5733408/8993000, plus the runtime
-5733201/6053600/5897900) is implemented for ALL modes. **Done:** explicit INTEGER bounds (chunk 1) and
+5733201/6053600/5897900) is implemented for ALL modes. **Done:** explicit INTEGER bounds (chunk 1),
 `bounds: "partition"` for any non-decimal type (chunk 2 — anchored at the real min, no rangeStart
-decrement, so doubles are byte-exact too). Differentially verified by `TestDiffDensify`. Only the
+decrement, so doubles are byte-exact too), and NON-partitioned `bounds: "full"` for integers (chunk 3 —
+the sole partition's min IS the global min). Differentially verified by `TestDiffDensify`. Only the
 **execution** of the modes below remains.
 
 ## Deferred (loud-fail CommandNotSupported 115 at parse, after full validation)
 
-- **`bounds: "full"`** — densify every partition over the GLOBAL [min, max] (max inclusive), grid anchored
-  at the global min; the desugar sort drops the partition fields (full reorders across partitions), so the
-  output is globally densify-ordered with partitions interleaved. (chunk 3)
+- **PARTITIONED `bounds: "full"`** — has a streaming quirk the materialized grid model cannot reproduce: a
+  partition first seen AFTER the global min is established is tracked at `globalMin - step` (the
+  `checkFirstDocAgainstRangeStart` "between globalMin and globalMin+step" branch stores `globalMin.decrement`
+  without advancing past the real doc), so the finish pass `finishDensifyingPartitionedInputHelper`
+  regenerates the WHOLE global grid for it — DUPLICATING that partition's own on-grid real docs (a real doc
+  and a generated doc at the same value both appear). Reproducing it byte-exactly needs a faithful
+  per-partition streaming state-machine simulation, not the grid-minus-coincident-reals collapse. The
+  desugar sort also drops the partition fields for full (full reorders across partitions). (chunk 3b)
 - **Date (`unit`) densification** — `range.unit` present (a date field/bounds): the grid increments by
   calendar `dateAdd` (value.DateAddMillis) instead of `AddNumeric`, and `DensifyValue` carries a Date vs a
   number. Spans all three bounds modes. (chunk 4)

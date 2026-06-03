@@ -35,8 +35,10 @@ const (
 // make the gap-front vs minOverride first-grid-value paths coincide, incr(decr(lo)) == lo, so it is
 // byte-exact); and 'partition' bounds for any non-decimal type — each partition's grid runs from its real
 // min to its real max (exclusive), anchored at min with NO rangeStart decrement, so there is no path
-// subtlety and double values are byte-exact too. Still deferred (loud-fail 115, docs/issues/densify-modes.md):
-// 'full' bounds, date (unit) densification, double/decimal explicit bounds, and decimal partition values.
+// subtlety and double values are byte-exact too; and NON-partitioned 'full' bounds for integers (the sole
+// partition's min IS the global min, anchored at the global [min, max] with the upper bound INCLUSIVE).
+// Still deferred (loud-fail 115, docs/issues/densify-modes.md): PARTITIONED 'full' (a streaming duplicate
+// quirk), date (unit) densification, double/decimal explicit/full bounds, and decimal partition values.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned
@@ -130,11 +132,25 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	}
 	switch bk {
 	case densifyFull:
-		return nil, mongoerr.Unimplemented("$densify 'full' bounds")
+		// PARTITIONED full mode has a streaming quirk the materialized grid model cannot reproduce: a
+		// partition first seen after the global min is established is tracked at globalMin-step, so the
+		// finish pass regenerates the WHOLE global grid for it — duplicating that partition's own on-grid
+		// real docs (real + generated at the same value). Reproducing it needs a faithful per-partition
+		// state-machine simulation; deferred (docs/issues/densify-modes.md). Non-partitioned full has no such
+		// quirk (its sole partition's min IS the global min).
+		if len(partitionByFields) > 0 {
+			return nil, mongoerr.Unimplemented("$densify partitioned 'full' bounds")
+		}
+		// Full anchors the grid at the global min via globalMin.decrement (gap-front) / globalMin exact
+		// (finish) — the same path-dependence as explicit bounds — so a non-integer step (and, at runtime, a
+		// non-integer global min) is deferred; integers are byte-exact.
+		if densifyNonInteger(step) {
+			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a non-integer (double/decimal) step")
+		}
 	case densifyExplicit:
 		// Explicit double/decimal bounds: the first grid value is path-dependent (incr(decr(lo)) for the
 		// gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
-		if t := lo.Type(); t == value.TypeDouble || t == value.TypeDecimal128 {
+		if densifyNonInteger(lo) {
 			return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
 		}
 	case densifyPartition:
@@ -154,10 +170,13 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		}
 		ex.partExpr = pe
 	}
-	// The desugar's sort pattern: partition fields then the densify field (non-Full bounds).
+	// The desugar's sort pattern: partition fields then the densify field — EXCEPT 'full' bounds, which
+	// drop the partition fields (full reorders across partitions; getSortPatternForDensify).
 	idx, sb := bsoncore.AppendDocumentStart(nil)
-	for _, p := range partitionByFields {
-		sb = bsoncore.AppendInt32Element(sb, p, 1)
+	if bk != densifyFull {
+		for _, p := range partitionByFields {
+			sb = bsoncore.AppendInt32Element(sb, p, 1)
+		}
 	}
 	sb = bsoncore.AppendInt32Element(sb, fieldStr, 1)
 	sb, _ = bsoncore.AppendDocumentEnd(sb, idx)
@@ -377,12 +396,34 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		g.realVal = append(g.realVal, fv)
 	}
 
+	// Full mode anchors EVERY partition's grid at the global [min, max] (max inclusive); the global min/max
+	// are the smallest/largest real densify values across all partitions (the first/last in the field-sorted
+	// stream). Computed once here.
+	var gMin, gMax value.Value
+	if ex.boundsKind == densifyFull {
+		for _, g := range groups {
+			for _, v := range g.realVal {
+				if gMin == nil || value.Compare(v, gMin) < 0 {
+					gMin = v
+				}
+				if gMax == nil || value.Compare(v, gMax) > 0 {
+					gMax = v
+				}
+			}
+		}
+		if gMin != nil && densifyNonInteger(gMin) { // see the parse-time deferral
+			return nil, mongoerr.Unimplemented("$densify 'full' bounds over a non-integer (double/decimal) global min")
+		}
+	}
+
 	generated := 0
 	for _, g := range groups {
 		// Per-mode grid bounds: explicit uses the fixed [lo, hi); partition uses the partition's own
-		// [min, max) — min/max by ValueComparator over its real values. (min is always a real doc, so the
-		// grid point at min is suppressed by the coincidence dedup, matching mongod generating from min+step.)
+		// [min, max) — min/max by ValueComparator over its real values (min is always a real doc, so the grid
+		// point at min is suppressed by the coincidence dedup, matching mongod generating from min+step);
+		// full uses the global [min, max] for every partition, with the upper bound INCLUSIVE.
 		var glo, ghi value.Value
+		maxInclusive := false
 		switch ex.boundsKind {
 		case densifyExplicit:
 			glo, ghi = ex.lo, ex.hi
@@ -402,9 +443,14 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 			if densifyDecimal(glo) { // a decimal grid anchor would diverge by a ULP (decimal-math-ops.md)
 				return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal densify value")
 			}
+		case densifyFull:
+			if gMin == nil {
+				continue // empty input → no global bounds → nothing to generate
+			}
+			glo, ghi, maxInclusive = gMin, gMax, true
 		}
 		cur := glo
-		for value.Compare(cur, ghi) < 0 { // grid glo, glo+step, … strictly below ghi
+		for cmp := value.Compare(cur, ghi); cmp < 0 || (cmp == 0 && maxInclusive); cmp = value.Compare(cur, ghi) {
 			if !densifyHasReal(g.realVal, cur) {
 				if generated++; generated > densifyMaxDocs {
 					return nil, mongoerr.Newf(mongoerr.CodeDensifyTooManyDocs,
@@ -432,6 +478,14 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 // densifyDecimal reports whether v is a NumberDecimal (whose increment would be a ULP off mongod's
 // Intel-BID arithmetic via ericlagergren — decimal-math-ops.md).
 func densifyDecimal(v value.Value) bool { return v.Type() == value.TypeDecimal128 }
+
+// densifyNonInteger reports whether v is double- or decimal-TYPED — the deferred grid-anchor types for the
+// explicit and 'full' modes (whose anchor goes through a decrement/increment whose first value is
+// path-dependent for non-integers); integer types make incr(decr(x)) == x.
+func densifyNonInteger(v value.Value) bool {
+	t := v.Type()
+	return t == value.TypeDouble || t == value.TypeDecimal128
+}
 
 // densifyHasReal reports whether any real densify value coincides with grid value g (ValueComparator).
 func densifyHasReal(reals []value.Value, g value.Value) bool {

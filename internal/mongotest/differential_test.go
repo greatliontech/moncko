@@ -6296,20 +6296,22 @@ func TestDiffFill(t *testing.T) {
 	})
 }
 
-// --- $densify (explicit integer + 'partition' bounds; full/date deferred — densify-modes.md) ---
+// --- $densify (explicit integer / 'partition' / 'full' bounds; date deferred — densify-modes.md) ---
 
 // TestDiffDensify: random $densify must agree with the oracle byte-exactly (compareResultsLogical).
 // $densify desugars to a $sort + a generative $_internalDensify that fills gaps in the numeric `field` on
-// a step grid per partition: every input doc passes through, and each grid point not coincident
-// (ValueComparator) with a real doc spawns a generated doc carrying the partition key + that grid value.
-// The grid is byte-exact (value.AddNumeric replays ExpressionAdd). Two bounds modes are exercised:
-// explicit [lo,hi) (INTEGER only — incr(decr(lo)) == lo for integers, sidestepping the deferred
-// double/decimal first-grid-value path-dependence) and 'partition' (each partition's own [min, max),
-// anchored at the real min with no rangeStart decrement, so it is byte-exact for any non-decimal type).
-// The corpus exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish
-// pass-through, and EMPTY input (non-partitioned explicit empty input still generates the full grid). A
-// trailing $sort by (v[, p], _id) gives a total order for the zip compare; generated docs lack _id but are
-// uniquely keyed by (v, p). mode 0 pins the parse-error codes.
+// a step grid: every input doc passes through, and each grid point not coincident (ValueComparator) with a
+// real doc spawns a generated doc carrying the partition key + that grid value. The grid is byte-exact
+// (value.AddNumeric replays ExpressionAdd). Three bounds modes are exercised: explicit [lo,hi) (INTEGER
+// only — incr(decr(lo)) == lo for integers, sidestepping the deferred double/decimal first-grid-value
+// path-dependence), 'partition' (each partition's own [min, max), anchored at the real min with no
+// rangeStart decrement → byte-exact for any non-decimal type), and NON-partitioned 'full' (the global
+// [min, max], max inclusive — INTEGER only, sharing the explicit anchor path-dependence; partitioned full
+// is deferred for a streaming duplicate quirk — densify-modes.md). The corpus
+// exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish pass-through, and
+// EMPTY input (non-partitioned explicit empty input still generates the full grid). A trailing $sort by
+// (v[, p], _id) gives a total order for the zip compare; generated docs lack _id but are uniquely keyed by
+// (v, p). mode 0 pins the parse-error codes.
 func TestDiffDensify(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6317,8 +6319,14 @@ func TestDiffDensify(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		errorMode := rapid.IntRange(0, 4).Draw(t, "dmode") == 0
-		partBounds := !errorMode && rapid.Bool().Draw(t, "dpb")    // bounds: "partition" vs explicit [lo,hi]
-		partitioned := partBounds || rapid.Bool().Draw(t, "dpart") // 'partition' bounds REQUIRE partitionByFields
+		bc := 0 // valid-path bounds: 0 explicit [lo,hi], 1 "partition", 2 "full"
+		if !errorMode {
+			bc = rapid.IntRange(0, 2).Draw(t, "dbc")
+		}
+		partBounds, fullBounds := bc == 1, bc == 2
+		// 'partition' bounds REQUIRE partitionByFields; partitioned 'full' is deferred (a streaming
+		// duplicate quirk — densify-modes.md), so 'full' is non-partitioned here.
+		partitioned := partBounds || (!fullBounds && rapid.Bool().Draw(t, "dpart"))
 		useInt64 := rapid.Bool().Draw(t, "dint64")
 		step := rapid.IntRange(1, 4).Draw(t, "dstep")
 		lo := rapid.IntRange(-4, 4).Draw(t, "dlo")
@@ -6326,10 +6334,10 @@ func TestDiffDensify(t *testing.T) {
 
 		// Distinct v candidates (shuffled) so every real densify value is unique → the trailing (v, p, _id)
 		// sort is a total order. For explicit bounds the candidates straddle [lo-3, hi+3] so some land on the
-		// grid (dedup) and some fall off / out of bounds; for 'partition' bounds the grid is each partition's
-		// own [min, max), so a wider fixed range suffices.
+		// grid (dedup) and some fall off / out of bounds; for 'partition'/'full' bounds the grid is data-driven
+		// (each partition's own [min, max), or the global [min, max]), so a wider fixed range suffices.
 		candLo, candHi := lo-3, hi+3
-		if partBounds {
+		if partBounds || fullBounds {
 			candLo, candHi = -10, 10
 		}
 		cands := make([]int, 0, candHi-candLo+1)
@@ -6403,9 +6411,12 @@ func TestDiffDensify(t *testing.T) {
 			if partitioned {
 				sp = append(sp, bE("partitionByFields", bson.A{"p"}))
 			}
-			if partBounds {
+			switch {
+			case partBounds:
 				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", "partition"))))
-			} else {
+			case fullBounds:
+				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", "full"))))
+			default:
 				sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", bson.A{typed(lo), typed(hi)}))))
 			}
 			spec = sp
