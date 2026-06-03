@@ -49,3 +49,36 @@ differentially verified (`TestDiffLookupRapid`).
 Build the correlated variable scope, implement the `let`/`pipeline` form against it, and extend
 `TestDiffLookupRapid` (or a new test) to cover the sub-pipeline form. Then promote this rationale into
 the `$lookup` implementation comment and delete this issue.
+
+### Designed mechanism (Spec-first, pending implementation)
+
+mongod keeps the `let` bindings in a **mutable `Variables` store in the shared `ExpressionContext`**:
+the names are fixed in the `VariablesParseState` at parse, and the values are re-set per input document
+before each sub-pipeline execution; every expression in the sub-pipeline reads the shared store. The
+faithful moncko port is a per-run variable **cell** declared at parse and re-bound per input document:
+
+1. **`expr` package** — add `expr.Vars` (a cell holding the declared names + the current per-document
+   `*scope`), `expr.ParseInScope(rv, declaredNames)` (seeds `parseCtx.vars` so `$$v` validates), and
+   `(*EvalCtx).WithVars(*Vars)` (sets `EvalCtx.vars` to the cell's current scope; `$let`/`$map` still
+   chain onto it). A nil cell is "no variables" (every existing call site is unchanged).
+2. **`query` package** — thread a parse context carrying `*expr.Vars` through `Parse`/`parsePathless`/
+   the `$and`/`$or`/`$nor` recursion (query's matcher parse is currently un-threaded free functions —
+   this is the bulk of the change). The `$expr` case parses via `expr.ParseInScope` and the resulting
+   `exprMatch` **captures the cell**; `exprMatch.Matches` evaluates with `EvalCtx{Root: doc}.WithVars(cell)`.
+   `Matches`/`stageFn` signatures do NOT change — the cell is captured at parse, read at run.
+   CAUTION: `query.Matches` is shared by find/update/delete/findAndModify — keep the nil-cell path
+   byte-identical (regression risk).
+3. **`command` package** — `pipeCtx.vars *expr.Vars` (nil at top level), threaded through
+   `parseStage` into the expression-bearing stage parsers (`$project`/`$addFields`/`$set` reshape,
+   `$group`, `$replaceRoot`/`$replaceWith`, and the `$match` matcher via `query.ParseInScope`). Each
+   `&expr.EvalCtx{Root: doc}` in those stages becomes `…WithVars(pc.vars)`. A `$$v` in a stage that is
+   NOT var-threaded would silently mis-evaluate, so either thread ALL expression-bearing stages or
+   loud-fail (CommandNotSupported) a correlated sub-pipeline containing an un-threaded expression stage
+   (bucket/facet/nested-$lookup/$unionWith) — never a silent divergence.
+4. **`$lookup` let/pipeline** — parse `let` exprs against the OUTER (top-level) scope; build a `*Vars`
+   cell with the `let` names; parse the sub-pipeline with `pipeCtx{…, vars: cell}`. At run, per input
+   doc D: eval the `let` exprs against `EvalCtx{Root: D}`, `cell.Bind(...)`, run the sub-pipeline over
+   the foreign collection, collect into `as`. Safe to mutate the cell because the sub-pipeline runs
+   sequentially per input doc (moncko aggregates single-threaded — assert this assumption holds).
+   Validation: `from`+`as` required; `let`/`pipeline` parse like `$unionWith`'s pipeline;
+   `localField`/`foreignField` may combine with `let`/`pipeline` (an extra equi-join `$match` prepended).
