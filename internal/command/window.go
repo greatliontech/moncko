@@ -25,7 +25,8 @@ import (
 // Implemented so far: the accumulators $sum/$avg/$min/$max/$count/$push, the window endpoints
 // $first/$last, the positional $shift, the rank functions $rank/$denseRank/$documentNumber,
 // $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
-// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, and $covariancePop/$covarianceSamp — over both
+// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, and the
+// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window) — over both
 // documents-based AND numeric range-based windows. Every op is driven off the per-document window index
 // span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
@@ -75,6 +76,7 @@ const (
 	wopNAcc // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN (reuses the $group N machinery)
 	wopCovPop
 	wopCovSamp
+	wopLocf
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -145,6 +147,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$minN": wopNAcc, "$maxN": wopNAcc, "$firstN": wopNAcc, "$lastN": wopNAcc,
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
+	"$locf": wopLocf,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -297,6 +300,9 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 	if kind == wopNAcc {
 		return parseWindowNAcc(name, opName, elems, si)
 	}
+	if kind == wopLocf {
+		return parseLocf(elems)
+	}
 
 	bounds := defaultDocBounds()
 	var input expr.Expr
@@ -445,6 +451,37 @@ func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, si sor
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeWindowRankSortBy, "%s must be specified with a top level sortBy expression with exactly one element", opName)
 	}
 	return windowOutput{op: kind}, nil
+}
+
+// parseLocf parses a $locf output statement {$locf: <expr>} (window_function_expression.h
+// ExpressionFromLeftUnboundedWindowFunction::parse, accumulator_locf.cpp). $locf is a non-removable
+// left-unbounded [unbounded, current] window accumulator that carries forward the last non-nullish
+// input value: it rejects a 'window' field (FailedToParse), takes a single expression input, and
+// requires no sortBy (unlike the rank functions / $shift / $linearFill, the parse never calls
+// validateSortBy). The bounds are fixed [unbounded, current] regardless of input order.
+func parseLocf(elems []bson.RawElement) (windowOutput, error) {
+	var input expr.Expr
+	haveFunc := false
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == "window":
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field is not allowed in $locf")
+		case validWindowOps[key]:
+			if haveFunc {
+				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
+			}
+			haveFunc = true
+			ex, err := expr.Parse(e.Value())
+			if err != nil {
+				return windowOutput{}, err
+			}
+			input = ex
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
+		}
+	}
+	return windowOutput{op: wopLocf, input: input, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
 }
 
 // parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
@@ -933,6 +970,8 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowEndpoint(in, spans, true), nil
 	case wopShift:
 		return windowShift(in, o.shiftBy, o.shiftDefault), nil
+	case wopLocf:
+		return windowLocf(in, spans), nil
 	}
 	return nil, mongoerr.Internal("unreachable window operator")
 }
@@ -1089,6 +1128,28 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 		} else {
 			r[j] = in[k]
 		}
+	}
+	return r
+}
+
+// windowLocf computes $locf (accumulator_locf.cpp AccumulatorLocf): the last non-nullish input value
+// seen up to and including each document, defaulting to null before the first non-nullish one. The
+// window is fixed [unbounded, current], so each span is [0, j] and the result is the forward carry of
+// the last non-nullish input within it; a null/missing/undefined input does not update the carry (it
+// inherits the carried value, which is how $locf "fills" a previously-missing field). The result is the
+// exact input value, so it is compared byte-exactly (compareResultsLogical).
+func windowLocf(in []value.Value, spans [][2]int) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		var carry value.Value = value.Null{}
+		for k := a; k <= b; k++ {
+			if !nullish(in[k]) {
+				carry = in[k]
+			}
+		}
+		r[j] = carry
 	}
 	return r
 }

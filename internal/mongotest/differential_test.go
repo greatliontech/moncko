@@ -5703,6 +5703,93 @@ func TestDiffWindowStdDev(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $locf (last-observation-carried-forward fill) ---
+
+// genWindowLocfDoc builds a corpus document for the $locf differential: a unique _id, a partition key g,
+// a UNIQUE sort key s (a permutation value, for deterministic forward-carry order), and a fill field val
+// that is ~1/4 missing and otherwise a genWindowScalar (which itself is sometimes null) — so both kinds
+// of nullish input (missing and null) are exercised alongside real int32/bool/string/date/non-finite
+// values. $locf carries forward the last NON-nullish val; the result is the exact carried value, so the
+// differential compares byte-exactly.
+func genWindowLocfDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "lg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 3).Draw(t, "lvpresent") != 0 { // ~1/4 missing (nullish, does not update the carry)
+		d.Set("val", genWindowScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowLocf: random $locf over a corpus must produce the same per-document carry-forward on
+// moncko and the oracle (value-exact, field-order-insensitive — compareResultsLogical). $locf has fixed
+// [unbounded, current] bounds and rejects an explicit window, so the result depends only on the partition
+// order: when a sortBy is present the unique key s makes it deterministic; the no-sortBy case omits the
+// partitionBy too (a single partition processed in the leading-$sort input order on both backends). The
+// output is projected onto either a new field or the input field itself (overwrite). A trailing $sort on
+// _id orders the output for the zip compare; the invalid branch pins the parse-error codes.
+func TestDiffWindowLocf(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowLocfDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if rapid.IntRange(0, 9).Draw(t, "lvalid") == 0 {
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$locf", "$val"), bE("window", bD(bE("documents", bson.A{"unbounded", "current"})))))))), // 9 $locf rejects a window
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$locf", "$val"), bE("$sum", "$val")))))),                                                // 9 two functions
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$locf", "$val"), bE("bogus", 1)))))),                                                    // 9 unknown argument
+			}).Draw(t, "lbad")
+		} else {
+			sp := bson.D{}
+			outField := rapid.SampledFrom([]string{"filled", "val"}).Draw(t, "loutf") // new field or overwrite the input field
+			if rapid.Bool().Draw(t, "lhassort") {
+				if rapid.Bool().Draw(t, "lpart") {
+					sp = append(sp, bE("partitionBy", "$g"))
+				}
+				dir := 1
+				if rapid.Bool().Draw(t, "ldesc") {
+					dir = -1
+				}
+				sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+			}
+			// else: no sortBy AND no partitionBy — a single partition in the leading-$sort input order,
+			// deterministic on both backends (mongod inserts no $sort, moncko keeps input order).
+			sp = append(sp, bE("output", bD(bE(outField, bD(bE("$locf", "$val"))))))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic input order (matters for the no-sortBy case)
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for

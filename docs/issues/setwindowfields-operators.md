@@ -2,7 +2,7 @@
 
 Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
 ($addToSet; bounded-window $stdDev; $integral/$derivative/$expMovingAvg; range+unit (time) windows;
-$linearFill/$locf; $percentile/$median), and "when window $sum/$avg over decimal (or mixed) is
+$linearFill; $percentile/$median), and "when window $sum/$avg over decimal (or mixed) is
 exercised" for the decimal gap.
 
 ## Context
@@ -15,19 +15,21 @@ positional `$shift`, the rank functions `$rank`/`$denseRank`/`$documentNumber`,
 `$minN`/`$maxN`/`$firstN`/`$lastN`/`$top`/`$bottom`/`$topN`/`$bottomN` (reusing the `$group`
 accumulator machinery, with window functions' classic `validateN` codes), and
 `$covariancePop`/`$covarianceSamp` (all window forms — covariance's `getValue` is shared by both
-executors and always Double) — over both **documents-based and numeric range-based windows** (every op
+executors and always Double), and the carry-forward fill `$locf` (a non-removable left-unbounded
+`[unbounded, current]` accumulator that rejects an explicit `window`, returning the last non-nullish
+input — `accumulator_locf.cpp`) — over both **documents-based and numeric range-based windows** (every op
 is driven off the per-document window index span; range bounds select the span by sortBy value). Faithful
 to mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
 the floating sums via the replayed add-then-remove slide (`removableSum`; the document and range
 removable executors reduce to one diff over the span). Differentially verified by `TestDiffWindowFields`,
 `TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
-`TestDiffWindowTopBottom`, and `TestDiffWindowCovariance`.
+`TestDiffWindowTopBottom`, `TestDiffWindowCovariance`, and `TestDiffWindowLocf`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
 1. **Window operators recognized but unimplemented.** Every name in `validWindowOps` outside
    `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$addToSet`, `$median`, `$percentile`,
-   `$derivative`, `$linearFill`, `$expMovingAvg`, `$integral`, `$locf`. (A name outside `validWindowOps`
+   `$derivative`, `$linearFill`, `$expMovingAvg`, `$integral`. (A name outside `validWindowOps`
    — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
    "Unrecognized window function", matched exactly.)
 
