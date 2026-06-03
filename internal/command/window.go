@@ -1633,14 +1633,21 @@ func (w *windowExec) windowDerivative(o windowOutput, part []*windowEntry, in []
 // the sortBy numeric-or-date (5423900), with 'unit' a Date (5423901) and without 'unit' numeric (5423902);
 // a NaN in any pair makes the whole result NaN. An empty window is null; a single-document window has no
 // trapezoid, so the running sum is empty — RemovableSum's empty getValue is NumberInt 0 without a 'unit'
-// (a bare AccumulatorSum) and Double 0.0 with one (the divide coerces) — and a multi-document window is a
-// Double, compared with a relative tolerance.
+// (a bare AccumulatorSum) and Double 0.0 with one (the divide coerces). A multi-document window is the
+// running integral read off the removable slide (slideIntegral) — a DoubleDoubleSummation replayed by the
+// exact add/remove sequence mongod's executor uses, so the result is BYTE-IDENTICAL (the trapezoid values
+// are commutative-equal to mongod's Value arithmetic, and the compensated summation state matches).
 func (w *windowExec) windowIntegral(o windowOutput, part []*windowEntry, in []value.Value, spans [][2]int) ([]value.Value, error) {
 	xv, err := w.sortByValues(part)
 	if err != nil {
 		return nil, err
 	}
 	m := len(part)
+	pts := make([]integralPoint, m)
+	for j := 0; j < m; j++ {
+		pts[j] = integralPoint{x: numOrDateFloat(xv[j]), y: value.CoerceToDouble(in[j])}
+	}
+	slid := slideIntegral(pts, spans) // the byte-exact running integral (a DoubleDoubleSum) per window
 	r := make([]value.Value, m)
 	for j := 0; j < m; j++ {
 		a, b := spans[j][0], spans[j][1]
@@ -1676,18 +1683,87 @@ func (w *windowExec) windowIntegral(o windowOutput, part []*windowEntry, in []va
 			}
 			continue
 		}
-		var sum float64
-		for k := a; k < b; k++ {
-			x1, y1 := numOrDateFloat(xv[k]), value.CoerceToDouble(in[k])
-			x2, y2 := numOrDateFloat(xv[k+1]), value.CoerceToDouble(in[k+1])
-			sum += (x2 - x1) * (y1 + y2) / 2.0
-		}
+		sum := slid[j]
 		if o.unitMillis != 0 {
 			sum /= float64(o.unitMillis)
 		}
 		r[j] = value.Double(sum)
 	}
 	return r, nil
+}
+
+// integralPoint is a (sortBy, input) pair converted to float64 (a Date sortBy is its epoch milliseconds).
+type integralPoint struct{ x, y float64 }
+
+// integralTrapezoid is the trapezoidal area between two adjacent points (window_function_integral.cpp
+// integralOfTwoPointsByTrapezoidalRule): (x₂-x₁)·(y₁+y₂)/2, or 0 if any coordinate is NaN. The factor
+// order matches mongod's ((y₂+y₁)·(x₂-x₁))/2 up to IEEE-commutative add/multiply, so it is bit-identical.
+func integralTrapezoid(p1, p2 integralPoint) float64 {
+	if math.IsNaN(p1.x) || math.IsNaN(p1.y) || math.IsNaN(p2.x) || math.IsNaN(p2.y) {
+		return 0
+	}
+	return (p2.x - p1.x) * (p1.y + p2.y) / 2.0
+}
+
+// removableIntegral is the running $integral state — a faithful port of WindowFunctionIntegral: a
+// DoubleDoubleSummation of the per-adjacent-pair trapezoids plus the window's points in order. add()
+// contributes the trapezoid joining the new point to the previous last; remove() subtracts the trapezoid
+// joining the departing first point to the new first — mongod's exact add/remove sequence, so the
+// compensated sum is byte-identical (and add(t) then remove's add(-t) cancel exactly).
+type removableIntegral struct {
+	dd   value.DoubleDoubleSum
+	fifo []integralPoint
+}
+
+func (s *removableIntegral) add(p integralPoint) {
+	if len(s.fifo) > 0 {
+		s.dd.AddDouble(integralTrapezoid(s.fifo[len(s.fifo)-1], p))
+	}
+	s.fifo = append(s.fifo, p)
+}
+
+func (s *removableIntegral) remove() {
+	removed := s.fifo[0]
+	s.fifo = s.fifo[1:]
+	if len(s.fifo) > 0 {
+		s.dd.AddDouble(-integralTrapezoid(removed, s.fifo[0]))
+	}
+}
+
+// slideIntegral replays the removable executor's add-then-remove slide over the per-document spans (the
+// same sequence slideRemovableSum uses), returning the running DoubleDoubleSummation integral for each
+// window — the value mongod's _integral holds at that document, before any unit scaling. Validation and
+// the empty/single/NaN special cases are handled by windowIntegral; here every point is added as-is.
+func slideIntegral(pts []integralPoint, spans [][2]int) []float64 {
+	m := len(pts)
+	r := make([]float64, m)
+	acc := &removableIntegral{}
+	prevA, prevB := 0, -1
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		switch {
+		case a > b: // window became empty — remove everything still in it
+			for len(acc.fifo) > 0 {
+				acc.remove()
+			}
+			prevA, prevB = 0, -1
+		case prevA > prevB: // previous window was empty — add the whole [a, b]
+			for k := a; k <= b; k++ {
+				acc.add(pts[k])
+			}
+			prevA, prevB = a, b
+		default: // add the entered right (prevB, b], then remove the exited left [prevA, a)
+			for k := prevB + 1; k <= b; k++ {
+				acc.add(pts[k])
+			}
+			for k := prevA; k < a && len(acc.fifo) > 0; k++ {
+				acc.remove()
+			}
+			prevA, prevB = a, b
+		}
+		r[j] = acc.dd.GetDouble()
+	}
+	return r
 }
 
 // windowPercentile computes $percentile (median=false → an array, one value per requested p) or $median

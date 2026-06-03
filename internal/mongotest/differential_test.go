@@ -6342,9 +6342,11 @@ func genWindowUnitDoc(t *rapid.T, id int, sVal value.Value, yNull bool) bson.Raw
 }
 
 // TestDiffWindowIntegralDerivative: random $integral (trapezoidal) and $derivative (endpoint slope) over
-// documents windows must agree with the oracle within a relative tolerance (compareResultsApprox — both
-// are doubles; an empty/single-document $derivative is null and a single-document no-unit $integral is the
-// exact NumberInt 0). A numeric sortBy uses no 'unit'; a Date sortBy requires one (the result re-expresses
+// documents windows must agree with the oracle BYTE-EXACTLY (compareResultsLogical). $derivative is a
+// deterministic divide of bit-identical operands; $integral reads its running DoubleDoubleSummation off
+// the replayed removable add/remove slide (slideIntegral), so its compensated sum matches mongod's. An
+// empty/single-document $derivative is null and a single-document no-unit $integral is the exact NumberInt
+// 0. A numeric sortBy uses no 'unit'; a Date sortBy requires one (the result re-expresses
 // the 1/ms or ms-area in 1/unit or unit-area). The sortBy x values are strictly increasing with varied
 // gaps, so the trapezoid widths and slope denominators are exercised (not just consecutive-integer
 // spacing). Error modes pin: parse codes (no-window $derivative, year/bogus/non-string unit, missing
@@ -6453,7 +6455,7 @@ func TestDiffWindowIntegralDerivative(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
