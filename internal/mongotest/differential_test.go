@@ -5654,9 +5654,11 @@ func genStdDevField(t *rapid.T, op string) bson.D {
 }
 
 // TestDiffWindowStdDev: random $stdDevPop/$stdDevSamp over left-unbounded documents windows must agree
-// within a relative tolerance (compareResultsApprox — the std-dev is irrational and its last bits are
-// not contractually reproducible across mongod's executors). A unique sortBy key makes the windows
-// deterministic; a trailing $sort on _id orders the output for the compare.
+// with the oracle BYTE-EXACTLY (compareResultsLogical). Window functions run the classic engine, so the
+// non-removable executor is AccumulatorStdDev's sequential Welford, which windowStdDev replicates
+// operation-for-operation (mongod's `if (delta != 0.0)` guard is a no-op: `mean += 0.0`/`m2 += 0.0` change
+// nothing) — so m2, and therefore sqrt(m2/adjusted), are bit-identical. A unique sortBy key makes the
+// windows deterministic; a trailing $sort on _id orders the output for the compare.
 func TestDiffWindowStdDev(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -5699,7 +5701,7 @@ func TestDiffWindowStdDev(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
@@ -5753,10 +5755,11 @@ var boundedStdDevSpecs = []bson.D{
 }
 
 // TestDiffWindowStdDevBounded: random $stdDevPop/$stdDevSamp over BOUNDED documents windows must agree
-// with the oracle (compareResultsApprox — the std-dev value is irrational, but the degenerate-zero is the
-// exact NumberInt 0 and so its type must match). moncko replays the removable executor's exact add/remove
-// m2 slide, so the floating m2 sign — which decides NumberInt 0 vs Double — matches mongod's. A unique
-// sortBy key makes the windows deterministic; a trailing $sort on _id orders the output.
+// with the oracle BYTE-EXACTLY (compareResultsLogical). moncko replays the removable executor's exact
+// add/remove m2 slide on a DoubleDoubleSummation, so m2 is bit-identical to mongod's — which is what makes
+// both the degenerate-zero NumberInt 0 (m2<0 / single-element population) AND the sqrt(m2/adjusted) Double
+// reproduce exactly. A unique sortBy key makes the windows deterministic; a trailing $sort on _id orders
+// the output.
 func TestDiffWindowStdDevBounded(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -5799,7 +5802,7 @@ func TestDiffWindowStdDevBounded(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
@@ -5921,8 +5924,11 @@ func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Documen
 	return d
 }
 
-// TestDiffWindowLinearFill: random $linearFill over a corpus must agree with the oracle within a relative
-// tolerance (compareResultsApprox — the interpolated value is irrational; known points are byte-exact).
+// TestDiffWindowLinearFill: random $linearFill over a corpus must agree with the oracle BYTE-EXACTLY
+// (compareResultsLogical). The interpolation y1 + (x-x1)·((y2-y1)/(x2-x1)) is evaluated by moncko in
+// float64 with the same operation tree and operand types (Date differences in exact-representable
+// milliseconds) as mongod's Value arithmetic (ExpressionAdd/Subtract/Multiply/Divide), so every result —
+// interpolated or a returned-as-is known point — is bit-identical for the finite numeric/Date corpus.
 // The sortBy is the unique key s (numeric or a date) so the bracketing known points are deterministic;
 // $linearFill rejects an explicit window and requires a single-element top-level sortBy, and descending
 // sort is permitted (the interpolation is symmetric). A trailing $sort on _id orders the output for the
@@ -6004,7 +6010,7 @@ func TestDiffWindowLinearFill(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
@@ -6136,8 +6142,9 @@ func genWindowPercentileField(t *rapid.T, median bool) bson.D {
 }
 
 // TestDiffWindowPercentile: random $percentile/$median over documents windows must agree with the oracle
-// on the per-document nearest-rank value(s) (compareResultsApprox — the result is a double; it is exact
-// for these window sizes, tolerance is harmless). The {input, p, method} body reuses the $group
+// BYTE-EXACTLY (compareResultsLogical) — the nearest-rank percentile selects a window input value coerced
+// to double, which is bit-identical to the oracle's (for these window sizes, under the t-digest delta).
+// The {input, p, method} body reuses the $group
 // accumulator parse, so its codes are pinned by TestDiffGroupPercentileRapid; the invalid branch here
 // pins the window-wrapper-specific codes (a sibling/unknown argument is "unexpected argument", and the
 // reused method/p validations surface in the window context). A unique sortBy key makes the windows
@@ -6200,7 +6207,7 @@ func TestDiffWindowPercentile(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
@@ -7215,10 +7222,14 @@ func TestDiffGroupStdDevRapid(t *testing.T) {
 
 // --- $percentile/$median differential. v8.0 uses the t-digest "approximate" method, but for the small
 // groups a $group sees (far below the t-digest compaction delta) every value stays its own weight-1
-// centroid, so the result is the EXACT nearest-rank percentile (sorted[ceil(n*p)-1], p>=1→max, p<=0→
-// min). $percentile returns an array (one value per p; N nulls if the group has no numeric value);
-// $median a scalar (null if empty). Results are doubles (t-digest converts inputs), so the relative-
-// tolerance compare applies (the values are exact here, but tolerance is harmless). ---
+// centroid, so the result is the EXACT nearest-rank percentile (sorted[ceil(n*p)-1], p<=0→min), and the
+// selected value (coerced to double) is byte-identical to the oracle, so it is compared exactly
+// (compareResultsLogical). $percentile returns an array (one value per p; N nulls if the group has no
+// numeric value); $median a scalar (null if empty). p stays strictly in [0, 1): the pinned mongo:8.0
+// release computes percentiles via computeTrueRank without the p>=1.0 → n-1 guard added later on v8.0, so
+// p==1.0 reads one past the end and returns DBL_MIN garbage — for $group too, not just window $percentile
+// (the old relative-tolerance compare masked it, since DBL_MIN ≈ 0). moncko returns the spec-correct max;
+// that single boundary is excluded from the differential. ---
 
 func genPercentileDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
@@ -7263,7 +7274,7 @@ func genPercentileSpec(t *rapid.T) any {
 		return bD(bE("_id", id), bE("r", bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"))))))
 	}
 	p := rapid.SampledFrom([]bson.A{
-		{0.5}, {0.25, 0.75}, {0.0, 0.5, 1.0}, {0.1, 0.9}, {1.0}, {0.0},
+		{0.5}, {0.25, 0.75}, {0.0, 0.5, 0.9}, {0.1, 0.9}, {0.99}, {0.0}, // p<1.0: p==1.0 is the mongo:8.0 DBL_MIN bug
 	}).Draw(t, "pcp")
 	return bD(bE("_id", id), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", p), bE("method", "approximate"))))))
 }
@@ -7288,7 +7299,7 @@ func TestDiffGroupPercentileRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 

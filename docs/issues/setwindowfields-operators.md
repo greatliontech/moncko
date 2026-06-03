@@ -72,13 +72,16 @@ are now implemented; the only loud-fail (115) surface is decimal `$sum`/`$avg`. 
    keep-first, max keep-last) is not differentially pinned for that case (it is immaterial whenever
    value-equality implies byte-equality).
 
-3. **Window `$percentile` with `p == 1.0` (oracle bug, excluded from the differential).** moncko returns
-   the spec-correct maximum for `p == 1.0` (`percentileRank`: `p>=1 → n-1`). The pinned `mongo:8.0`
-   release (digest `b3f7ad20…`) computes the window percentile via `computeTrueRank` **without** the
+3. **`$percentile` with `p == 1.0` (oracle bug, excluded from the differential — `$group` AND window).**
+   moncko returns the spec-correct maximum for `p == 1.0` (`percentileRank`: `p>=1 → n-1`). The pinned
+   `mongo:8.0` release (digest `b3f7ad20…`) computes percentiles via `computeTrueRank` **without** the
    `p>=1.0 → n-1` guard that landed later on the `v8.0` branch, so `p == 1.0` advances one past the end of
-   its sorted multiset and returns `DBL_MIN` garbage (non-deterministic UB; `$group`'s t-digest path is
-   unaffected). Because the oracle's result there is UB, not a contract, `TestDiffWindowPercentile`'s
-   `genWindowPercentileField` draws percentiles strictly in `[0, 1)`; every other `p` is byte-exact.
+   its sorted values and returns `DBL_MIN` garbage (non-deterministic UB). This affects **both** the
+   window `$percentile` and `$group`'s `$percentile` — the latter was masked while the `$group` test used a
+   relative-tolerance compare (`DBL_MIN ≈ 0`), and surfaced when it was tightened to exact. Because the
+   oracle's result there is UB, not a contract, both `TestDiffWindowPercentile`'s `genWindowPercentileField`
+   and `TestDiffGroupPercentileRapid`'s `genPercentileSpec` draw percentiles strictly in `[0, 1)`; every
+   other `p` is byte-exact (`compareResultsLogical`).
 
 ## Demonstrated fault
 
