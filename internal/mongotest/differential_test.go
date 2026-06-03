@@ -6296,6 +6296,122 @@ func TestDiffFill(t *testing.T) {
 	})
 }
 
+// --- $densify (explicit integer bounds; full/partition/date deferred — densify-modes.md) ---
+
+// TestDiffDensify: random $densify with explicit INTEGER bounds must agree with the oracle byte-exactly
+// (compareResultsLogical). $densify desugars to a $sort + a generative $_internalDensify that fills gaps
+// in the numeric `field` on the grid lo, lo+step, … < hi (hi exclusive) per partition: every input doc
+// passes through, and each grid point not coincident (ValueComparator) with a real doc spawns a generated
+// doc carrying the partition key + that grid value. The integer grid is byte-exact (value.AddNumeric
+// replays ExpressionAdd; incr(decr(lo)) == lo for integers, so the double/decimal first-grid-value
+// path-dependence — deferred — does not bite). The corpus exercises gaps, on-grid coincidence (dedup),
+// off-grid / out-of-bounds reals, nullish pass-through, and EMPTY input (non-partitioned empty input
+// still generates the full grid). A trailing $sort by (v[, p], _id) gives a total order for the zip
+// compare; generated docs lack _id but are uniquely keyed by (v, p). mode 0 pins the parse-error codes.
+func TestDiffDensify(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		errorMode := rapid.IntRange(0, 4).Draw(t, "dmode") == 0
+		partitioned := rapid.Bool().Draw(t, "dpart")
+		useInt64 := rapid.Bool().Draw(t, "dint64")
+		step := rapid.IntRange(1, 4).Draw(t, "dstep")
+		lo := rapid.IntRange(-4, 4).Draw(t, "dlo")
+		hi := lo + step*rapid.IntRange(1, 6).Draw(t, "dk") // hi > lo, grid ≤ 6 points
+
+		// Distinct v candidates in [lo-3, hi+3] (shuffled) so every real densify value is unique → the
+		// trailing (v, p, _id) sort is a total order. Some land on the grid (dedup), some off / out of bounds.
+		cands := make([]int, 0, hi+3-(lo-3)+1)
+		for x := lo - 3; x <= hi+3; x++ {
+			cands = append(cands, x)
+		}
+		for i := len(cands) - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "dshuf")
+			cands[i], cands[j] = cands[j], cands[i]
+		}
+		n := rapid.IntRange(0, 8).Draw(t, "dn") // includes 0 (empty input)
+		docs := make([]bson.Raw, 0, n)
+		for i := 0; i < n; i++ {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if partitioned {
+				d.Set("p", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "dp"))))
+			}
+			switch rapid.IntRange(0, 6).Draw(t, "dvk") { // ~1/3 nullish (pass-through), else a distinct int
+			case 0:
+				// v missing
+			case 1:
+				d.Set("v", value.Null{})
+			default:
+				d.Set("v", value.Int32(int32(cands[i])))
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs = append(docs, raw)
+		}
+		if len(docs) > 0 { // n==0 is the empty-input case (the cleared collection is already empty)
+			insertBoth(t, b, coll, docs)
+		}
+
+		var spec any
+		if errorMode {
+			spec = rapid.SampledFrom([]any{
+				int32(5),             // 9       stage spec is not an object
+				bD(bE("field", "v")), // 40414   missing required 'range'
+				bD(bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(0), int32(10)})))),                                      // 40414 missing required 'field'
+				bD(bE("field", int32(5)), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(0), int32(10)})))),               // 14 field not a string
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(0), int32(10)}))), bE("z", 1)),        // 40415 unknown top-level field
+				bD(bE("field", "v"), bE("range", bD(bE("bounds", bson.A{int32(0), int32(10)})))),                                          // 40414 missing 'step'
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1))))),                                                               // 40414 missing 'bounds'
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(0)), bE("bounds", bson.A{int32(0), int32(10)})))),                    // 5733401 step not positive
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(-2)), bE("bounds", bson.A{int32(0), int32(10)})))),                   // 5733401 step negative
+				bD(bE("field", "v"), bE("range", bD(bE("step", "x"), bE("bounds", bson.A{int32(0), int32(10)})))),                         // 14 step not numeric
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(0), int32(5), int32(10)})))),          // 5733403 not two elements
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(10), int32(0)})))),                    // 5733402 not ascending
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int64(0), int64(10)})))),                    // 5876900 step int32 vs bounds int64
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("unit", "day"), bE("bounds", bson.A{int32(0), int32(10)})))), // 5733409 numeric bounds with unit
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(0), "x"})))),                          // 5733406 array[1] not numeric
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{"a", "b"})))),                               // 5946800 explicit bounds neither numeric nor dates
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", "bogus")))),                                        // 5946802 bounds string not full/partition
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", int32(5))))),                                       // 5733404 bounds wrong shape
+				bD(bE("field", "v"), bE("range", bD(bE("step", 1.5), bE("unit", "day"), bE("bounds", "full")))),                           // 6586400 non-integral step with unit
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("unit", "bogus"), bE("bounds", "full")))),                    // 9 unknown time unit
+				bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", "partition")))),                                    // 5733408 'partition' bounds without partitionByFields
+				bD(bE("field", "v"), bE("partitionByFields", bson.A{"v"}), bE("range", bD(bE("step", int32(1)), bE("bounds", "full")))),   // 8993000 partitionByFields includes the densified field
+			}).Draw(t, "dbad")
+		} else {
+			typed := func(x int) any {
+				if useInt64 {
+					return int64(x)
+				}
+				return int32(x)
+			}
+			sp := bson.D{bE("field", "v")}
+			if partitioned {
+				sp = append(sp, bE("partitionByFields", bson.A{"p"}))
+			}
+			sp = append(sp, bE("range", bD(bE("step", typed(step)), bE("bounds", bson.A{typed(lo), typed(hi)}))))
+			spec = sp
+		}
+
+		sortKey := bson.D{bE("v", 1)}
+		if partitioned {
+			sortKey = append(sortKey, bE("p", 1))
+		}
+		sortKey = append(sortKey, bE("_id", 1))
+		pipeline := bson.A{
+			bD(bE("$densify", spec)),
+			bD(bE("$sort", sortKey)), // total order for the zip compare (generated docs uniquely keyed by v[, p])
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields $addToSet (set-valued, compared order-insensitively) ---
 
 // genWindowAddToSetDoc builds a corpus document for the $addToSet differential: a unique _id, a partition

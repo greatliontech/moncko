@@ -623,6 +623,30 @@ const (
 	CodeFillOutputEmpty      Code = 6050203 // 'output' must contain an object with at least one element
 	CodeFillBothPartition    Code = 6050204 // at most one of 'partitionBy' / 'partitionByFields'
 
+	// $densify (document_source_densify.cpp + RangeStatement::parse). $densify desugars to a $sort plus a
+	// generative $_internalDensify. The DensifySpec/RangeSpec strict IDL errors reuse CodeTypeMismatch (14,
+	// a wrong-typed field / non-numeric step), CodeIDLUnknownField (40415), and a missing required
+	// field/step/bounds CodeIDLFailedToParse (40414); a non-object stage spec is CodeFailedToParse (9), and
+	// an invalid 'unit' string is CodeFailedToParse ("unknown time unit value"). These Location codes are
+	// $densify's own uasserts.
+	CodeDensifyStepPositive     Code = 5733401 // step must be a strictly positive numeric value
+	CodeDensifyStepDateWhole    Code = 6586400 // step must be a whole number when densifying a date range
+	CodeDensifyBoundsTwoElems   Code = 5733403 // a bounding array must have exactly two elements
+	CodeDensifyBoundsAscending  Code = 5733402 // a bounding array must be ascending (two dates or two numbers)
+	CodeDensifyNumericNoUnit    Code = 5733409 // numeric bounds may not have a unit parameter
+	CodeDensifyBoundsBothNum    Code = 5733406 // a bounding array must contain both numeric (array[1] not numeric)
+	CodeDensifySameType         Code = 5876900 // upper bound, lower bound, and step must all have the same type
+	CodeDensifyBoundsBothDate   Code = 5733405 // a bounding array must contain both dates (array[1] not a date)
+	CodeDensifyDateNeedsUnit    Code = 5733410 // a bounding array of dates must specify a unit
+	CodeDensifyBoundsType       Code = 5946800 // explicit bounds must be numeric or dates
+	CodeDensifyBoundsString     Code = 5946802 // bounds string must be 'full' or 'partition'
+	CodeDensifyBoundsShape      Code = 5733404 // bounds must be 'full'/'partition' or an ascending two-element array
+	CodeDensifyPartitionBounds  Code = 5733408 // 'partition' bounds require a non-empty partitionByFields
+	CodeDensifyFieldInPartition Code = 8993000 // partitionByFields cannot include the densified field
+	CodeDensifyFieldType        Code = 5733201 // densify field must be numeric or a date (runtime)
+	CodeDensifyUnitMismatch     Code = 6053600 // densify value type does not match the step unit (runtime)
+	CodeDensifyTooManyDocs      Code = 5897900 // generated documents exceeded internalQueryMaxAllowedDensifyDocs
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

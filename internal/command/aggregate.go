@@ -157,7 +157,7 @@ var implementedStages = map[string]bool{
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
 	"$redact": true, "$documents": true, "$out": true, "$merge": true, "$setWindowFields": true,
-	"$fill": true,
+	"$fill": true, "$densify": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -341,6 +341,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseSetWindowFields(spec)
 	case "$fill":
 		return parseFill(pc, spec)
+	case "$densify":
+		return parseDensify(pc, spec)
 	}
 	if knownStages[name] {
 		return nil, mongoerr.Unimplemented("aggregation stage " + name)
@@ -1460,7 +1462,6 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$densify":   true,
 	"$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
