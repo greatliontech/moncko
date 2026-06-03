@@ -28,7 +28,8 @@ import (
 // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
 // set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the exact
 // nearest-rank $percentile/$median, the left-unbounded exponential moving average $expMovingAvg, the
-// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
+// trapezoidal $integral and endpoint-slope $derivative (with an optional time unit over a Date sortBy),
+// the carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
 // interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
 // documents-based AND numeric range-based windows. Every op is driven off the per-document window index
 // span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
@@ -59,6 +60,7 @@ type windowOutput struct {
 	nacc         *groupAcc
 	pcts         []float64 // $percentile/$median requested percentiles (in [0,1]); $median is [0.5]
 	alpha        float64   // $expMovingAvg smoothing factor (N form: 2/(N+1); alpha form: the value)
+	unitMillis   int64     // $integral/$derivative time-unit scale in ms (0 = no unit)
 }
 
 type windowOpKind int
@@ -87,6 +89,8 @@ const (
 	wopPercentile
 	wopMedian
 	wopExpMovingAvg
+	wopIntegral
+	wopDerivative
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -159,6 +163,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
 	"$locf": wopLocf, "$linearFill": wopLinearFill, "$addToSet": wopAddToSet,
 	"$percentile": wopPercentile, "$median": wopMedian, "$expMovingAvg": wopExpMovingAvg,
+	"$integral": wopIntegral, "$derivative": wopDerivative,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -322,6 +327,9 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 	}
 	if kind == wopExpMovingAvg {
 		return parseExpMovingAvg(elems, si)
+	}
+	if kind == wopIntegral || kind == wopDerivative {
+		return parseUnitWindow(opName, kind, elems, si)
 	}
 
 	bounds := defaultDocBounds()
@@ -610,6 +618,111 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo) (windowOutput, erro
 		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Got unrecognized field in $expMovingAvg")
 	}
 	return windowOutput{op: wopExpMovingAvg, input: input, alpha: alpha, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
+}
+
+// parseUnitWindow parses a $integral or $derivative output statement {$op: {input, unit?}[, window]}
+// (window_function_expression.h ExpressionWithUnit / ExpressionIntegral::parse / ExpressionDerivative::parse).
+// Both require a single-element non-expression sortBy (validateSortBy); take an 'input' expression and an
+// optional time 'unit' (week-or-smaller); and reject any other argument. $derivative additionally requires
+// explicit window bounds (its default [unbounded, unbounded] would be a surprising slope); $integral
+// defaults to [unbounded, unbounded]. The 'unit' scales a Date sortBy's millisecond differences into the
+// result's units (stored as unitMillis; 0 = no unit).
+func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+	if !si.present {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s requires a sortBy", opName)
+	}
+	if !si.single {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s requires a non-compound sortBy", opName)
+	}
+	var argsRV bson.RawValue
+	var bounds docWindowBounds
+	haveWindow := false
+	for _, e := range elems {
+		key := e.Key()
+		switch {
+		case key == "window":
+			if haveWindow {
+				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "There can be only one 'window' field for %s", opName)
+			}
+			haveWindow = true
+			b, err := parseWindowBounds(e.Value(), si)
+			if err != nil {
+				return windowOutput{}, err
+			}
+			bounds = b
+		case key == opName:
+			argsRV = e.Value()
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, key)
+		}
+	}
+	argObj, ok := argsRV.DocumentOK()
+	if !ok {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s expects an object, but got a %s", opName, argsRV.Type.String())
+	}
+	var input expr.Expr
+	var unitMillis int64
+	haveInput, haveUnit := false, false
+	argElems, _ := bson.Raw(argObj).Elements()
+	for _, e := range argElems {
+		switch e.Key() {
+		case "input":
+			ex, err := expr.Parse(e.Value())
+			if err != nil {
+				return windowOutput{}, err
+			}
+			input, haveInput = ex, true
+		case "unit":
+			if haveUnit {
+				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "There can be only one 'unit' field for %s", opName)
+			}
+			um, err := parseWindowUnit(e.Value())
+			if err != nil {
+				return windowOutput{}, err
+			}
+			unitMillis, haveUnit = um, true
+		default:
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, e.Key())
+		}
+	}
+	if !haveInput {
+		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s requires an 'input' expression", opName)
+	}
+	if kind == wopDerivative && !haveWindow {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$derivative requires explicit window bounds")
+	}
+	if !haveWindow {
+		bounds = defaultDocBounds() // $integral defaults to [unbounded, unbounded]
+	}
+	return windowOutput{op: kind, input: input, unitMillis: unitMillis, bounds: bounds}, nil
+}
+
+// parseWindowUnit parses the $integral/$derivative 'unit' string into its typical millisecond span
+// (timeUnitTypicalMilliseconds). Only week-or-smaller fixed units are allowed: a non-string is
+// FailedToParse, an unknown unit string is FailedToParse "unknown time unit value", and year/quarter/
+// month is 5490710 "unit must be 'week' or smaller" (their lengths vary too much for a fixed conversion).
+func parseWindowUnit(rv bson.RawValue) (int64, error) {
+	if rv.Type != bson.TypeString {
+		return 0, mongoerr.Newf(mongoerr.CodeFailedToParse, "'unit' must be a string, but got %s", rv.Type.String())
+	}
+	switch rv.StringValue() {
+	case "millisecond":
+		return 1, nil
+	case "second":
+		return 1000, nil
+	case "minute":
+		return 60000, nil
+	case "hour":
+		return 3600000, nil
+	case "day":
+		return 86400000, nil
+	case "week":
+		return 604800000, nil
+	case "year", "quarter", "month":
+		return 0, mongoerr.New(mongoerr.CodeWindowUnitTooLarge, "unit must be 'week' or smaller")
+	default:
+		return 0, mongoerr.Newf(mongoerr.CodeFailedToParse, "unknown time unit value: %s", rv.StringValue())
+	}
 }
 
 // parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
@@ -1137,6 +1250,10 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowPercentile(in, spans, o.pcts, true), nil
 	case wopExpMovingAvg:
 		return windowExpMovingAvg(in, o.alpha)
+	case wopIntegral:
+		return w.windowIntegral(o, part, in, spans)
+	case wopDerivative:
+		return w.windowDerivative(o, part, in, spans)
 	case wopStdDevPop:
 		return windowStdDev(in, spans, false), nil
 	case wopStdDevSamp:
@@ -1349,6 +1466,142 @@ func windowExpMovingAvg(in []value.Value, alpha float64) ([]value.Value, error) 
 	return r, nil
 }
 
+// sortByValues evaluates the single-element sortBy field's value for every document in a sorted partition
+// (the x coordinate for $integral/$derivative).
+func (w *windowExec) sortByValues(part []*windowEntry) ([]value.Value, error) {
+	xv := make([]value.Value, len(part))
+	for j := range part {
+		x, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		if err != nil {
+			return nil, err
+		}
+		xv[j] = x
+	}
+	return xv, nil
+}
+
+// isNaNValue reports whether v is a NaN double (the only NaN a numeric/date sortBy or input can be).
+func isNaNValue(v value.Value) bool {
+	d, ok := v.(value.Double)
+	return ok && math.IsNaN(float64(d))
+}
+
+// windowDerivative computes $derivative (window_function_exec_derivative.cpp): the slope between the
+// window's two ENDPOINTS — (input(right)-input(left)) / (sortBy(right)-sortBy(left)) — optionally scaled
+// by unitMillis to re-express a 1/millisecond rate in 1/unit. An empty window, or a single-document /
+// zero-run window (divide by zero), yields null. With a 'unit' both endpoints' sortBy must be Date
+// (5624900); without, neither may be a Date (5624901) and both must be numeric (5624902); a null/missing
+// input at an endpoint is 5624903. The result is a double, compared with a relative tolerance.
+func (w *windowExec) windowDerivative(o windowOutput, part []*windowEntry, in []value.Value, spans [][2]int) ([]value.Value, error) {
+	xv, err := w.sortByValues(part)
+	if err != nil {
+		return nil, err
+	}
+	m := len(part)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		if a > b { // empty window
+			r[j] = value.Null{}
+			continue
+		}
+		xL, xR := xv[a], xv[b]
+		if o.unitMillis != 0 {
+			if !isDateValue(xL) || !isDateValue(xR) {
+				return nil, mongoerr.New(mongoerr.CodeDerivativeUnitNeedsDate, "$derivative with 'unit' expects the sortBy field to be a Date")
+			}
+		} else {
+			if isDateValue(xL) || isDateValue(xR) {
+				return nil, mongoerr.New(mongoerr.CodeDerivativeDateNeedsUnit, "$derivative where the sortBy is a Date requires an 'unit'")
+			}
+			if !value.IsNumeric(xL) || !value.IsNumeric(xR) {
+				return nil, mongoerr.New(mongoerr.CodeDerivativeNeedsNumeric, "$derivative (with no 'unit') expects the sortBy field to be numeric")
+			}
+		}
+		yL, yR := in[a], in[b]
+		if nullish(yL) || nullish(yR) {
+			return nil, mongoerr.New(mongoerr.CodeDerivativeInputNullish, "$derivative input must not be null or missing")
+		}
+		if !value.IsNumeric(yL) || !value.IsNumeric(yR) {
+			return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "can't $subtract %s from %s", valTypeName(yR), valTypeName(yL))
+		}
+		run := numOrDateFloat(xR) - numOrDateFloat(xL)
+		if run == 0 {
+			r[j] = value.Null{} // single-document / zero-run window: divide by zero → kDefault
+			continue
+		}
+		result := (value.CoerceToDouble(yR) - value.CoerceToDouble(yL)) / run
+		if o.unitMillis != 0 {
+			result *= float64(o.unitMillis)
+		}
+		r[j] = value.Double(result)
+	}
+	return r, nil
+}
+
+// windowIntegral computes $integral (window_function_integral.cpp): the trapezoidal-rule integral of the
+// input against the sortBy value over the window — Σ (xᵢ₊₁-xᵢ)·(yᵢ+yᵢ₊₁)/2 — optionally divided by
+// unitMillis when the sortBy is a Date. Every document's pair is validated: the input must be numeric and
+// the sortBy numeric-or-date (5423900), with 'unit' a Date (5423901) and without 'unit' numeric (5423902);
+// a NaN in any pair makes the whole result NaN. An empty window is null; a single-document window has no
+// trapezoid, so the running sum is empty — RemovableSum's empty getValue is NumberInt 0 without a 'unit'
+// (a bare AccumulatorSum) and Double 0.0 with one (the divide coerces) — and a multi-document window is a
+// Double, compared with a relative tolerance.
+func (w *windowExec) windowIntegral(o windowOutput, part []*windowEntry, in []value.Value, spans [][2]int) ([]value.Value, error) {
+	xv, err := w.sortByValues(part)
+	if err != nil {
+		return nil, err
+	}
+	m := len(part)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		if a > b { // empty window → null
+			r[j] = value.Null{}
+			continue
+		}
+		nan := false
+		for k := a; k <= b; k++ {
+			x, y := xv[k], in[k]
+			if !value.IsNumeric(y) || !(value.IsNumeric(x) || isDateValue(x)) {
+				return nil, mongoerr.New(mongoerr.CodeIntegralInvalidValue, "The input value of $integral window function must be a vector of 2 value, the first value must be numeric or date type and the second must be numeric.")
+			}
+			if o.unitMillis != 0 && !isDateValue(x) {
+				return nil, mongoerr.New(mongoerr.CodeIntegralUnitNeedsDate, "$integral with 'unit' expects the sortBy field to be a Date")
+			}
+			if o.unitMillis == 0 && !value.IsNumeric(x) {
+				return nil, mongoerr.New(mongoerr.CodeIntegralNeedsNumeric, "$integral (with no 'unit') expects the sortBy field to be numeric")
+			}
+			if isNaNValue(x) || isNaNValue(y) {
+				nan = true
+			}
+		}
+		if nan {
+			r[j] = value.Double(math.NaN())
+			continue
+		}
+		if a == b { // single document: no trapezoid, the running sum stays empty
+			if o.unitMillis != 0 {
+				r[j] = value.Double(0) // divide(NumberInt 0, unitMillis) → Double 0.0
+			} else {
+				r[j] = value.Int32(0) // RemovableSum empty getValue → NumberInt 0
+			}
+			continue
+		}
+		var sum float64
+		for k := a; k < b; k++ {
+			x1, y1 := numOrDateFloat(xv[k]), value.CoerceToDouble(in[k])
+			x2, y2 := numOrDateFloat(xv[k+1]), value.CoerceToDouble(in[k+1])
+			sum += (x2 - x1) * (y1 + y2) / 2.0
+		}
+		if o.unitMillis != 0 {
+			sum /= float64(o.unitMillis)
+		}
+		r[j] = value.Double(sum)
+	}
+	return r, nil
+}
+
 // windowPercentile computes $percentile (median=false → an array, one value per requested p) or $median
 // (median=true → a single value, p=[0.5]) over each document's window by recomputing the exact
 // nearest-rank percentile over the window's numeric values (window_function_percentile.h: the executor
@@ -1508,10 +1761,11 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 	return r, nil
 }
 
-// linearFillX renders a $linearFill sortBy value as a float64: a numeric is coerced directly, a date is
-// its epoch-millisecond count (the interpolation ratio is unit-independent, so milliseconds preserve
-// mongod's Date-subtraction arithmetic within the approx tolerance).
-func linearFillX(v value.Value) float64 {
+// numOrDateFloat renders a numeric or Date sortBy/window value as a float64: a numeric is coerced
+// directly, a Date is its epoch-millisecond count — so Date differences become millisecond differences,
+// matching mongod's implicit Date-subtraction arithmetic ($linearFill interpolation, $integral
+// trapezoids, $derivative slope) within the approx tolerance.
+func numOrDateFloat(v value.Value) float64 {
 	if dt, ok := v.(value.Datetime); ok {
 		return float64(int64(dt))
 	}
@@ -1521,7 +1775,7 @@ func linearFillX(v value.Value) float64 {
 // linearFillInterpolate evaluates y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)) in float64 (the irrational
 // result is approx-compared). X2 != X1 is guaranteed by the no-repeated-sort-value check.
 func linearFillInterpolate(x1, y1, x2, y2, x value.Value) float64 {
-	X1, X2, X := linearFillX(x1), linearFillX(x2), linearFillX(x)
+	X1, X2, X := numOrDateFloat(x1), numOrDateFloat(x2), numOrDateFloat(x)
 	Y1, Y2 := value.CoerceToDouble(y1), value.CoerceToDouble(y2)
 	return Y1 + (X-X1)*((Y2-Y1)/(X2-X1))
 }

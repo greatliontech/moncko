@@ -6204,6 +6204,152 @@ func TestDiffWindowExpMovingAvg(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $integral / $derivative (trapezoidal integral, endpoint slope) ---
+
+// genWindowUnitDoc builds a corpus document for the $integral/$derivative differential: a unique _id, a
+// partition key g, the sortBy x value sVal (a strictly increasing numeric or Date, passed in so spacing
+// varies), and a finite numeric input y (int32/int64/fractional-double). yNull forces y to null (to pin
+// the null-input error codes); otherwise y is always present and numeric for the valid path.
+func genWindowUnitDoc(t *rapid.T, id int, sVal value.Value, yNull bool) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "udg"))))
+	d.Set("s", sVal)
+	if yNull {
+		d.Set("y", value.Null{})
+	} else {
+		switch rapid.IntRange(0, 2).Draw(t, "udyk") {
+		case 0:
+			d.Set("y", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "udy32"))))
+		case 1:
+			d.Set("y", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "udy64"))))
+		default:
+			d.Set("y", value.Double(float64(rapid.IntRange(-200, 200).Draw(t, "udyf"))/10.0))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowIntegralDerivative: random $integral (trapezoidal) and $derivative (endpoint slope) over
+// documents windows must agree with the oracle within a relative tolerance (compareResultsApprox — both
+// are doubles; an empty/single-document $derivative is null and a single-document no-unit $integral is the
+// exact NumberInt 0). A numeric sortBy uses no 'unit'; a Date sortBy requires one (the result re-expresses
+// the 1/ms or ms-area in 1/unit or unit-area). The sortBy x values are strictly increasing with varied
+// gaps, so the trapezoid widths and slope denominators are exercised (not just consecutive-integer
+// spacing). Error modes pin: parse codes (no-window $derivative, year/bogus/non-string unit, missing
+// input, unexpected/compound args, missing sortBy); a unit/sortBy-type mismatch (5624900/5624901/5423901/
+// 5423902); and a null input (5624903 for $derivative, 5423900 for $integral).
+func TestDiffWindowIntegralDerivative(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	derivWins := []bson.D{
+		bD(bE("documents", bson.A{-1, 0})),
+		bD(bE("documents", bson.A{0, 1})),
+		bD(bE("documents", bson.A{-2, 0})),
+		bD(bE("documents", bson.A{0, 2})),
+		bD(bE("documents", bson.A{-1, 1})),
+		bD(bE("documents", bson.A{"unbounded", "current"})),
+	}
+	units := []string{"millisecond", "second", "minute", "hour", "day", "week"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		mode := rapid.IntRange(0, 9).Draw(t, "udmode") // 0 badParse, 1 wrongUnit, 2 nullInput, else valid
+		dateMode := rapid.Bool().Draw(t, "uddate")
+		n := rapid.IntRange(1, 8).Draw(t, "udn")
+		cum := 0
+		docs := make([]bson.Raw, n)
+		for i := 0; i < n; i++ {
+			cum += rapid.IntRange(1, 5).Draw(t, "udgap") // strictly increasing, varied spacing
+			var sVal value.Value
+			if dateMode {
+				sVal = value.Datetime(int64(cum) * 3600000)
+			} else {
+				sVal = value.Int32(int32(cum))
+			}
+			docs[i] = genWindowUnitDoc(t, i, sVal, mode == 2 && i == 0) // nullInput: doc 0 carries a null y
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if mode == 0 { // parse-error probes (all FailedToParse 9, except the year unit which is 5490710)
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$derivative", bD(bE("input", "$y")))))))),                                                                  // 9 $derivative requires explicit window bounds
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y"), bE("unit", "year")))))))),                                                // 5490710 unit too large
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y"), bE("unit", "fortnight")))))))),                                           // 9 unknown unit
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y"), bE("unit", 5)))))))),                                                     // 9 unit not a string
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("unit", "hour")))))))),                                                                   // 9 missing input
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y"), bE("bogus", 1)))))))),                                                    // 9 unexpected argument
+				bD(bE("sortBy", bD(bE("s", 1), bE("_id", 1))), bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y")))))))),                                                      // 9 non-compound sortBy
+				bD(bE("output", bD(bE("w", bD(bE("$integral", bD(bE("input", "$y")))))))),                                                                                                  // 9 requires a sortBy
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$derivative", bD(bE("input", "$y"))), bE("window", bD(bE("documents", bson.A{0, 1}))), bE("bogus", 1)))))), // 9 unexpected top-level argument
+			}).Draw(t, "udbad")
+		} else {
+			useUnit := dateMode
+			if mode == 1 { // wrongUnit: mismatch the unit-ness against the sortBy type
+				useUnit = !dateMode
+			}
+			mkArg := func() bson.D {
+				a := bD(bE("input", "$y"))
+				if useUnit {
+					a = append(a, bE("unit", rapid.SampledFrom(units).Draw(t, "udunit")))
+				}
+				return a
+			}
+			sp := bson.D{}
+			if mode == 2 { // nullInput: single partition so doc 0's null y is in the window
+				dir := 1
+				if rapid.Bool().Draw(t, "udnulldesc") {
+					dir = -1
+				}
+				sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+				var of bson.D
+				if rapid.Bool().Draw(t, "udnulli") {
+					of = bD(bE("$integral", mkArg())) // default [unbounded,unbounded] → 5423900
+				} else {
+					of = bD(bE("$derivative", mkArg()), bE("window", bD(bE("documents", bson.A{"unbounded", "current"})))) // 5624903
+				}
+				sp = append(sp, bE("output", bD(bE("w", of))))
+			} else {
+				if rapid.Bool().Draw(t, "udpart") {
+					sp = append(sp, bE("partitionBy", "$g"))
+				}
+				dir := 1
+				if rapid.Bool().Draw(t, "uddesc") {
+					dir = -1
+				}
+				sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+				out := bson.D{}
+				if rapid.Bool().Draw(t, "uduse_i") {
+					ifield := bD(bE("$integral", mkArg()))
+					if rapid.Bool().Draw(t, "udihaswin") {
+						ifield = append(ifield, bE("window", rapid.SampledFrom(derivWins).Draw(t, "udiwin")))
+					}
+					out = append(out, bE("intg", ifield))
+				}
+				if rapid.Bool().Draw(t, "uduse_d") || len(out) == 0 {
+					dfield := bD(bE("$derivative", mkArg()), bE("window", rapid.SampledFrom(derivWins).Draw(t, "uddwin")))
+					out = append(out, bE("deriv", dfield))
+				}
+				sp = append(sp, bE("output", out))
+			}
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for

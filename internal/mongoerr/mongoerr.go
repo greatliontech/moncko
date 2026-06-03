@@ -594,6 +594,17 @@ const (
 	// CodeTypeMismatch (14).
 	CodeWindowLinearFillSortBy      Code = 605001  // $linearFill requires a single-element top-level sortBy
 	CodeWindowLinearFillRepeatedKey Code = 6050106 // no repeated values in the sortBy field within a partition
+	// $integral/$derivative (window_function_exec_derivative.cpp / window_function_integral.cpp +
+	// ExpressionWithUnit). A non-string / unknown 'unit', the missing 'input', wrong field shapes, and a
+	// $derivative without explicit window bounds are CodeFailedToParse (9).
+	CodeWindowUnitTooLarge      Code = 5490710 // $integral/$derivative 'unit' must be 'week' or smaller
+	CodeDerivativeUnitNeedsDate Code = 5624900 // $derivative with 'unit' expects the sortBy field to be a Date
+	CodeDerivativeDateNeedsUnit Code = 5624901 // $derivative where the sortBy is a Date requires a 'unit'
+	CodeDerivativeNeedsNumeric  Code = 5624902 // $derivative (no 'unit') expects the sortBy field to be numeric
+	CodeDerivativeInputNullish  Code = 5624903 // $derivative input must not be null or missing
+	CodeIntegralInvalidValue    Code = 5423900 // $integral input must be [sortBy(numeric|date), input(numeric)]
+	CodeIntegralUnitNeedsDate   Code = 5423901 // $integral with 'unit' expects the sortBy field to be a Date
+	CodeIntegralNeedsNumeric    Code = 5423902 // $integral (no 'unit') expects the sortBy field to be numeric
 
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument

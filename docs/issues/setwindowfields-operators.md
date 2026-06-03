@@ -1,7 +1,7 @@
 # $setWindowFields — deferred window operators, range windows, decimal sums
 
 Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
-(bounded-window $stdDev; $integral/$derivative; range+unit (time) windows),
+(bounded-window $stdDev; range+unit (time) windows),
 and "when window $sum/$avg over decimal (or mixed) is exercised" for the decimal gap.
 
 ## Context
@@ -31,22 +31,26 @@ multiset, so the selected input value — coerced to double — is byte-exact an
 supported — `window_function_percentile.h`), and the left-unbounded `$expMovingAvg` (the `{input, N |
 alpha}` recurrence over `[unbounded, current]`, rejecting an explicit `window` and requiring a sortBy;
 mongod carries the running value in Decimal128 and rounds the result to double, so moncko's float64 replay
-is compared with a relative tolerance and a decimal input is deferred — `accumulator_exp_moving_avg.cpp`). Faithful
+is compared with a relative tolerance and a decimal input is deferred — `accumulator_exp_moving_avg.cpp`), and
+the time-rate `$integral` (trapezoidal-rule area) and `$derivative` (endpoint slope), each over a numeric or
+Date sortBy with an optional week-or-smaller time `unit` ($derivative requires explicit window bounds; a
+single-document no-unit `$integral` is the exact `NumberInt 0` per `RemovableSum`'s empty getValue, all other
+results are doubles compared with a relative tolerance — `window_function_integral.cpp` /
+`window_function_exec_derivative.cpp`). Faithful
 to mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
 the floating sums via the replayed add-then-remove slide (`removableSum`; the document and range
 removable executors reduce to one diff over the span). Differentially verified by `TestDiffWindowFields`,
 `TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
 `TestDiffWindowTopBottom`, `TestDiffWindowCovariance`, `TestDiffWindowLocf`,
-`TestDiffWindowLinearFill`, `TestDiffWindowAddToSet`, `TestDiffWindowPercentile`, and
-`TestDiffWindowExpMovingAvg`.
+`TestDiffWindowLinearFill`, `TestDiffWindowAddToSet`, `TestDiffWindowPercentile`,
+`TestDiffWindowExpMovingAvg`, and `TestDiffWindowIntegralDerivative`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
-1. **Window operators recognized but unimplemented.** Every name in `validWindowOps` outside
-   `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$derivative`, `$integral`.
-   (A name outside `validWindowOps`
-   — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
-   "Unrecognized window function", matched exactly.)
+All v8.0 window operators are now implemented; the loud-fail (115) surface is the bounded-window
+`$stdDev` form, range windows with a time `unit`, and decimal `$sum`/`$avg`. (A name outside
+`validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window function — is mongod's FailedToParse 9
+"Unrecognized window function", matched exactly.)
 
 1a. **Bounded-window `$stdDevPop`/`$stdDevSamp`.** Only the left-unbounded (non-removable) form is
    implemented. A bounded (removable) window loud-fails 115 (`parseWindowFunction`): mongod's removable
