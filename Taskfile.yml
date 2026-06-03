@@ -1,0 +1,72 @@
+# https://taskfile.dev — run `task` to list targets.
+version: '3'
+
+vars:
+  # Value injected as MONCKO_ORACLE_GLIBC_TUNABLES → the oracle (mongod) container's GLIBC_TUNABLES.
+  # On kernel 7.0.9 glibc's AVX-512 string/memcpy routines GP-fault inside mongod (SIGSEGV ~30s in);
+  # this steers glibc to its safe variants — performance-only, results bit-identical, so the
+  # digest-pinned oracle stays a faithful trust anchor (see internal/mongotest/backends_test.go).
+  # On a healthy host or in CI, run pristine by overriding it empty:  task conformance GLIBC_TUNABLES=
+  GLIBC_TUNABLES: 'glibc.cpu.hwcaps=-AVX512F,-AVX512DQ,-AVX512VL,-AVX512BW'
+  # rapid (property-test) cases per property. Override for a quick smoke or a deep hunt:
+  #   task conformance CHECKS=100        task conformance CHECKS=10000
+  CHECKS: '1000'
+  # Optional fixed rapid seed for a fresh-seed flaky-hunt pass (empty → rapid's default seed):
+  #   task conformance SEED=777001
+  SEED: ''
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  build:
+    desc: Build all packages
+    cmds:
+      - go build ./...
+
+  vet:
+    desc: Vet all packages (hermetic; the conformance test files are build-tagged out)
+    cmds:
+      - go vet ./...
+
+  fmt:
+    desc: Format all Go sources in place
+    cmds:
+      - gofmt -w .
+
+  fmt:check:
+    desc: Fail if any Go source is not gofmt-clean
+    cmds:
+      - |
+        unformatted=$(gofmt -l .)
+        if [ -n "$unformatted" ]; then
+          echo "gofmt needed on:"; echo "$unformatted"; exit 1
+        fi
+
+  test:
+    desc: Run the hermetic unit suite (no oracle container)
+    cmds:
+      - go test ./...
+
+  verify:
+    desc: Hermetic gate — gofmt clean, build, vet, unit tests (no oracle needed)
+    cmds:
+      - task: fmt:check
+      - task: build
+      - task: vet
+      - task: test
+
+  conformance:
+    desc: Differential conformance vs a real mongo:8.0 oracle (AVX-512 glibc workaround applied; CHECKS/SEED/GLIBC_TUNABLES overridable)
+    env:
+      # Empty (GLIBC_TUNABLES=) makes the harness launch the image pristine.
+      MONCKO_ORACLE_GLIBC_TUNABLES: '{{.GLIBC_TUNABLES}}'
+    cmds:
+      # Clear rapid's failure-replay cache so a run reflects the current code, not a stale shrink.
+      - rm -rf internal/mongotest/testdata/rapid
+      # -vet=off: the conformance test files carry pre-existing unkeyed bson.E literals (gofmt/vet of
+      # the hermetic suite stays clean via `task vet`).
+      - go test -tags conformance ./internal/mongotest/ -rapid.checks={{.CHECKS}} {{if .SEED}}-rapid.seed={{.SEED}} {{end}}-vet=off
