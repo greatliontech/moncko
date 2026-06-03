@@ -5963,15 +5963,19 @@ func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Documen
 	} else {
 		d.Set("s", value.Int32(int32(s)))
 	}
-	switch rapid.IntRange(0, 4).Draw(t, "fvk") {
+	// Fill values stay within the exactly-representable-double regime (|v| < 2^53), where moncko's float64
+	// interpolation equals mongod's Value arithmetic exactly; a known point returns its exact value.
+	switch rapid.IntRange(0, 5).Draw(t, "fvk") {
 	case 0:
 		// val missing (nullish → interpolated/filled)
 	case 1:
 		d.Set("val", value.Null{}) // null (nullish → interpolated/filled)
 	case 2:
-		d.Set("val", value.Int32(int32(rapid.IntRange(-100, 100).Draw(t, "fvi"))))
+		d.Set("val", value.Int32(int32(rapid.IntRange(-100000, 100000).Draw(t, "fvi"))))
 	case 3:
-		d.Set("val", value.Int64(int64(rapid.IntRange(-100, 100).Draw(t, "fvl"))))
+		d.Set("val", value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "fvl"))))
+	case 4:
+		d.Set("val", value.Double(float64(rapid.IntRange(-1000000, 1000000).Draw(t, "fvf"))/7.0)) // fractional
 	default:
 		d.Set("val", value.Double(float64(rapid.IntRange(-100, 100).Draw(t, "fvd"))))
 	}
@@ -5983,6 +5987,8 @@ func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Documen
 // float64 with the same operation tree and operand types (Date differences in exact-representable
 // milliseconds) as mongod's Value arithmetic (ExpressionAdd/Subtract/Multiply/Divide), so every result —
 // interpolated or a returned-as-is known point — is bit-identical for the finite numeric/Date corpus.
+// Fill magnitudes stay below 2^53 (the corpus): beyond that, mongod's int64-intermediate arithmetic and
+// moncko's float64 can differ in the last ULP (the documented int64-vs-double-intermediate boundary).
 // The sortBy is the unique key s (numeric or a date) so the bracketing known points are deterministic;
 // $linearFill rejects an explicit window and requires a single-element top-level sortBy, and descending
 // sort is permitted (the interpolation is symmetric). A trailing $sort on _id orders the output for the
@@ -6156,7 +6162,7 @@ func genWindowPercentileDoc(t *rapid.T, id, s int) bson.Raw {
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "pwg"))))
 	d.Set("s", value.Int32(int32(s)))
-	switch rapid.IntRange(0, 5).Draw(t, "pwxk") {
+	switch rapid.IntRange(0, 6).Draw(t, "pwxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
@@ -6164,7 +6170,9 @@ func genWindowPercentileDoc(t *rapid.T, id, s int) bson.Raw {
 	case 2:
 		d.Set("x", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "pwx64"))))
 	case 3:
-		d.Set("x", value.Double(float64(rapid.IntRange(-20, 20).Draw(t, "pwxd"))))
+		d.Set("x", value.Double(float64(rapid.IntRange(-100000, 100000).Draw(t, "pwxf"))/7.0)) // fractional
+	case 4: // a large int64 (>2^53): the nearest-rank selection coerces it to double on both sides
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 58, -(int64(1) << 58), (int64(1) << 53) + 5}).Draw(t, "pwxb")))
 	default:
 		d.Set("x", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "pwx32"))))
 	}
@@ -6379,13 +6387,18 @@ func genWindowUnitDoc(t *rapid.T, id int, sVal value.Value, yNull bool) bson.Raw
 	if yNull {
 		d.Set("y", value.Null{})
 	} else {
-		switch rapid.IntRange(0, 2).Draw(t, "udyk") {
+		// y stays within the exactly-representable-double regime (|v| < 2^53): there moncko's float64
+		// trapezoid arithmetic equals mongod's int64-intermediate arithmetic exactly. (Beyond 2^53 the two
+		// can differ in the last ULP — a genuine int64-vs-double-intermediate gap, not a correctness bug.)
+		switch rapid.IntRange(0, 3).Draw(t, "udyk") {
 		case 0:
-			d.Set("y", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "udy32"))))
+			d.Set("y", value.Int32(int32(rapid.IntRange(-2000, 2000).Draw(t, "udy32"))))
 		case 1:
-			d.Set("y", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "udy64"))))
+			d.Set("y", value.Int64(int64(rapid.IntRange(-1000000, 1000000).Draw(t, "udy64"))))
+		case 2:
+			d.Set("y", value.Double(float64(rapid.IntRange(-1000000, 1000000).Draw(t, "udyf"))/7.0)) // fractional
 		default:
-			d.Set("y", value.Double(float64(rapid.IntRange(-200, 200).Draw(t, "udyf"))/10.0))
+			d.Set("y", value.Double(float64(rapid.IntRange(-200, 200).Draw(t, "udyd"))/10.0))
 		}
 	}
 	raw, err := d.ToRaw()
@@ -6397,10 +6410,13 @@ func genWindowUnitDoc(t *rapid.T, id int, sVal value.Value, yNull bool) bson.Raw
 
 // TestDiffWindowIntegralDerivative: random $integral (trapezoidal) and $derivative (endpoint slope) over
 // documents windows must agree with the oracle BYTE-EXACTLY (compareResultsLogical). $derivative is a
-// deterministic divide of bit-identical operands; $integral reads its running DoubleDoubleSummation off
-// the replayed removable add/remove slide (slideIntegral), so its compensated sum matches mongod's. An
-// empty/single-document $derivative is null and a single-document no-unit $integral is the exact NumberInt
-// 0. A numeric sortBy uses no 'unit'; a Date sortBy requires one (the result re-expresses
+// deterministic divide of operands that are bit-identical within the corpus's exactly-representable-double
+// regime (|v| < 2^53); $integral reads its running DoubleDoubleSummation off the replayed removable
+// add/remove slide (slideIntegral), so its compensated sum matches mongod's. (Beyond 2^53 a numeric int64
+// input lands in mongod's int64-intermediate arithmetic and moncko's float64 can differ in the last ULP —
+// the documented boundary; the corpus stays below it.) An empty/single-document $derivative is null and a
+// single-document no-unit $integral is the exact NumberInt 0. A numeric sortBy uses no 'unit'; a Date
+// sortBy requires one (the result re-expresses
 // the 1/ms or ms-area in 1/unit or unit-area). The sortBy x values are strictly increasing with varied
 // gaps, so the trapezoid widths and slope denominators are exercised (not just consecutive-integer
 // spacing). Error modes pin: parse codes (no-window $derivative, year/bogus/non-string unit, missing
@@ -6947,11 +6963,15 @@ func TestDiffWindowRangeUnit(t *testing.T) {
 // genWindowCovNum draws a finite numeric (int32/int64/finite double, small range) for a covariance
 // input; non-finite values are out of scope (windowCovariance's note).
 func genWindowCovNum(t *rapid.T, label string) value.Value {
-	switch rapid.IntRange(0, 3).Draw(t, label+"k") {
+	switch rapid.IntRange(0, 5).Draw(t, label+"k") {
 	case 0:
 		return value.Int64(int64(rapid.IntRange(-30, 30).Draw(t, label+"64")))
 	case 1:
 		return value.Double(float64(rapid.IntRange(-30, 30).Draw(t, label+"d")))
+	case 2:
+		return value.Double(float64(rapid.IntRange(-100000, 100000).Draw(t, label+"f")) / 7.0) // fractional
+	case 3: // a large int64 (>2^53): the means use a type-exact RemovableSum (AddLong), so still byte-exact
+		return value.Int64(rapid.SampledFrom([]int64{int64(1) << 58, -(int64(1) << 58), (int64(1) << 53) + 3}).Draw(t, label+"b"))
 	default:
 		return value.Int32(int32(rapid.IntRange(-30, 30).Draw(t, label+"32")))
 	}
@@ -7219,17 +7239,23 @@ func genStdDevDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "sdg"))))
-	switch rapid.IntRange(0, 5).Draw(t, "sdxk") {
+	switch rapid.IntRange(0, 8).Draw(t, "sdxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
 		d.Set("x", value.Null{}) // non-numeric → skipped
-	case 2:
-		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "sdx64"))))
-	case 3:
-		d.Set("x", value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "sdxd")))) // a finite double
-	default:
+	case 2, 3:
 		d.Set("x", value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "sdx32"))))
+	case 4:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "sdx64"))))
+	case 5: // a large int64 (>2^53): $group's Welford coerces to double immediately, so still byte-exact
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 60, -(int64(1) << 60), math.MaxInt64, math.MinInt64}).Draw(t, "sdx64b")))
+	case 6:
+		d.Set("x", value.Double(float64(rapid.IntRange(-1000, 1000).Draw(t, "sdxf"))/7.0)) // a fractional double
+	case 7:
+		d.Set("x", value.Double(float64(rapid.IntRange(-500, 500).Draw(t, "sdxd"))))
+	default: // a non-finite double → NaN result (Welford)
+		d.Set("x", value.Double(rapid.SampledFrom([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}).Draw(t, "sdxnf")))
 	}
 	raw, err := d.ToRaw()
 	if err != nil {
@@ -7294,13 +7320,17 @@ func genPercentileDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "pcg"))))
-	switch rapid.IntRange(0, 4).Draw(t, "pcxk") {
+	switch rapid.IntRange(0, 6).Draw(t, "pcxk") {
 	case 0:
 		// x missing → skipped
 	case 1:
 		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Double(float64(rapid.IntRange(-100000, 100000).Draw(t, "pcxf"))/7.0)) // fractional
+	case 3: // a large int64 (>2^53): nearest-rank selects it, coerced to double on both sides
+		d.Set("x", value.Int64(rapid.SampledFrom([]int64{int64(1) << 58, -(int64(1) << 58), (int64(1) << 53) + 5}).Draw(t, "pcxb")))
 	default:
-		d.Set("x", value.Int32(int32(rapid.IntRange(0, 20).Draw(t, "pcx"))))
+		d.Set("x", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "pcx"))))
 	}
 	raw, err := d.ToRaw()
 	if err != nil {
