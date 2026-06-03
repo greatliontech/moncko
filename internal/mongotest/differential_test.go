@@ -5881,6 +5881,84 @@ func TestDiffLookupRapid(t *testing.T) {
 	})
 }
 
+// --- $lookup correlated sub-pipeline (let/pipeline) differential. For each input document the 'let'
+// variables are bound to expressions over that document, and the sub-pipeline runs over the foreign
+// collection with $$vars in scope; its output collects into "joined". Forms exercised: a correlated
+// $match/$expr, $project, and $addFields over $$v; a correlated $group accumulator ($sum:"$$v"); a
+// non-correlated pure pipeline; and the combined localField/foreignField+pipeline+let form (equi-join
+// pre-filter + reshape). Every multi-document sub-pipeline ends with $sort {_id:1} so the joined-array
+// order is deterministic ($group uses a single null key, so it is order-free). Parse errors (all
+// FailedToParse=9): let-without-pipeline, localField-without-foreignField (with a pipeline), non-object
+// let, and missing 'as'. Reuses the {_id,a,x}/{_id,b,y} corpora of the equality-form test. ---
+
+func genLookupPipelineStage(t *rapid.T, foreign string) bson.D {
+	sortStage := bD(bE("$sort", bD(bE("_id", int32(1)))))
+	if rapid.IntRange(0, 7).Draw(t, "lpinvalid") == 0 {
+		return rapid.SampledFrom([]bson.D{
+			// let without pipeline → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b"), bE("as", "joined"), bE("let", bD(bE("v", "$a")))))),
+			// localField without foreignField (with a pipeline) → 9 (both-or-neither)
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("as", "joined"), bE("pipeline", bson.A{sortStage})))),
+			// let not an object → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("as", "joined"), bE("pipeline", bson.A{sortStage}), bE("let", int32(5))))),
+			// missing as → 9
+			bD(bE("$lookup", bD(bE("from", foreign), bE("pipeline", bson.A{sortStage})))),
+		}).Draw(t, "lpbad")
+	}
+	switch rapid.IntRange(0, 5).Draw(t, "lpform") {
+	case 0: // correlated $match/$expr over $$v (v = the input document's a)
+		cmp := rapid.SampledFrom([]string{"$eq", "$gte", "$lt"}).Draw(t, "lpcmp")
+		pipe := bson.A{bD(bE("$match", bD(bE("$expr", bD(bE(cmp, bson.A{"$b", "$$v"})))))), sortStage}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("v", "$a"))), bE("pipeline", pipe), bE("as", "joined"))))
+	case 1: // non-correlated pure pipeline (no let / no localField)
+		pipe := bson.A{bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{"$b", int32(3)})))))), sortStage}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("pipeline", pipe), bE("as", "joined"))))
+	case 2: // combined localField/foreignField + pipeline + let (equi-join pre-filter, then reshape with $$w)
+		pipe := bson.A{bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1)), bE("s", bD(bE("$add", bson.A{"$y", "$$w"})))))), sortStage}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b"), bE("let", bD(bE("w", "$x"))), bE("pipeline", pipe), bE("as", "joined"))))
+	case 3: // correlated $project over $$v
+		pipe := bson.A{bD(bE("$project", bD(bE("_id", int32(1)), bE("eq", bD(bE("$eq", bson.A{"$b", "$$v"})))))), sortStage}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("v", "$a"))), bE("pipeline", pipe), bE("as", "joined"))))
+	case 4: // correlated $group accumulator over $$v (v = the input's x; single null key → order-free)
+		pipe := bson.A{bD(bE("$group", bD(bE("_id", nil), bE("s", bD(bE("$sum", "$$v"))), bE("c", bD(bE("$sum", int32(1)))))))}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("v", "$x"))), bE("pipeline", pipe), bE("as", "joined"))))
+	default: // correlated $addFields over $$v (a missing $$v drops the field, in both engines)
+		pipe := bson.A{bD(bE("$addFields", bD(bE("fromVar", "$$v")))), sortStage}
+		return bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("v", "$a"))), bE("pipeline", pipe), bE("as", "joined"))))
+	}
+}
+
+// TestDiffLookupPipelineRapid: a random correlated-sub-pipeline $lookup over two reused collections
+// must agree with the oracle on the joined output and the parse errors.
+func TestDiffLookupPipelineRapid(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, main)
+		clearColl(t, b, foreign)
+		if nMain := rapid.IntRange(0, 5).Draw(t, "nmain"); nMain > 0 {
+			docs := make([]bson.Raw, nMain)
+			for i := range docs {
+				docs[i] = genLookupMainDoc(t, i)
+			}
+			insertBoth(t, b, main, docs)
+		}
+		if nForeign := rapid.IntRange(0, 5).Draw(t, "nfor"); nForeign > 0 {
+			docs := make([]bson.Raw, nForeign)
+			for i := range docs {
+				docs[i] = genLookupForeignDoc(t, 1000+i)
+			}
+			insertBoth(t, b, foreign, docs)
+		}
+		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genLookupPipelineStage(t, foreign), bD(bE("$sort", bD(bE("_id", int32(1)))))}
+		cmd := bD(bE("aggregate", main), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

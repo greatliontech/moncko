@@ -29,7 +29,7 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 	// not yet supported (they would be parsed as computed fields and loud-fail).
 	var proj *projExec
 	if p := subDoc(req.Body, "projection"); p != nil {
-		proj, err = parseProject(p, true)
+		proj, err = parseProject(p, true, nil) // find projections have no correlated variables
 		if err != nil {
 			return nil, err
 		}

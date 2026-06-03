@@ -21,6 +21,7 @@ import (
 type groupExec struct {
 	id   expr.Expr
 	accs []groupAcc
+	vars *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
 }
 
 type groupAcc struct {
@@ -108,25 +109,25 @@ var knownAccs = map[string]bool{
 // accumulator statements. Parse is validation (15947/15948/15955/17390 and the accumulator codes
 // 40234/40235/40236/40237/40238/15952), and computed-field constant errors surface here via expr's
 // parse-time Optimize.
-func parseGroup(spec bson.Raw) (*groupExec, error) {
+func parseGroup(spec bson.Raw, vars *expr.Vars) (*groupExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $group specification")
 	}
-	g := &groupExec{}
+	g := &groupExec{vars: vars}
 	for _, e := range elems {
 		if e.Key() == "_id" {
 			if g.id != nil {
 				return nil, mongoerr.New(mongoerr.CodeGroupIdOnce, "a group's _id may only be specified once")
 			}
-			id, err := parseGroupID(e.Value())
+			id, err := parseGroupID(e.Value(), vars)
 			if err != nil {
 				return nil, err
 			}
 			g.id = id
 			continue
 		}
-		acc, err := parseAccStatement(e.Key(), e.Value())
+		acc, err := parseAccStatement(e.Key(), e.Value(), vars)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +143,7 @@ func parseGroup(spec bson.Raw) (*groupExec, error) {
 // constant {}; an object whose first field is $-prefixed is an operator expression; any other object
 // is a document key (an ExpressionObject) that may not use inclusion-style number/bool fields (17390);
 // anything else (field path, constant) is a plain operand.
-func parseGroupID(rv bson.RawValue) (expr.Expr, error) {
+func parseGroupID(rv bson.RawValue, vars *expr.Vars) (expr.Expr, error) {
 	if doc, ok := rv.DocumentOK(); ok {
 		sub := bson.Raw(doc)
 		sel, _ := sub.Elements()
@@ -154,7 +155,7 @@ func parseGroupID(rv bson.RawValue) (expr.Expr, error) {
 			}
 		}
 	}
-	return expr.Parse(rv)
+	return expr.ParseWith(rv, vars)
 }
 
 func isNumberOrBool(v value.Value) bool {
@@ -166,7 +167,7 @@ func isNumberOrBool(v value.Value) bool {
 
 // parseAccStatement parses one accumulator field {<field>: {<$acc>: <arg>}}
 // (AccumulationStatement::parseAccumulationStatement).
-func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
+func parseAccStatement(field string, val bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	doc, ok := val.DocumentOK()
 	sel, _ := bson.Raw(doc).Elements()
 	if !ok || len(sel) == 0 || !strings.HasPrefix(sel[0].Key(), "$") {
@@ -191,13 +192,13 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 	}
 	if k, ok := accKinds[accName]; ok {
 		if isNAcc(k) {
-			return parseNAcc(field, k, accName, argRV) // {input, n} object form
+			return parseNAcc(field, k, accName, argRV, vars) // {input, n} object form
 		}
 		if isTopBottom(k) {
-			return parseTopBottom(field, k, accName, argRV) // {output, sortBy[, n]} object form
+			return parseTopBottom(field, k, accName, argRV, vars) // {output, sortBy[, n]} object form
 		}
 		if isPercentile(k) {
-			return parsePercentileMedian(field, k, accName, argRV) // {input, p, method} object form
+			return parsePercentileMedian(field, k, accName, argRV, vars) // {input, p, method} object form
 		}
 	}
 	kind, ok := accKinds[accName]
@@ -216,7 +217,7 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 		}
 		return groupAcc{name: field, kind: accCount}, nil
 	}
-	arg, err := expr.Parse(argRV)
+	arg, err := expr.ParseWith(argRV, vars)
 	if err != nil {
 		return groupAcc{}, err
 	}
@@ -226,7 +227,7 @@ func parseAccStatement(field string, val bson.RawValue) (groupAcc, error) {
 // parseNAcc parses an N-accumulator statement {<field>: {$minN|$maxN|$firstN|$lastN: {input, n}}}
 // (accumulator_multi.cpp parseArgs): the spec must be an object with exactly the 'input' and 'n'
 // fields. 'input' is the per-document argument and 'n' is the per-group count expression.
-func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	specCode := mongoerr.CodeNAccMinMaxSpec
 	if kind == accFirstN || kind == accLastN {
 		specCode = mongoerr.CodeNAccFirstLastSpec
@@ -254,11 +255,11 @@ func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue
 	if !haveInput {
 		return groupAcc{}, mongoerr.New(mongoerr.CodeNAccMissingInput, "Missing value for 'input'")
 	}
-	arg, err := expr.Parse(inputRV)
+	arg, err := expr.ParseWith(inputRV, vars)
 	if err != nil {
 		return groupAcc{}, err
 	}
-	nExpr, err := expr.Parse(nRV)
+	nExpr, err := expr.ParseWith(nRV, vars)
 	if err != nil {
 		return groupAcc{}, err
 	}
@@ -271,7 +272,7 @@ func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue
 // branch (5788002). The output expression is stored as arg; sortBy compiles to field-path sort parts;
 // for the N variants 'n' is the per-group count expression. Missing-field codes (5788003/4/5) are
 // checked after the field loop, so an unknown field (5788002) seen during the loop outranks them.
-func parseTopBottom(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+func parseTopBottom(field string, kind accumKind, accName string, argRV bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	single := kind == accTop || kind == accBottom
 	obj, ok := argRV.DocumentOK()
 	if !ok {
@@ -305,13 +306,13 @@ func parseTopBottom(field string, kind accumKind, accName string, argRV bson.Raw
 	if err != nil {
 		return groupAcc{}, err
 	}
-	out, err := expr.Parse(outputRV)
+	out, err := expr.ParseWith(outputRV, vars)
 	if err != nil {
 		return groupAcc{}, err
 	}
 	acc := groupAcc{name: field, kind: kind, arg: out, sortBy: sortBy}
 	if !single {
-		nExpr, err := expr.Parse(nRV)
+		nExpr, err := expr.ParseWith(nRV, vars)
 		if err != nil {
 			return groupAcc{}, err
 		}
@@ -377,7 +378,7 @@ func fieldPathExpr(field string) (expr.Expr, error) {
 // field is 40414 (checked after the field loop). The method validator runs while iterating, so a bad
 // method outranks a missing field; 'p' contents are validated after the IDL parse (parseP). $median
 // has no 'p' field (so a 'p' field is "unknown") and uses an implicit p=[0.5].
-func parsePercentileMedian(field string, kind accumKind, accName string, argRV bson.RawValue) (groupAcc, error) {
+func parsePercentileMedian(field string, kind accumKind, accName string, argRV bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	median := kind == accMedian
 	obj, ok := argRV.DocumentOK()
 	if !ok {
@@ -421,7 +422,7 @@ func parsePercentileMedian(field string, kind accumKind, accName string, argRV b
 		}
 		pcts = ps
 	}
-	arg, err := expr.Parse(inputRV)
+	arg, err := expr.ParseWith(inputRV, vars)
 	if err != nil {
 		return groupAcc{}, err
 	}
@@ -577,7 +578,7 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		ctx := &expr.EvalCtx{Root: doc}
+		ctx := (&expr.EvalCtx{Root: doc}).WithVars(g.vars)
 		key, err := g.id.Eval(ctx)
 		if err != nil {
 			return nil, err
@@ -592,7 +593,7 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if gr == nil {
 			keyDoc := value.NewDocument()
 			keyDoc.Set("_id", key)
-			keyCtx := &expr.EvalCtx{Root: keyDoc} // the N-accumulators' 'n' is evaluated against the group _id
+			keyCtx := (&expr.EvalCtx{Root: keyDoc}).WithVars(g.vars) // N-accumulators' 'n' is evaluated against the group _id (with sub-pipeline vars)
 			accs := make([]accumulator, len(g.accs))
 			for i, a := range g.accs {
 				ac, err := a.makeAcc(keyCtx)

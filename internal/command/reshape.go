@@ -25,6 +25,7 @@ import (
 type projExec struct {
 	root *projNode
 	mode projMode
+	vars *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
 }
 
 type projMode int
@@ -99,7 +100,7 @@ func (n *projNode) markComputed() bool {
 // apply reshapes one document. Expressions evaluate against the original input (ctx.Root); the input
 // is never mutated (overlays go onto a clone or a fresh document).
 func (e *projExec) apply(in *value.Document) (*value.Document, error) {
-	ctx := &expr.EvalCtx{Root: in}
+	ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
 	switch e.mode {
 	case modeInclusion:
 		out := value.NewDocument()
@@ -266,7 +267,7 @@ func (e *projExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 // parseAddFields compiles a $addFields/$set spec (mode=addition). Validation runs first (mirroring
 // mongo's ProjectionSpecValidator, which executes before the tree is built), so a path conflict or a
 // malformed sub-spec outranks an expression parse error.
-func parseAddFields(spec bson.Raw) (*projExec, error) {
+func parseAddFields(spec bson.Raw, vars *expr.Vars) (*projExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $addFields specification")
@@ -284,41 +285,42 @@ func parseAddFields(spec bson.Raw) (*projExec, error) {
 	root := newProjNode()
 	for _, e := range elems {
 		comps, _ := fieldPathComponents(e.Key())
-		if err := addFieldsBuild(root, comps, e.Value()); err != nil {
+		if err := addFieldsBuild(root, comps, e.Value(), vars); err != nil {
 			return nil, err
 		}
 	}
 	root.markComputed()
-	return &projExec{root: root, mode: modeAddition}, nil
+	return &projExec{root: root, mode: modeAddition, vars: vars}, nil
 }
 
 // addFieldsBuild parses one $addFields spec element into the tree: a $-prefixed object is an operator
 // expression, an empty object is an object-literal expression, any other object recurses as a nested
-// sub-specification, and anything else is an operand expression. (Validation already ran.)
-func addFieldsBuild(root *projNode, prefix []string, val bson.RawValue) error {
+// sub-specification, and anything else is an operand expression. (Validation already ran.) vars (nil
+// outside a correlated $lookup sub-pipeline) lets a computed field reference $$var.
+func addFieldsBuild(root *projNode, prefix []string, val bson.RawValue, vars *expr.Vars) error {
 	if doc, ok := val.DocumentOK(); ok {
 		sub := bson.Raw(doc)
 		sel, _ := sub.Elements()
 		if len(sel) > 0 && strings.HasPrefix(sel[0].Key(), "$") {
-			e, err := expr.Parse(val) // operator expression
+			e, err := expr.ParseWith(val, vars) // operator expression
 			if err != nil {
 				return err
 			}
 			return root.insert(prefix, true, e)
 		}
 		if len(sel) == 0 {
-			e, _ := expr.Parse(val) // {} → empty-document object literal
+			e, _ := expr.ParseWith(val, vars) // {} → empty-document object literal
 			return root.insert(prefix, true, e)
 		}
 		for _, e := range sel {
 			child := append(append([]string{}, prefix...), e.Key())
-			if err := addFieldsBuild(root, child, e.Value()); err != nil {
+			if err := addFieldsBuild(root, child, e.Value(), vars); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	e, err := expr.Parse(val)
+	e, err := expr.ParseWith(val, vars)
 	if err != nil {
 		return err
 	}
@@ -420,7 +422,7 @@ type projParseCtx struct {
 // type, validates inclusion/exclusion mixing, and applies the _id default rules. allowEmpty selects
 // the find policy (an empty spec {} is a valid no-op exclusion) versus the aggregate policy (an empty
 // $project is 51272).
-func parseProject(spec bson.Raw, allowEmpty bool) (*projExec, error) {
+func parseProject(spec bson.Raw, allowEmpty bool, vars *expr.Vars) (*projExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $project specification")
@@ -434,7 +436,7 @@ func parseProject(spec bson.Raw, allowEmpty bool) (*projExec, error) {
 		if k := e.Key(); k == "_id" || strings.HasPrefix(k, "_id.") {
 			pc.idSpecified = true
 		}
-		if err := projParseElement(pc, root, e.Key(), e.Value()); err != nil {
+		if err := projParseElement(pc, root, e.Key(), e.Value(), vars); err != nil {
 			return nil, err
 		}
 	}
@@ -461,7 +463,7 @@ func parseProject(spec bson.Raw, allowEmpty bool) (*projExec, error) {
 	if pc.inclusion {
 		mode = modeInclusion
 	}
-	return &projExec{root: root, mode: mode}, nil
+	return &projExec{root: root, mode: mode, vars: vars}, nil
 }
 
 // removeTopLevel deletes a top-level leaf/child from the node (used for _id normalization).
@@ -475,7 +477,7 @@ func (n *projNode) removeTopLevel(field string) {
 // projParseElement mirrors projection_parser.cpp parseElement (aggregate subset). It classifies each
 // spec element as a sub-object (expression or nested sub-projection), an inclusion/exclusion flag, or
 // a computed literal, updating the type and tree.
-func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.RawValue) error {
+func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.RawValue, vars *expr.Vars) error {
 	comps, err := fieldPathComponents(key)
 	if err != nil {
 		return err
@@ -490,7 +492,7 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 				return mongoerr.New(mongoerr.CodeProjectExprInExcl, "Cannot use expression other than $meta in exclusion projection")
 			}
 			pc.typeKnown, pc.inclusion = true, true
-			e, perr := expr.Parse(val)
+			e, perr := expr.ParseWith(val, vars)
 			if perr != nil {
 				return perr
 			}
@@ -500,7 +502,7 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 			return mongoerr.Newf(mongoerr.CodeProjectEmptySubObj, "Invalid empty sub-projection: %s", key)
 		}
 		for _, se := range sel { // nested sub-projection
-			if err := projParseElement(pc, root, key+"."+se.Key(), se.Value()); err != nil {
+			if err := projParseElement(pc, root, key+"."+se.Key(), se.Value(), vars); err != nil {
 				return err
 			}
 		}
@@ -546,7 +548,7 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 		return mongoerr.Newf(mongoerr.CodeProjectLiteralInExcl, "Cannot use an expression in an exclusion projection at %s", key)
 	}
 	pc.typeKnown, pc.inclusion = true, true
-	e, perr := expr.Parse(val)
+	e, perr := expr.ParseWith(val, vars)
 	if perr != nil {
 		return perr
 	}

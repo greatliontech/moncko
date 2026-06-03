@@ -12,7 +12,17 @@ import (
 // Parse compiles a filter document into a MatchExpr, validating it as it parses (parse = validation,
 // architecture §3): a malformed or unknown operator errors here, before any document is examined, so
 // it errors even over an empty collection. A nil or empty filter matches everything.
-func Parse(filter bson.Raw) (MatchExpr, error) {
+func Parse(filter bson.Raw) (MatchExpr, error) { return parseInScope(filter, nil) }
+
+// ParseInScope is Parse with correlated variables (a $lookup sub-pipeline's 'let' names) in scope, so
+// a $expr referencing $$name validates at parse and resolves the per-input-document binding at match
+// time. ParseInScope(filter, nil) is identical to Parse(filter); only the $expr seam consults vars,
+// so the variable-free path is byte-identical.
+func ParseInScope(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
+	return parseInScope(filter, vars)
+}
+
+func parseInScope(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
 	if len(filter) == 0 {
 		return matchAll(), nil
 	}
@@ -24,7 +34,7 @@ func Parse(filter bson.Raw) (MatchExpr, error) {
 	for _, e := range elems {
 		var m MatchExpr
 		if strings.HasPrefix(e.Key(), "$") {
-			m, err = parsePathless(e.Key(), e.Value())
+			m, err = parsePathless(e.Key(), e.Value(), vars)
 		} else {
 			m, err = parseField(e.Key(), e.Value())
 		}
@@ -290,22 +300,24 @@ func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
 // --- pathless (top-level) operator dispatch ---
 
 // parsePathless dispatches a top-level operator ({$op: ...}). Same three-way shape as path operators.
-func parsePathless(op string, rv bson.RawValue) (MatchExpr, error) {
+// vars (nil at top level) carries a $lookup sub-pipeline's correlated variables down to the $expr
+// seam and through the $and/$or/$nor recursion, so a nested {$expr: …$$v…} resolves the binding.
+func parsePathless(op string, rv bson.RawValue, vars *expr.Vars) (MatchExpr, error) {
 	switch op {
 	case "$and":
-		return listParser(kindAnd)(rv)
+		return listParser(kindAnd, rv, vars)
 	case "$or":
-		return listParser(kindOr)(rv)
+		return listParser(kindOr, rv, vars)
 	case "$nor":
-		return listParser(kindNor)(rv)
+		return listParser(kindNor, rv, vars)
 	case "$comment":
 		return matchAll(), nil // no-op
 	case "$expr":
-		e, err := expr.Parse(rv)
+		e, err := expr.ParseWith(rv, vars)
 		if err != nil {
 			return nil, err
 		}
-		return &exprMatch{e: e}, nil
+		return &exprMatch{e: e, vars: vars}, nil
 	case "$where", "$text", "$jsonSchema":
 		return nil, mongoerr.Unimplemented(op)
 	default:
@@ -316,44 +328,46 @@ func parsePathless(op string, rv bson.RawValue) (MatchExpr, error) {
 // exprMatch is the $expr seam into the aggregation-expression engine (architecture §3.3): it
 // evaluates an expr.Expr against the document and coerces the result to a bool (value.CoerceToBool —
 // mongo's MatchExpression for $expr does exactly this). It is the only matcher node whose evaluation
-// can fail at runtime (e.g. $switch with no matching branch and no default).
-type exprMatch struct{ e expr.Expr }
+// can fail at runtime (e.g. $switch with no matching branch and no default). vars (nil outside a
+// correlated $lookup sub-pipeline) supplies the per-input-document $$var bindings at match time.
+type exprMatch struct {
+	e    expr.Expr
+	vars *expr.Vars
+}
 
 func (*exprMatch) isMatchExpr() {}
 
 func (m *exprMatch) Matches(doc *value.Document, _ *posRecorder) (bool, error) {
-	v, err := m.e.Eval(&expr.EvalCtx{Root: doc})
+	v, err := m.e.Eval((&expr.EvalCtx{Root: doc}).WithVars(m.vars))
 	if err != nil {
 		return false, err
 	}
 	return value.CoerceToBool(v), nil
 }
 
-func listParser(kind logicalKind) func(bson.RawValue) (MatchExpr, error) {
-	return func(rv bson.RawValue) (MatchExpr, error) {
-		arr, ok := rv.ArrayOK()
-		if !ok {
-			return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor must be an array")
-		}
-		elems, err := bson.Raw(arr).Elements()
-		if err != nil {
-			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $and/$or/$nor array")
-		}
-		if len(elems) == 0 {
-			return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor argument must be a nonempty array")
-		}
-		children := make([]MatchExpr, 0, len(elems))
-		for _, e := range elems {
-			sub, ok := e.Value().DocumentOK()
-			if !ok {
-				return nil, mongoerr.New(mongoerr.CodeBadValue, "$or/$and/$nor entries need to be full objects")
-			}
-			m, err := Parse(bson.Raw(sub))
-			if err != nil {
-				return nil, err
-			}
-			children = append(children, m)
-		}
-		return &logical{kind: kind, children: children}, nil
+func listParser(kind logicalKind, rv bson.RawValue, vars *expr.Vars) (MatchExpr, error) {
+	arr, ok := rv.ArrayOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor must be an array")
 	}
+	elems, err := bson.Raw(arr).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $and/$or/$nor array")
+	}
+	if len(elems) == 0 {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor argument must be a nonempty array")
+	}
+	children := make([]MatchExpr, 0, len(elems))
+	for _, e := range elems {
+		sub, ok := e.Value().DocumentOK()
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "$or/$and/$nor entries need to be full objects")
+		}
+		m, err := parseInScope(bson.Raw(sub), vars)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, m)
+	}
+	return &logical{kind: kind, children: children}, nil
 }

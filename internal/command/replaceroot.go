@@ -14,18 +14,20 @@ import (
 type replaceRootStage struct {
 	newRoot  expr.Expr
 	ctxLabel string
+	vars     *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
 }
 
 // parseReplaceRoot compiles $replaceRoot ({newRoot: <expr>}) or $replaceWith (<expr>). For
 // $replaceRoot the spec must be an object (40229) carrying exactly the required newRoot field
-// (missing → 40414, any other field → 40415).
-func parseReplaceRoot(name string, spec bson.RawValue) (*replaceRootStage, error) {
+// (missing → 40414, any other field → 40415). vars (nil outside a correlated $lookup sub-pipeline)
+// lets the newRoot expression reference $$var.
+func parseReplaceRoot(name string, spec bson.RawValue, vars *expr.Vars) (*replaceRootStage, error) {
 	if name == "$replaceWith" {
-		e, err := expr.Parse(spec)
+		e, err := expr.ParseWith(spec, vars)
 		if err != nil {
 			return nil, err
 		}
-		return &replaceRootStage{newRoot: e, ctxLabel: "'replacement document' "}, nil
+		return &replaceRootStage{newRoot: e, ctxLabel: "'replacement document' ", vars: vars}, nil
 	}
 	if spec.Type != bson.TypeEmbeddedDocument {
 		return nil, mongoerr.Newf(mongoerr.CodeReplaceRootSpecType, "expected an object as specification for $replaceRoot stage, got %s", spec.Type.String())
@@ -43,11 +45,11 @@ func parseReplaceRoot(name string, spec bson.RawValue) (*replaceRootStage, error
 	if !found {
 		return nil, mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field '$replaceRoot.newRoot' is missing but a required field")
 	}
-	e, err := expr.Parse(newRootRV)
+	e, err := expr.ParseWith(newRootRV, vars)
 	if err != nil {
 		return nil, err
 	}
-	return &replaceRootStage{newRoot: e, ctxLabel: "'newRoot' expression "}, nil
+	return &replaceRootStage{newRoot: e, ctxLabel: "'newRoot' expression ", vars: vars}, nil
 }
 
 func (r *replaceRootStage) stage(docs []bson.Raw) ([]bson.Raw, error) {
@@ -57,7 +59,7 @@ func (r *replaceRootStage) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		v, err := r.newRoot.Eval(&expr.EvalCtx{Root: doc})
+		v, err := r.newRoot.Eval((&expr.EvalCtx{Root: doc}).WithVars(r.vars))
 		if err != nil {
 			return nil, err
 		}

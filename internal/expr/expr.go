@@ -64,15 +64,77 @@ func (p *parseCtx) withVar(name string) *parseCtx {
 	return &parseCtx{vars: m}
 }
 
+// Vars is the per-run correlated-variable cell for a $lookup sub-pipeline — moncko's collapse of
+// mongod's mutable Variables in the shared ExpressionContext (variables.cpp copyToExpCtx +
+// setConstantValue): the declared names are fixed at parse (so $$name validates, 17276) and the
+// values are re-bound per input document (Bind) before each sub-pipeline run. A nil *Vars means "no
+// correlated variables"; every top-level (variable-free) call passes nil and is byte-identical to
+// the variable-free path. moncko aggregates single-threaded, so the single mutable cell read by
+// WithVars during one sequential sub-pipeline run is sound (the faithful collapse — no finer
+// concurrency than mongod's per-document re-set).
+type Vars struct {
+	order []string        // declared names, in declaration order
+	names map[string]bool // same set, for parse-time $$name validation
+	cur   *scope          // current per-input-document bindings (nil until Bind)
+}
+
+// NewVars declares the correlated variable names (a $lookup 'let' block's names, already validated
+// via ValidateVarName), in declaration order.
+func NewVars(names []string) *Vars {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	return &Vars{order: append([]string(nil), names...), names: set}
+}
+
+// Bind sets the current values of the declared variables (vals aligned with the NewVars order), read
+// by WithVars during the sub-pipeline run for one input document. It rebuilds the scope chain, so a
+// later Bind fully replaces the previous document's bindings.
+func (v *Vars) Bind(vals []value.Value) {
+	var sc *scope
+	for i, n := range v.order {
+		sc = &scope{name: n, val: vals[i], parent: sc}
+	}
+	v.cur = sc
+}
+
 // Parse compiles a BSON expression value into an Expr and constant-folds it, so a constant type error
 // surfaces here (at parse). The top-level caller starts with no user variables in scope.
-func Parse(rv bson.RawValue) (Expr, error) {
-	e, err := parseOperand(rv, &parseCtx{vars: map[string]bool{}})
+func Parse(rv bson.RawValue) (Expr, error) { return ParseWith(rv, nil) }
+
+// ParseWith is Parse with a set of correlated variables pre-declared in scope (a $lookup
+// sub-pipeline's 'let' names), so an expression referencing $$name validates here instead of erroring
+// 17276. ParseWith(rv, nil) is identical to Parse(rv).
+func ParseWith(rv bson.RawValue, v *Vars) (Expr, error) {
+	pc := &parseCtx{vars: map[string]bool{}}
+	if v != nil {
+		for n := range v.names {
+			pc.vars[n] = true
+		}
+	}
+	e, err := parseOperand(rv, pc)
 	if err != nil {
 		return nil, err
 	}
 	return e.Optimize()
 }
+
+// WithVars returns a child EvalCtx whose user-variable scope is v's current per-document bindings (the
+// base on which $let/$map then chain). WithVars(nil) returns the receiver unchanged, so every
+// variable-free call path is untouched.
+func (c *EvalCtx) WithVars(v *Vars) *EvalCtx {
+	if v == nil {
+		return c
+	}
+	nc := *c
+	nc.vars = v.cur
+	return &nc
+}
+
+// ValidateVarName exposes validateVarName (variableValidation::validateNameForUserWrite) for the
+// command layer's $lookup 'let' name check; an invalid name is FailedToParse (9).
+func ValidateVarName(name string) error { return validateVarName(name) }
 
 // parseOperand dispatches a BSON value to a node kind (expression.cpp:parseOperand): a $-prefixed
 // string is a field path / variable; a single-$-field object is an operator; another object is an
