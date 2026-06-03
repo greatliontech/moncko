@@ -26,6 +26,7 @@ import (
 // $first/$last, the positional $shift, the rank functions $rank/$denseRank/$documentNumber,
 // $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
 // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
+// set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the
 // carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
 // interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
 // documents-based AND numeric range-based windows. Every op is driven off the per-document window index
@@ -79,6 +80,7 @@ const (
 	wopCovSamp
 	wopLocf
 	wopLinearFill
+	wopAddToSet
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -149,7 +151,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$minN": wopNAcc, "$maxN": wopNAcc, "$firstN": wopNAcc, "$lastN": wopNAcc,
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
-	"$locf": wopLocf, "$linearFill": wopLinearFill,
+	"$locf": wopLocf, "$linearFill": wopLinearFill, "$addToSet": wopAddToSet,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -998,6 +1000,8 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowMinMax(in, spans, true), nil
 	case wopPush:
 		return windowPush(in, spans), nil
+	case wopAddToSet:
+		return windowAddToSet(in, spans), nil
 	case wopStdDevPop:
 		return windowStdDev(in, spans, false), nil
 	case wopStdDevSamp:
@@ -1170,6 +1174,30 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 		} else {
 			r[j] = in[k]
 		}
+	}
+	return r
+}
+
+// windowAddToSet computes $addToSet over each document's window: the distinct non-missing input values
+// (dedup by the canonical value order — Int32(1), Int64(1), Double(1.0) are one element; null/undefined
+// are kept). mongod returns the set in a non-contractual order (the non-removable AccumulatorAddToSet
+// iterates a hash set; the removable WindowFunctionAddToSet iterates a ValueComparator multiset), so the
+// differential compares it order-insensitively (compareGroupSet). $group's addToSetAcc (skip-missing) is
+// reused: the non-removable executor skips a missing input explicitly, and although the removable
+// executor's add() has no missing filter (unlike $push/$min/$max — window_function_add_to_set.h), a
+// missing Value cannot be encoded as a BSON array element and so is dropped on serialization — making
+// skip-missing observationally faithful for both, as TestDiffWindowAddToSet confirms over bounded
+// windows with missing inputs. An empty window is the default empty array.
+func windowAddToSet(in []value.Value, spans [][2]int) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := spans[j][0], spans[j][1]
+		acc := &addToSetAcc{}
+		for k := a; k <= b; k++ {
+			_ = acc.add(in[k]) // skips missing, dedups by value.Equal, keeps null/undefined; never errors
+		}
+		r[j] = acc.result()
 	}
 	return r
 }

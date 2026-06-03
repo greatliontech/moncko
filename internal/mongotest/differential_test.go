@@ -5908,6 +5908,83 @@ func TestDiffWindowLinearFill(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $addToSet (set-valued, compared order-insensitively) ---
+
+// genWindowAddToSetDoc builds a corpus document for the $addToSet differential: a unique _id, a partition
+// key g, a UNIQUE sort key s (a permutation value, for deterministic windows), and a set field v that is
+// ~1/4 missing and otherwise drawn from disjoint small domains (null, bool, a small-range int32, a
+// small-domain string) — duplicates within a domain exercise dedup, and the disjoint domains avoid a
+// cross-type value tie so the kept representative is unambiguous (Int32 is the only numeric type).
+func genWindowAddToSetDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "asg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 3).Draw(t, "asvpresent") != 0 { // ~1/4 missing (skipped by $addToSet)
+		switch rapid.IntRange(0, 3).Draw(t, "asvk") {
+		case 0:
+			d.Set("v", value.Null{}) // null is kept (only missing is skipped)
+		case 1:
+			d.Set("v", value.Bool(rapid.Bool().Draw(t, "asvb")))
+		case 2:
+			d.Set("v", value.Str(rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "asvs")))
+		default:
+			d.Set("v", value.Int32(int32(rapid.IntRange(-2, 2).Draw(t, "asvi"))))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowAddToSet: random $addToSet over documents windows (the full bounded + unbounded pool)
+// must agree with the oracle on the per-document SET of distinct values (compared order-insensitively by
+// value via compareGroupSet — mongod's $addToSet order is non-contractual). A unique sortBy key makes
+// the windows deterministic; a trailing $sort on _id orders the output. The corpus deliberately includes
+// missing inputs over bounded windows: the differential confirms whether the removable executor's
+// no-missing-filter (window_function_add_to_set.h) is observable in the serialized result.
+func TestDiffWindowAddToSet(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowAddToSetDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		spec := bson.D{}
+		if rapid.Bool().Draw(t, "aspart") {
+			spec = append(spec, bE("partitionBy", "$g"))
+		}
+		dir := 1
+		if rapid.Bool().Draw(t, "asdesc") {
+			dir = -1
+		}
+		spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+		spec = append(spec, bE("output", bD(bE("st", genWindowOutputField(t, "$addToSet", "$v")))))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareGroupSet(t, b, cmd, "st")
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for
@@ -9109,8 +9186,9 @@ func genGSMDoc(t *rapid.T, id int) bson.Raw {
 }
 
 // compareGroupSet runs an aggregate on both backends and compares one accumulator field as a SET per
-// group (keyed by _id): the array is sorted by the canonical value order and compared value-wise, so
-// mongod's unspecified $addToSet order does not manufacture a divergence.
+// output document (keyed by _id — the $group key, or the per-document _id for a window $addToSet): the
+// array is sorted by the canonical value order and compared value-wise, so mongod's unspecified
+// $addToSet order does not manufacture a divergence.
 func compareGroupSet(t *rapid.T, b *backends, cmd bson.D, field string) {
 	t.Helper()
 	run := func(c *mongo.Client) (bool, int32, map[string][]value.Value) {
