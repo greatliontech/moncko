@@ -27,9 +27,10 @@ import (
 // $stdDevPop/$stdDevSamp (left-unbounded windows), the N / top-bottom family
 // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, $covariancePop/$covarianceSamp, the
 // set-valued $addToSet (compared order-insensitively — its result order is non-contractual), the exact
-// nearest-rank $percentile/$median, the carry-forward fill $locf (a left-unbounded accumulator that
-// rejects an explicit window), and the interpolating fill $linearFill (a whole-partition scan that
-// rejects an explicit window) — over both documents-based AND numeric range-based windows. Every op is driven off the per-document window index
+// nearest-rank $percentile/$median, the left-unbounded exponential moving average $expMovingAvg, the
+// carry-forward fill $locf (a left-unbounded accumulator that rejects an explicit window), and the
+// interpolating fill $linearFill (a whole-partition scan that rejects an explicit window) — over both
+// documents-based AND numeric range-based windows. Every op is driven off the per-document window index
 // span (windowSpans), position-based for documents bounds and value-based for range bounds, so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
 // span) and the recompute logic are shared. The remaining v8.0 window operators, range windows with a
@@ -57,6 +58,7 @@ type windowOutput struct {
 	shiftDefault value.Value
 	nacc         *groupAcc
 	pcts         []float64 // $percentile/$median requested percentiles (in [0,1]); $median is [0.5]
+	alpha        float64   // $expMovingAvg smoothing factor (N form: 2/(N+1); alpha form: the value)
 }
 
 type windowOpKind int
@@ -84,6 +86,7 @@ const (
 	wopAddToSet
 	wopPercentile
 	wopMedian
+	wopExpMovingAvg
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -155,7 +158,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
 	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
 	"$locf": wopLocf, "$linearFill": wopLinearFill, "$addToSet": wopAddToSet,
-	"$percentile": wopPercentile, "$median": wopMedian,
+	"$percentile": wopPercentile, "$median": wopMedian, "$expMovingAvg": wopExpMovingAvg,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -316,6 +319,9 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 	}
 	if kind == wopPercentile || kind == wopMedian {
 		return parseWindowPercentile(name, opName, kind, elems, si)
+	}
+	if kind == wopExpMovingAvg {
+		return parseExpMovingAvg(elems, si)
 	}
 
 	bounds := defaultDocBounds()
@@ -530,6 +536,80 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo) (windowOutput, error)
 		return windowOutput{}, mongoerr.New(mongoerr.CodeWindowLinearFillSortBy, "$linearFill must be specified with a top level sortBy expression with exactly one element")
 	}
 	return windowOutput{op: wopLinearFill, input: input, bounds: defaultDocBounds()}, nil
+}
+
+// parseExpMovingAvg parses a $expMovingAvg output statement {$expMovingAvg: {input, N|alpha}}
+// (window_function_expression.cpp ExpressionExpMovingAvg::parse). The output statement must have exactly
+// one field (the $expMovingAvg object — so a 'window' field is rejected: the bounds are always fixed
+// [unbounded, current]); the sub-object must have exactly two fields, 'input' and one of 'N'/'alpha'; and
+// an explicit sortBy is required (any). 'N' must be a positive integer (alpha = 2/(N+1)); 'alpha' must be
+// a number strictly in (0, 1). All malformed shapes are FailedToParse. The smoothing factor is held as a
+// float64 — mongod computes the recurrence in Decimal128 and rounds the result to double, so a float64
+// EMA differs only in the low bits (compared with a relative tolerance), and a decimal input (which would
+// keep mongod's result in Decimal128) is deferred at runtime.
+func parseExpMovingAvg(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+	notObj := mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg must have exactly one argument that is an object")
+	if len(elems) != 1 {
+		return windowOutput{}, notObj
+	}
+	sub, ok := elems[0].Value().DocumentOK()
+	if !ok {
+		return windowOutput{}, notObj
+	}
+	subElems, _ := bson.Raw(sub).Elements()
+	var inputRV bson.RawValue
+	var nRV, alphaRV bson.RawValue
+	var haveInput, haveN, haveAlpha bool
+	for _, e := range subElems {
+		switch e.Key() {
+		case "input":
+			inputRV, haveInput = e.Value(), true
+		case "N":
+			nRV, haveN = e.Value(), true
+		case "alpha":
+			alphaRV, haveAlpha = e.Value(), true
+		}
+	}
+	if len(subElems) != 2 || !haveInput {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg sub object must have exactly two fields: An 'input' field, and either an 'N' field or an 'alpha' field")
+	}
+	if !si.present {
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg requires an explicit 'sortBy'")
+	}
+	input, err := expr.Parse(inputRV)
+	if err != nil {
+		return windowOutput{}, err
+	}
+	var alpha float64
+	switch {
+	case haveN:
+		nv := decodeOrMissing(nRV)
+		if !value.IsNumeric(nv) {
+			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "'N' field must be an integer, but found type %s", nRV.Type.String())
+		}
+		f := value.CoerceToDouble(nv)
+		if f != math.Floor(f) {
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'N' field must be an integer. To use a non-integer, use the 'alpha' argument instead")
+		}
+		n := int64(f)
+		if n <= 0 {
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'N' must be greater than zero")
+		}
+		alpha = 2.0 / (float64(n) + 1.0)
+	case haveAlpha:
+		av := decodeOrMissing(alphaRV)
+		if !value.IsNumeric(av) {
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'alpha' must be a number")
+		}
+		a := value.CoerceToDouble(av)
+		if !(a > 0 && a < 1) {
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'alpha' must be between 0 and 1 (exclusive)")
+		}
+		alpha = a
+	default:
+		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Got unrecognized field in $expMovingAvg")
+	}
+	return windowOutput{op: wopExpMovingAvg, input: input, alpha: alpha, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
 }
 
 // parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
@@ -1055,6 +1135,8 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowPercentile(in, spans, o.pcts, false), nil
 	case wopMedian:
 		return windowPercentile(in, spans, o.pcts, true), nil
+	case wopExpMovingAvg:
+		return windowExpMovingAvg(in, o.alpha)
 	case wopStdDevPop:
 		return windowStdDev(in, spans, false), nil
 	case wopStdDevSamp:
@@ -1229,6 +1311,42 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 		}
 	}
 	return r
+}
+
+// windowExpMovingAvg computes $expMovingAvg (accumulator_exp_moving_avg.cpp): the exponential moving
+// average over the [unbounded, current] window, i.e. the recurrence applied incrementally over the
+// numeric inputs in partition (sorted) order — result₀ = x₀, resultⱼ = xⱼ·alpha + resultⱼ₋₁·(1-alpha) —
+// with non-numeric inputs skipped and a document whose prefix has no numeric value yielding null. mongod
+// carries the running value in Decimal128 and returns result.toDouble() for non-decimal inputs; moncko
+// replays the recurrence in float64, so the result differs only in the low bits and is compared with a
+// relative tolerance (compareResultsApprox) — the first (init) value is byte-exact. A decimal input would
+// keep mongod's result in Decimal128, which the float64 path cannot reproduce, so it is deferred
+// (loud-fail) rather than silently approximated — docs/issues/setwindowfields-operators.md.
+func windowExpMovingAvg(in []value.Value, alpha float64) ([]value.Value, error) {
+	m := len(in)
+	r := make([]value.Value, m)
+	var ema float64
+	init := false
+	for j := 0; j < m; j++ {
+		v := in[j]
+		if value.IsNumeric(v) {
+			if _, ok := v.(value.Decimal); ok {
+				return nil, mongoerr.Unimplemented("$setWindowFields $expMovingAvg over a decimal window value")
+			}
+			f := value.CoerceToDouble(v)
+			if !init {
+				ema, init = f, true
+			} else {
+				ema = f*alpha + ema*(1-alpha)
+			}
+		}
+		if !init {
+			r[j] = value.Null{}
+		} else {
+			r[j] = value.Double(ema)
+		}
+	}
+	return r, nil
 }
 
 // windowPercentile computes $percentile (median=false → an array, one value per requested p) or $median

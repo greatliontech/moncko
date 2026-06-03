@@ -6104,6 +6104,106 @@ func TestDiffWindowPercentile(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $expMovingAvg (left-unbounded exponential moving average) ---
+
+// genWindowExpMovingAvgDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value,
+// for a deterministic incremental order), and a finite numeric field x (int32/int64/integer-double/
+// fractional-double, sometimes null/missing → skipped). Only finite numerics are used (a NaN/Inf would
+// propagate through the recurrence; out of scope for the relative-tolerance compare).
+func genWindowExpMovingAvgDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "emag"))))
+	d.Set("s", value.Int32(int32(s)))
+	switch rapid.IntRange(0, 5).Draw(t, "emaxk") {
+	case 0:
+		// x missing → skipped
+	case 1:
+		d.Set("x", value.Null{}) // non-numeric → skipped
+	case 2:
+		d.Set("x", value.Int64(int64(rapid.IntRange(-20, 20).Draw(t, "emax64"))))
+	case 3:
+		d.Set("x", value.Double(float64(rapid.IntRange(-200, 200).Draw(t, "emaxf"))/10.0)) // a fractional double
+	default:
+		d.Set("x", value.Int32(int32(rapid.IntRange(-20, 20).Draw(t, "emax32"))))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowExpMovingAvg: random $expMovingAvg (N or alpha form) over the left-unbounded window must
+// agree with the oracle within a relative tolerance (compareResultsApprox — mongod carries the recurrence
+// in Decimal128 and rounds to double, moncko replays it in float64, so only the low bits differ; the
+// first value is exact). $expMovingAvg fixes its bounds to [unbounded, current] (rejecting a 'window'
+// field) and requires a sortBy; the invalid branch pins the FailedToParse codes for the rejected window,
+// bad N/alpha, wrong field count, missing sortBy, and unrecognized field. A unique sortBy key makes the
+// incremental order deterministic; a trailing $sort on _id orders the output.
+func TestDiffWindowExpMovingAvg(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowExpMovingAvgDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+
+		var spec any
+		if rapid.IntRange(0, 7).Draw(t, "emainvalid") == 0 {
+			spec = rapid.SampledFrom([]any{
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("N", 3))), bE("window", bD(bE("documents", bson.A{"unbounded", "current"})))))))), // 9 rejects a window (exactly one argument)
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x")))))))),                                                                                // 9 needs two fields
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("N", 0)))))))),                                                                    // 9 N > 0
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("N", 2.5)))))))),                                                                  // 9 N integer
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("alpha", 1.5)))))))),                                                              // 9 alpha range
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("N", 3), bE("alpha", 0.5)))))))),                                                  // 9 three fields
+				bD(bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("N", 3)))))))),                                                                                                  // 9 requires a sortBy
+				bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$expMovingAvg", bD(bE("input", "$x"), bE("bogus", 1)))))))),                                                                // 9 unrecognized field
+			}).Draw(t, "emabad")
+		} else {
+			sp := bson.D{}
+			if rapid.Bool().Draw(t, "emapart") {
+				sp = append(sp, bE("partitionBy", "$g"))
+			}
+			dir := 1
+			if rapid.Bool().Draw(t, "emadesc") {
+				dir = -1
+			}
+			sp = append(sp, bE("sortBy", bD(bE("s", dir))))
+			var arg bson.D
+			if rapid.Bool().Draw(t, "emaNform") {
+				arg = bD(bE("input", "$x"), bE("N", rapid.SampledFrom([]int{1, 2, 3, 5, 8}).Draw(t, "emaN")))
+			} else {
+				arg = bD(bE("input", "$x"), bE("alpha", rapid.SampledFrom([]float64{0.1, 0.25, 0.3, 0.5, 0.75, 0.9}).Draw(t, "emaA")))
+			}
+			sp = append(sp, bE("output", bD(bE("ema", bD(bE("$expMovingAvg", arg))))))
+			spec = sp
+		}
+
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields N family ($minN/$maxN/$firstN/$lastN) over documents windows ---
 
 // genWindowNDoc: a unique _id, a partition key g, a UNIQUE sort key s (a permutation value, for
