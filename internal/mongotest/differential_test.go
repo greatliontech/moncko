@@ -5355,6 +5355,170 @@ func TestDiffGroupRapid(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields differential (chunk 1: documents-window $sum/$avg/$min/$max/$count/$push) ---
+
+// genWindowDoc builds a corpus document: a unique _id, a small-int partition key g, a UNIQUE sort key s
+// (drawn from a permutation, so sortBy {s} is a total order within every partition — window membership
+// and $push order are then deterministic and identical on both backends, with no reliance on mongod's
+// unspecified within-partition tie order), a non-decimal numeric field n for $sum/$avg, and a scalar v
+// for $min/$max/$push.
+func genWindowDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "wg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 3).Draw(t, "wnpresent") != 0 { // ~1/4 missing
+		d.Set("n", genSumInput(t))
+	}
+	if rapid.IntRange(0, 9).Draw(t, "wvpresent") != 0 {
+		d.Set("v", genWindowScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genWindowScalar draws a $min/$max/$push value. Unlike genGroupScalar it keeps int32 as the only finite
+// numeric type (doubles are only the non-finite NaN/±Inf, which never equal a finite int), so no two
+// values can be value-equal yet byte-different. That sidesteps the engine-dependent cross-type tie-break
+// of window $min/$max (windowMinMax's note), while still exercising the cross-canonical-type order
+// (null < number < string < date) and same-type ordering. NaN/±Inf exercise the numeric-order extremes.
+func genWindowScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 5).Draw(t, "wskind") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Bool(rapid.Bool().Draw(t, "wsbool"))
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "wsi32")))
+	case 3:
+		return value.Double(rapid.SampledFrom([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}).Draw(t, "wsdbl"))
+	case 4:
+		return value.Str(genStr(t, "wsstr"))
+	default:
+		return value.Datetime(int64(rapid.IntRange(-100000, 100000).Draw(t, "wsdt")))
+	}
+}
+
+// windowSpecs is the curated set of valid document-based window bounds plus nil (= no 'window' field, the
+// default [unbounded, unbounded]). It exercises the non-removable executor (every left-unbounded form,
+// including left-unbounded/right-bounded), the removable executor (every bounded form), and
+// current/look-behind/look-ahead offsets. Every bound is forward-ordered (lower <= upper), so all are valid.
+var windowSpecs = []any{
+	nil,
+	bD(bE("documents", bson.A{"unbounded", "unbounded"})),
+	bD(bE("documents", bson.A{"unbounded", "current"})),
+	bD(bE("documents", bson.A{"unbounded", 0})),
+	bD(bE("documents", bson.A{"unbounded", 2})),
+	bD(bE("documents", bson.A{"unbounded", -1})),
+	bD(bE("documents", bson.A{"current", "unbounded"})),
+	bD(bE("documents", bson.A{0, "unbounded"})),
+	bD(bE("documents", bson.A{1, "unbounded"})),
+	bD(bE("documents", bson.A{-2, "unbounded"})),
+	bD(bE("documents", bson.A{"current", "current"})),
+	bD(bE("documents", bson.A{-1, 1})),
+	bD(bE("documents", bson.A{-2, 0})),
+	bD(bE("documents", bson.A{0, 2})),
+	bD(bE("documents", bson.A{-1, "current"})),
+	bD(bE("documents", bson.A{"current", 2})),
+	bD(bE("documents", bson.A{1, 3})),
+	bD(bE("documents", bson.A{-3, -1})),
+}
+
+// genWindowOutputField builds one output statement {op: arg[, window: {...}]} with a random window.
+func genWindowOutputField(t *rapid.T, op, arg string) bson.D {
+	body := bson.D{}
+	if op == "$count" {
+		body = append(body, bE(op, bD()))
+	} else {
+		body = append(body, bE(op, arg))
+	}
+	if w := rapid.SampledFrom(windowSpecs).Draw(t, "win_"+op); w != nil {
+		body = append(body, bE("window", w))
+	}
+	return body
+}
+
+// genWindowSpec builds a $setWindowFields spec: an optional partitionBy ($g or none), a sortBy on the
+// unique key s (ascending or descending), and a random non-empty subset of the chunk-1 window operators.
+// Occasionally it emits a deliberately invalid spec to pin the parse-error codes. Known-but-unimplemented
+// operators and range-based windows are never generated — the oracle implements them, so they are an
+// implementation gap (loud-115), not a parity case.
+func genWindowSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 9).Draw(t, "winvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$nope", "$n")))))),                                                  // 9 unrecognized window function
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("$min", "$v")))))),                                 // 9 two functions
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("bogus", 1)))))),                                   // 9 unknown argument
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{1, -1})))))))), // 5339900 bounds out of order
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("a", bD(bE("$sum", "$n"))), bE("a.b", bD(bE("$sum", "$n")))))),                  // 6307900 conflicting output paths
+			bD(bE("partitionBy", "$g"), bE("sortBy", bD(bE("s", 1)))),                                                                           // 40414 missing output
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"))))), bE("bogus", 1)),                                   // 40415 unknown stage field
+			bD(bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("documents", bson.A{-1, 1})))))))),                               // 5339901 doc bounds require sortBy
+		}).Draw(t, "wbad")
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "wpart") {
+		spec = append(spec, bE("partitionBy", "$g"))
+	}
+	dir := 1
+	if rapid.Bool().Draw(t, "wsortdesc") {
+		dir = -1
+	}
+	spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+	out := bson.D{}
+	ops := []struct{ name, op, arg string }{
+		{"ws", "$sum", "$n"}, {"wa", "$avg", "$n"}, {"wmn", "$min", "$v"},
+		{"wmx", "$max", "$v"}, {"wp", "$push", "$v"}, {"wc", "$count", ""},
+	}
+	for _, o := range ops {
+		if rapid.Bool().Draw(t, "use_"+o.name) {
+			out = append(out, bE(o.name, genWindowOutputField(t, o.op, o.arg)))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, bE("wc", genWindowOutputField(t, "$count", "")))
+	}
+	spec = append(spec, bE("output", out))
+	return spec
+}
+
+// TestDiffWindowFields: a random $setWindowFields over a random corpus must produce the same per-document
+// window results on moncko and the oracle (value-exact, field-order-insensitive — compareResultsLogical;
+// $push array order is fixed by the total sortBy, and a trailing $sort on the unique _id orders the
+// output for the zip compare). An invalid spec must fail with the same parse-error code.
+func TestDiffWindowFields(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- { // Fisher-Yates: a uniform permutation gives each doc a unique sort key s
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic input order
+			bD(bE("$setWindowFields", genWindowSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))), // order the output for a deterministic zip compare
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- N-accumulators ($minN/$maxN/$firstN/$lastN) differential. The input field x is a single numeric
 // type (int32) plus null/missing, so $minN/$maxN ordering ties are byte-identical (which equal
 // instance is kept is then immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep order and map

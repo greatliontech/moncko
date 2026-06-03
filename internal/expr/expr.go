@@ -148,6 +148,18 @@ func (c *EvalCtx) WithVars(v *Vars) *EvalCtx {
 // command layer's $lookup 'let' name check; an invalid name is FailedToParse (9).
 func ValidateVarName(name string) error { return validateVarName(name) }
 
+// ConstValue reports the constant value of e if it is a constant after Optimize (a literal, or any
+// subtree the optimizer folded to one), as mongod's dynamic_cast<ExpressionConstant*> does after
+// optimize(). It lets the command layer apply mongod's parse-time constant checks — the
+// $setWindowFields partitionBy array reject (TypeMismatch) and the window-bound constant requirement
+// — without re-deriving constness. A non-constant Expr returns (nil, false).
+func ConstValue(e Expr) (value.Value, bool) {
+	if c, ok := e.(*constant); ok {
+		return c.v, true
+	}
+	return nil, false
+}
+
 // parseOperand dispatches a BSON value to a node kind (expression.cpp:parseOperand): a $-prefixed
 // string is a field path / variable; a single-$-field object is an operator; another object is an
 // object literal; an array is an array literal; anything else is a constant.

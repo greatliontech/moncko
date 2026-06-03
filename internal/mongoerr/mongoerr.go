@@ -567,6 +567,16 @@ const (
 	CodeTrimCharsType    Code = 50700   // 'chars' is not a string
 	CodeTrimInvalidUTF8  Code = 5156305 // 'chars' contains invalid UTF-8
 
+	// $setWindowFields (document_source_set_window_fields.cpp + window_function/window_bounds.cpp). The
+	// stage spec is a strict IDL struct (partitionBy/sortBy/output) — an unknown field is
+	// CodeIDLUnknownField (40415), a missing 'output' is CodeIDLFailedToParse (40414), a non-object
+	// sortBy/output is CodeTypeMismatch (14); a partitionBy that evaluates to an array is also
+	// TypeMismatch (partition_key_comparator.h). The per-output window-function parse errors (unknown
+	// window function, two functions, unknown argument, bad 'window' object) reuse CodeFailedToParse (9).
+	CodeWindowOutputConflict    Code = 6307900 // 'output' specification contains two conflicting paths
+	CodeWindowBoundsNotInOrder  Code = 5339900 // lower window bound must not exceed the upper bound
+	CodeWindowDocBoundsNeedSort Code = 5339901 // document-based bounds require a sortBy
+
 	// $switch (expression.cpp:ExpressionSwitch::parse / optimize / evaluate).
 	CodeSwitchNotObject       Code = 40060   // $switch requires an object as an argument
 	CodeSwitchBranchesNotArr  Code = 40061   // $switch expected an array for 'branches'

@@ -1,0 +1,59 @@
+# $setWindowFields — deferred window operators, range windows, decimal sums
+
+Lands: incrementally — the operator families across the $setWindowFields chunk plan (chunk 2: range
+windows + $stdDevPop/$stdDevSamp/$addToSet/$first/$last/$shift; chunk 3: $rank/$denseRank/
+$documentNumber + $integral/$derivative/$expMovingAvg + range+unit windows; chunk 4: the N/top-bottom
+family + $linearFill/$locf), and "when window $sum/$avg over decimal (or mixed) is exercised" for the
+decimal gap.
+
+## Context
+
+`internal/command/window.go` (`parseSetWindowFields`) implements `$setWindowFields` chunk 1: the stage
+spec (strict IDL partitionBy/sortBy/output), partition + within-partition sort, and the
+**documents-based-window** accumulators `$sum`/`$avg`/`$min`/`$max`/`$count`/`$push` — faithful to
+mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
+the floating sums via the replayed add/remove slide (`removableSum`). Differentially verified by
+`TestDiffWindowFields`.
+
+## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
+
+1. **Window operators recognized but unimplemented.** Every name in `validWindowOps` outside
+   `implementedWindowOps` loud-fails 115 (`parseWindowFunction`): `$addToSet`, `$stdDevPop`,
+   `$stdDevSamp`, `$covariancePop`, `$covarianceSamp`, `$minN`, `$maxN`, `$firstN`, `$lastN`, `$top`,
+   `$bottom`, `$topN`, `$bottomN`, `$median`, `$percentile`, `$derivative`, `$first`, `$last`,
+   `$linearFill`, `$expMovingAvg`, `$integral`, `$shift`, `$rank`, `$denseRank`, `$documentNumber`,
+   `$locf`. (A name outside `validWindowOps` — e.g. `$mergeObjects`, which is not a v8.0 window function
+   — is mongod's FailedToParse 9 "Unrecognized window function", matched exactly.)
+
+2. **Range-based windows.** `{window: {range: [lo, hi]}}` and the time form `{range: […], unit: …}`
+   loud-fail 115 (`parseWindowBounds`). mongod's `WindowFunctionExecNonRemovableRange` /
+   `WindowFunctionExecRemovableRange` select the window by the sortBy *value* (not document position),
+   and the `unit` form needs the timelib-equivalent calendar arithmetic.
+
+3. **Decimal window `$sum`/`$avg`.** A decimal input reaching `$sum`/`$avg` loud-fails 115
+   (`guardNoDecimal`), as `$group`'s decimal summation is deferred
+   (`docs/issues/group-sum-double-summation.md`). The non-decimal int/long/double total is byte-exact.
+
+4. **Cross-type tie-break of window `$min`/`$max` (latent, untested).** When two window inputs are
+   value-equal but byte-different (e.g. `Int32(5)` vs `Int64(5)`), the kept representative is
+   executor-dependent: the removable (bounded) executor's `std::multiset` keeps `$min`=first /
+   `$max`=last inserted, while the non-removable (left-unbounded) executor's classic `AccumulatorMinMax`
+   keeps the first on a non-strict tie for both. `TestDiffWindowFields`'s `genWindowScalar` keeps int32
+   as its only finite numeric type, so no cross-type tie is generated and the implemented rule (min
+   keep-first, max keep-last) is not differentially pinned for that case (it is immaterial whenever
+   value-equality implies byte-equality).
+
+## Demonstrated fault
+
+`aggregate([{$setWindowFields: {sortBy: {s:1}, output: {r: {$rank: {}}}}}])` runs on mongod but is
+CommandNotSupported (115) on moncko; likewise `{$sum: "$x", window: {range: [-1, 1]}}` (range window)
+and a `$sum` over a `NumberDecimal` field. The implemented documents-window
+`$sum`/`$avg`/`$min`/`$max`/`$count`/`$push` are verified by `TestDiffWindowFields`.
+
+## Resolution
+
+As each chunk lands its operators / window forms, move them from the loud-fail path into
+`implementedWindowOps` (and add the range executors / `$stdDev` removable state / rank machinery / N
+states), extend `TestDiffWindowFields` (and add the cross-type tie probe and the range/`$stdDev` approx
+compares), and trim this issue's deferred list. The decimal gap resolves with
+`group-sum-double-summation.md`. Delete this issue once the surface is empty.
