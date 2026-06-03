@@ -198,6 +198,28 @@ const (
 	CodeStageFirstOnly  Code = 40602   // stage is only valid as the first stage in a pipeline
 	CodeDocumentsNonArr Code = 5858203 // $documents argument must evaluate to an array
 
+	// $out / $merge write stages (document_source_out.cpp / document_source_merge*.cpp). Both are
+	// PositionRequirement::kLast (40601 elsewhere) and disallowed in $lookup (51047) / $unionWith (31441)
+	// / $facet (40600) sub-pipelines. $out object-form db/coll are an IDL struct (40414/40415).
+	CodeStageLastOnly        Code = 40601   // a stage is only valid as the final stage in a pipeline
+	CodeLookupStageNotAllow  Code = 51047   // a stage is not allowed within a $lookup's sub-pipeline
+	CodeUnionStageNotAllow   Code = 31441   // a stage is not allowed within a $unionWith pipeline
+	CodeOutSpecType          Code = 16990   // $out only supports a string or object argument
+	CodeMergeIntoType        Code = 51178   // $merge 'into' must be a string or an object
+	CodeMergeIntoEmpty       Code = 5786800 // $merge 'into' string cannot be empty
+	CodeMergeIntoCollEmpty   Code = 5786801 // $merge 'into' object must specify a non-empty 'coll'
+	CodeMergeOnType          Code = 51186   // $merge 'on' must be a string or array of strings
+	CodeMergeOnElem          Code = 51134   // $merge 'on' array elements must be strings
+	CodeMergeOnEmpty         Code = 51187   // $merge 'on' must include at least one field
+	CodeMergeOnDuplicate     Code = 31465   // $merge 'on' has a duplicate field
+	CodeMergeWhenMatchedType Code = 51191   // $merge 'whenMatched' must be a string or an array
+	CodeMergeModeCombo       Code = 51189   // unsupported whenMatched/whenNotMatched combination
+	CodeMergeLetReservedNew  Code = 51273   // 'let' may not redefine 'new' other than $$ROOT
+	CodeMergeLetNonPipeline  Code = 51199   // 'let' requires a pipeline whenMatched mode
+	CodeMergeOnFieldBad      Code = 51132   // an 'on' field is missing/null/undefined/array in an output doc
+	// $merge whenNotMatched:fail with no match is CodeMergeStageNoMatchingDocument (13113); whenMatched:fail
+	// with a match surfaces as CodeDuplicateKey (11000) — both in codes.go.
+
 	// $unwind (document_source_unwind.cpp).
 	CodeUnwindSpecType    Code = 15981 // $unwind spec must be a string or an object
 	CodeUnwindPathType    Code = 28808 // $unwind 'path' must be a string

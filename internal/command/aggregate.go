@@ -27,6 +27,10 @@ type pipeCtx struct {
 	store *store.Store
 	db    string
 	vars  *expr.Vars
+	// subContainer is the immediately-enclosing sub-pipeline container ("$lookup" / "$unionWith"), or ""
+	// at the top level. The write stages ($out/$merge) are disallowed inside one (51047 / 31441); $facet
+	// blocks them earlier via facetDisallowed (40600).
+	subContainer string
 }
 
 // aggregate runs an aggregation pipeline over a collection and returns the first cursor batch. The
@@ -122,19 +126,28 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 		}
 		stages = append(stages, st)
 	}
-	// Pass 3 (position): a collectionless source ($documents) is only valid as the first stage
-	// (pipeline.cpp validateCommon, PositionRequirement::kFirst → 40602). Checked after full parse so a
-	// stage content error outranks it, as in mongod.
+	// Pass 3 (position): a collectionless source ($documents) is only valid as the FIRST stage and a
+	// write stage ($out/$merge) only as the LAST (pipeline.cpp validateCommon, PositionRequirement
+	// kFirst→40602 / kLast→40601). Checked after full parse so a stage content error outranks it.
 	for i, so := range stageObjs {
-		if i == 0 {
+		fields, _ := so.Elements()
+		if len(fields) == 0 {
 			continue
 		}
-		if fields, _ := so.Elements(); len(fields) > 0 && collectionlessSource[fields[0].Key()] {
-			return nil, mongoerr.Newf(mongoerr.CodeStageFirstOnly, "%s is only valid as the first stage in a pipeline", fields[0].Key())
+		name := fields[0].Key()
+		if i != 0 && collectionlessSource[name] {
+			return nil, mongoerr.Newf(mongoerr.CodeStageFirstOnly, "%s is only valid as the first stage in a pipeline", name)
+		}
+		if i != len(stageObjs)-1 && writeStages[name] {
+			return nil, mongoerr.Newf(mongoerr.CodeStageLastOnly, "%s can only be the final stage in the pipeline", name)
 		}
 	}
 	return stages, nil
 }
+
+// writeStages are the pipeline write stages ($out/$merge): PositionRequirement::kLast, and disallowed
+// inside a $lookup/$unionWith/$facet sub-pipeline (see parseStage's subContainer guard + facetDisallowed).
+var writeStages = map[string]bool{"$out": true, "$merge": true}
 
 // implementedStages are the pipeline stages moncko executes (the rest of the real stages loud-fail via
 // knownStages, and an unregistered name is 40324).
@@ -143,7 +156,7 @@ var implementedStages = map[string]bool{
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
-	"$redact": true, "$documents": true,
+	"$redact": true, "$documents": true, "$out": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -189,6 +202,12 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 	// variants are deferred (docs/issues/lookup-correlated-stages.md) — never a silent divergence.
 	if pc.vars != nil && correlatedUnsupported[name] {
 		return nil, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+	}
+	if pc.subContainer != "" && writeStages[name] { // $out/$merge are disallowed inside a $lookup/$unionWith sub-pipeline
+		if pc.subContainer == "$unionWith" {
+			return nil, mongoerr.Newf(mongoerr.CodeUnionStageNotAllow, "%s is not allowed within a $unionWith pipeline", name)
+		}
+		return nil, mongoerr.Newf(mongoerr.CodeLookupStageNotAllow, "%s is not allowed within a $lookup's sub-pipeline", name)
 	}
 	switch name {
 	case "$match":
@@ -307,6 +326,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseRedact(spec)
 	case "$documents":
 		return parseDocuments(spec)
+	case "$out":
+		return parseOut(pc, spec)
 	case "$bucket":
 		return parseBucket(spec)
 	case "$bucketAuto":
@@ -358,7 +379,7 @@ func parseUnionWith(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	}
 	var subStages []stageFn
 	if havePipeline {
-		ss, err := parsePipeline(pc, subRV)
+		ss, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, subContainer: "$unionWith"}, subRV)
 		if err != nil {
 			return nil, err
 		}
@@ -658,7 +679,7 @@ func lookupPipeline(pc *pipeCtx, foreignNs, as string, letRV bson.RawValue, have
 			cell = expr.NewVars(names)
 		}
 	}
-	subStages, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: cell}, pipelineRV)
+	subStages, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: cell, subContainer: "$lookup"}, pipelineRV)
 	if err != nil {
 		return nil, err
 	}
@@ -1431,7 +1452,7 @@ func countField(rv bson.RawValue) (string, error) {
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
 	"$densify": true, "$fill": true,
-	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
+	"$setWindowFields": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
 	"$listSearchIndexes": true, "$changeStream": true, "$queryStats": true, "$indexes": true,

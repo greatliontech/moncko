@@ -6373,6 +6373,107 @@ func TestDiffDocumentsRapid(t *testing.T) {
 	})
 }
 
+// compareCollectionByID reads a collection back (sorted by _id) on both backends and asserts equality —
+// used to verify a write stage's effect on the target collection.
+func compareCollectionByID(t failer, b *backends, coll string) {
+	rb := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()))
+	compareResultsLogical(t, runAggregate(t, b.oracle, rb), runAggregate(t, b.moncko, rb))
+}
+
+// --- $out differential. $out replaces the entire target collection with the pipeline output (mongod
+// writes to a temp collection then atomically renames it over the target; moncko does the same). Like
+// the other DDL differentials (TestDiffRename/TestDiffCreateDrop) this is an imperative table, NOT a
+// rapid sweep: DDL is low-rate, and mongod 8.0 SIGSEGVs under high-volume renameCollection (reproduced
+// on two distinct machines/kernels, so not an environment quirk). Each scenario seeds the source (and a
+// stale target, to verify replacement), runs $out on both backends, compares the (empty) cursor result
+// + error code, then reads the written collection back sorted by _id. Covers the string / {db,coll} /
+// self forms with an optional $project, an empty source (target emptied), a duplicate-_id output (a
+// write error that must leave the target untouched), $out not last (40601), and the spec errors
+// (16990 / IDL 40414 / 40415). ---
+
+func TestDiffOut(t *testing.T) {
+	b := dialBackends(t)
+	doc := func(id int32, extra ...bson.E) bson.Raw {
+		raw, err := bson.Marshal(append(bson.D{bE("_id", id)}, extra...))
+		if err != nil {
+			panic(err)
+		}
+		return bson.Raw(raw)
+	}
+	// run executes a $out pipeline on both backends and compares the (empty) cursor result / error code;
+	// readback (when set) is the collection whose post-$out contents are then compared.
+	run := func(t *testing.T, src string, pipeline bson.A, readback string) {
+		cmd := bD(bE("aggregate", src), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		if readback != "" {
+			compareCollectionByID(t, b, readback)
+		}
+	}
+
+	t.Run("replace-string", func(t *testing.T) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, src, []bson.Raw{doc(1, bE("a", int32(7))), doc(2, bE("a", int32(8)))})
+		insertBoth(t, b, tgt, []bson.Raw{doc(99, bE("old", int32(1)))}) // stale; must be replaced
+		run(t, src, bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), bD(bE("$out", tgt))}, tgt)
+	})
+	t.Run("replace-object", func(t *testing.T) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, src, []bson.Raw{doc(1, bE("a", int32(7)))})
+		run(t, src, bson.A{bD(bE("$out", bD(bE("db", "d"), bE("coll", tgt))))}, tgt)
+	})
+	t.Run("replace-with-project", func(t *testing.T) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, src, []bson.Raw{doc(1, bE("a", int32(7)), bE("b", int32(5))), doc(2, bE("a", int32(8)), bE("b", int32(6)))})
+		run(t, src, bson.A{bD(bE("$project", bD(bE("a", int32(1))))), bD(bE("$out", tgt))}, tgt)
+	})
+	t.Run("self-out", func(t *testing.T) {
+		src := freshColl()
+		defer dropColl(b, src)
+		insertBoth(t, b, src, []bson.Raw{doc(1, bE("a", int32(7))), doc(2, bE("a", int32(8)))})
+		run(t, src, bson.A{bD(bE("$match", bD(bE("a", bD(bE("$gt", int32(7))))))), bD(bE("$out", src))}, src)
+	})
+	t.Run("empty-source", func(t *testing.T) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, tgt, []bson.Raw{doc(99, bE("old", int32(1)))}) // emptied by $out over an empty source
+		run(t, src, bson.A{bD(bE("$out", tgt))}, tgt)
+	})
+	t.Run("duplicate-id", func(t *testing.T) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, src, []bson.Raw{doc(1, bE("a", int32(7))), doc(2, bE("a", int32(8)))})
+		insertBoth(t, b, tgt, []bson.Raw{doc(99, bE("old", int32(1)))}) // must survive the failed $out
+		pipe := bson.A{bD(bE("$project", bD(bE("_id", bD(bE("$literal", int32(0)))), bE("a", int32(1))))), bD(bE("$out", tgt))}
+		run(t, src, pipe, tgt) // both fail (duplicate _id); the target is left untouched on both
+	})
+	t.Run("not-last", func(t *testing.T) {
+		src := freshColl()
+		defer dropColl(b, src)
+		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$out", "x")), bD(bE("$match", bD()))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+	t.Run("spec-errors", func(t *testing.T) {
+		src := freshColl()
+		defer dropColl(b, src)
+		for _, stage := range []bson.D{
+			bD(bE("$out", int32(5))),                                                // not string/object → 16990
+			bD(bE("$out", bD(bE("coll", "x")))),                                     // object missing db → 40414
+			bD(bE("$out", bD(bE("db", "d"), bE("coll", "x"), bE("bad", int32(1))))), // unknown field → 40415
+		} {
+			cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		}
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066
