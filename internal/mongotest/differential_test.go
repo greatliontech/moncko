@@ -8224,3 +8224,113 @@ func TestDiffTsRapid(t *testing.T) {
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
+
+// genConvInput draws a $convert input for the implemented (chunk-1) matrix: numerics (with NaN/±Inf
+// and overflow-prone magnitudes), bool, date (incl. out-of-printable-range), ObjectID, Timestamp,
+// null. String and BinData inputs are excluded (their cells are deferred to a later chunk).
+func genConvInput(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "ci") {
+	case 0:
+		return value.Int32(rapid.Int32().Draw(t, "i32"))
+	case 1:
+		return value.Int64(rapid.Int64().Draw(t, "i64"))
+	case 2:
+		return value.Double(rapid.SampledFrom([]float64{0, 1.5, -2.5, 3e9, 1e30, 1e16, 1e15,
+			1234567.0, math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), 5e-324, 2.5e-8}).Draw(t, "f"))
+	case 3:
+		return value.Double(rapid.Float64().Draw(t, "rf"))
+	case 4:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "dec")
+	case 5:
+		return value.Bool(rapid.Bool().Draw(t, "b"))
+	case 6:
+		return value.Datetime(rapid.SampledFrom([]int64{0, 1717003600123, -2208988800000, 253402300799000, 253402300800000, math.MaxInt64}).Draw(t, "dt"))
+	case 7:
+		return genOID(t)
+	case 8:
+		return value.Timestamp{T: rapid.Uint32().Draw(t, "T"), I: rapid.Uint32().Draw(t, "I")}
+	default:
+		return value.Null{}
+	}
+}
+
+// convDeferred reports whether (input, target alias) is a chunk-1-deferred cell (decimal↔double),
+// which the differential skips (those loud-fail 115 vs the oracle's value).
+func convDeferred(in value.Value, to string) bool {
+	_, isDec := in.(value.Decimal)
+	_, isDbl := in.(value.Double)
+	return (isDec && to == "double") || (isDbl && to == "decimal")
+}
+
+// TestDiffConvertRapid: $convert and the $to* shorthands over the implemented matrix (numeric/bool/date/
+// objectId/timestamp inputs → double/int/long/decimal/string/bool/date/objectId targets) must agree with
+// the oracle byte-for-byte — converted values, the overflow/NaN/Inf ConversionFailure (241), onError
+// (catches 241) / onNull, the 'to' forms (alias / numeric code / {type} / missing / invalid / null), and
+// the parse errors. String/BinData inputs and the decimal↔double cells are deferred to a later chunk.
+func TestDiffConvertRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	aliases := []string{"double", "int", "long", "decimal", "string", "bool", "date", "objectId"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		in := genConvInput(t)
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("v", in)
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		insertBoth(t, b, coll, []bson.Raw{raw})
+		var expr bson.D
+		switch rapid.IntRange(0, 8).Draw(t, "shape") {
+		case 0, 1, 2, 3: // $convert with an alias 'to' (+ optional onError/onNull)
+			to := rapid.SampledFrom(aliases).Draw(t, "to")
+			if convDeferred(in, to) {
+				return
+			}
+			args := bson.D{bE("input", "$v"), bE("to", to)}
+			if rapid.Bool().Draw(t, "hoe") {
+				args = append(args, bE("onError", rapid.SampledFrom([]any{"ERR", int32(-1), nil}).Draw(t, "oe")))
+			}
+			if rapid.Bool().Draw(t, "hon") {
+				args = append(args, bE("onNull", rapid.SampledFrom([]any{"NULL", int32(0), nil}).Draw(t, "on")))
+			}
+			expr = bD(bE("$convert", args))
+		case 4: // 'to' as a numeric code / 2.5 / 99 / {type} / missing / invalid / null
+			tov := rapid.SampledFrom([]any{int32(1), int32(2), int32(16), int32(18), int32(19), int32(7), int32(8), int32(9),
+				int32(99), 2.0, 2.5, bson.D{{"type", "string"}}, "missing", "bogusType", "object", nil}).Draw(t, "tov")
+			if c, ok := tov.(int32); ok && ((isDoubleV(in) && c == 19) || (isDecimalV(in) && c == 1)) {
+				return // deferred decimal↔double cell (code 1=double, 19=decimal)
+			}
+			expr = bD(bE("$convert", bson.D{bE("input", "$v"), bE("to", tov)}))
+		case 5: // format present (validation; ignored by non-BinData cells)
+			to := rapid.SampledFrom(aliases).Draw(t, "to")
+			if convDeferred(in, to) {
+				return
+			}
+			f := rapid.SampledFrom([]any{"auto", "base64", "hex", "nope", int32(5), nil}).Draw(t, "fmt")
+			expr = bD(bE("$convert", bson.D{bE("input", "$v"), bE("to", to), bE("format", f)}))
+		case 6: // parse-error shapes
+			expr = bD(bE("$convert", rapid.SampledFrom([]any{
+				"x", bson.D{{"to", "int"}}, bson.D{{"input", int32(5)}}, bson.D{{"input", int32(5)}, {"to", "int"}, {"bogus", 1}},
+			}).Draw(t, "perr")))
+		default: // $to* aliases
+			al := rapid.SampledFrom([]string{"$toString", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toBool", "$toDate", "$toObjectId"}).Draw(t, "al")
+			if (al == "$toDecimal" && isDoubleV(in)) || (al == "$toDouble" && isDecimalV(in)) {
+				return
+			}
+			if rapid.Bool().Draw(t, "arr") {
+				expr = bD(bE(al, bson.A{"$v"}))
+			} else {
+				expr = bD(bE(al, "$v"))
+			}
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+func isDoubleV(v value.Value) bool  { _, ok := v.(value.Double); return ok }
+func isDecimalV(v value.Value) bool { _, ok := v.(value.Decimal); return ok }

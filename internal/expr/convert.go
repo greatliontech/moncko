@@ -1,0 +1,569 @@
+package expr
+
+import (
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// convert.go — $convert and the $to* shorthands (ExpressionConvert + its ConversionTable, v8.0). A
+// conversion is looked up in convTable by (inputType, targetType) and applied; a ConversionFailure
+// (code 241) is caught by onError; a nullish input returns onNull; a nullish 'to' returns null.
+//
+// The matrix is being ported in chunks. Cells that mongod supports but moncko has not yet implemented
+// return a loud Unimplemented (115) — distinct from mongod's ConversionFailure (241) for genuinely
+// unsupported cells — so a deferred cell is never a silent wrong result. Currently deferred:
+// string→{number,objectId,date,binData}, all BinData cells, and the decimal↔double cells.
+// string→date is permanently deferred (it shares $dateFromString's free-form parser,
+// docs/issues/datefromstring.md).
+
+// targetTypeMissing represents a 'to' of "missing" (mongod's EOO target): it has no conversion cell, so
+// any conversion to it is a ConversionFailure — matching mongod.
+const targetTypeMissing = value.Type(-128)
+
+// --- double → string (performFormatDouble / fmt::format("{}", d)) ---
+
+// formatDoubleMongo renders a double as mongod's $convert does: the shortest round-trip decimal, in
+// scientific notation iff the decimal exponent is < -4 or >= 16 (fmt's threshold, NOT Go's 21), with
+// "Infinity"/"-Infinity"/"NaN"/"-0" spellings and a sign+≥2-digit exponent.
+func formatDoubleMongo(d float64) string {
+	switch {
+	case math.IsNaN(d):
+		return "NaN"
+	case math.IsInf(d, 1):
+		return "Infinity"
+	case math.IsInf(d, -1):
+		return "-Infinity"
+	case d == 0:
+		if math.Signbit(d) {
+			return "-0"
+		}
+		return "0"
+	}
+	s := strconv.FormatFloat(d, 'e', -1, 64) // "[-]D[.DDD]e±EE": one leading digit
+	neg := false
+	if s[0] == '-' {
+		neg, s = true, s[1:]
+	}
+	ei := strings.IndexByte(s, 'e')
+	mant, exp := s[:ei], s[ei+1:]
+	digits := mant
+	if dot := strings.IndexByte(mant, '.'); dot >= 0 {
+		digits = mant[:dot] + mant[dot+1:]
+	}
+	e, _ := strconv.Atoi(exp) // decimal exponent of the leading digit
+	var out string
+	switch {
+	case e < -4 || e >= 16: // scientific
+		m := digits[:1]
+		if len(digits) > 1 {
+			m += "." + digits[1:]
+		}
+		sign, ae := "+", e
+		if e < 0 {
+			sign, ae = "-", -e
+		}
+		es := strconv.Itoa(ae)
+		if len(es) < 2 {
+			es = "0" + es
+		}
+		out = m + "e" + sign + es
+	case e >= 0:
+		if nd := len(digits); e >= nd-1 {
+			out = digits + strings.Repeat("0", e-(nd-1))
+		} else {
+			out = digits[:e+1] + "." + digits[e+1:]
+		}
+	default: // e in [-4, -1]
+		out = "0." + strings.Repeat("0", -e-1) + digits
+	}
+	if neg {
+		out = "-" + out
+	}
+	return out
+}
+
+// --- numeric cast helpers (ConversionFailure on overflow / non-finite) ---
+
+func convFail(format string, args ...any) error {
+	return mongoerr.Newf(mongoerr.CodeConversionFailure, format, args...)
+}
+
+func castDoubleToInt(d float64) (value.Value, error) {
+	if math.IsNaN(d) {
+		return nil, convFail("Attempt to convert NaN value to integer type in $convert with no onError value")
+	}
+	if math.IsInf(d, 0) {
+		return nil, convFail("Attempt to convert infinity value to integer type in $convert with no onError value")
+	}
+	if d < math.MinInt32 || d > math.MaxInt32 {
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: %v", d)
+	}
+	return value.Int32(int32(d)), nil
+}
+
+func castDoubleToLong(d float64) (value.Value, error) {
+	if math.IsNaN(d) {
+		return nil, convFail("Attempt to convert NaN value to integer type in $convert with no onError value")
+	}
+	if math.IsInf(d, 0) {
+		return nil, convFail("Attempt to convert infinity value to integer type in $convert with no onError value")
+	}
+	// kLongLongMaxPlusOneAsDouble = 2^63; MinInt64 (-2^63) is exactly representable.
+	if d < -9223372036854775808.0 || d >= 9223372036854775808.0 {
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: %v", d)
+	}
+	return value.Int64(int64(d)), nil
+}
+
+func castLongToInt(n int64) (value.Value, error) {
+	if n < math.MinInt32 || n > math.MaxInt32 {
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: ")
+	}
+	return value.Int32(int32(n)), nil
+}
+
+// castDecimalToLong is performCastDecimalToInt(NumberLong): round toward zero; NaN/±Inf/overflow are
+// ConversionFailure.
+func castDecimalToLong(d value.Decimal) (value.Value, error) {
+	if d.IsNaN() {
+		return nil, convFail("Attempt to convert NaN value to integer type in $convert with no onError value")
+	}
+	n, ok := d.Int64Trunc()
+	if !ok {
+		if isDecimalInf(d) {
+			return nil, convFail("Attempt to convert infinity value to integer type in $convert with no onError value")
+		}
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: %s", d.String())
+	}
+	return value.Int64(n), nil
+}
+
+func castDecimalToInt(d value.Decimal) (value.Value, error) {
+	v, err := castDecimalToLong(d)
+	if err != nil {
+		return nil, err
+	}
+	n := int64(v.(value.Int64))
+	if n < math.MinInt32 || n > math.MaxInt32 {
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: %s", d.String())
+	}
+	return value.Int32(int32(n)), nil
+}
+
+func isDecimalInf(d value.Decimal) bool { return strings.Contains(d.String(), "Inf") }
+
+// numberToDate is performCastNumberToDate: long → millis; double/decimal → millis via the integer cast.
+func numberToDate(v value.Value) (value.Value, error) {
+	switch x := v.(type) {
+	case value.Int64:
+		return value.Datetime(int64(x)), nil
+	case value.Double:
+		r, err := castDoubleToLong(float64(x))
+		if err != nil {
+			return nil, err
+		}
+		return value.Datetime(int64(r.(value.Int64))), nil
+	case value.Decimal:
+		r, err := castDecimalToLong(x)
+		if err != nil {
+			return nil, err
+		}
+		return value.Datetime(int64(r.(value.Int64))), nil
+	}
+	return nil, convFail("number to date")
+}
+
+// mkDecimal builds a Decimal from a decimal string (used for exact integer/bool conversions).
+func mkDecimal(s string) value.Value {
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		panic("convert: bad decimal literal " + s)
+	}
+	h, l := d.GetBytes()
+	return value.Decimal{H: h, L: l}
+}
+
+// --- the conversion table ---
+
+type convKey struct{ in, target value.Type }
+type convFn func(v value.Value) (value.Value, error)
+
+func identityConv(v value.Value) (value.Value, error) { return v, nil }
+
+// deferredConv is a cell mongod supports that moncko has not implemented yet: a loud Unimplemented
+// (115), never a silent ConversionFailure.
+func deferredConv(v value.Value) (value.Value, error) {
+	return nil, mongoerr.Unimplemented("this $convert conversion")
+}
+
+var convTable = map[convKey]convFn{
+	// from double
+	{value.TypeDouble, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return value.Str(formatDoubleMongo(float64(v.(value.Double)))), nil
+	},
+	{value.TypeDouble, value.TypeDouble}:     identityConv,
+	{value.TypeDouble, value.TypeDate}:       numberToDate,
+	{value.TypeDouble, value.TypeInt32}:      func(v value.Value) (value.Value, error) { return castDoubleToInt(float64(v.(value.Double))) },
+	{value.TypeDouble, value.TypeInt64}:      func(v value.Value) (value.Value, error) { return castDoubleToLong(float64(v.(value.Double))) },
+	{value.TypeDouble, value.TypeDecimal128}: deferredConv,
+
+	// from string
+	{value.TypeString, value.TypeDouble}:     deferredConv,
+	{value.TypeString, value.TypeObjectID}:   deferredConv,
+	{value.TypeString, value.TypeString}:     identityConv,
+	{value.TypeString, value.TypeDate}:       deferredConv, // permanently deferred (free-form parser)
+	{value.TypeString, value.TypeInt32}:      deferredConv,
+	{value.TypeString, value.TypeInt64}:      deferredConv,
+	{value.TypeString, value.TypeDecimal128}: deferredConv,
+	{value.TypeString, value.TypeBinData}:    deferredConv,
+
+	// from binData
+	{value.TypeBinData, value.TypeBinData}: deferredConv,
+	{value.TypeBinData, value.TypeString}:  deferredConv,
+
+	// from objectId
+	{value.TypeObjectID, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return value.Str(oidHex(v.(value.ObjectID))), nil
+	},
+	{value.TypeObjectID, value.TypeObjectID}: identityConv,
+	{value.TypeObjectID, value.TypeDate}: func(v value.Value) (value.Value, error) {
+		ms, _ := coerceToDateMillis(v)
+		return value.Datetime(ms), nil
+	},
+
+	// from bool
+	{value.TypeBool, value.TypeDouble}: func(v value.Value) (value.Value, error) {
+		if bool(v.(value.Bool)) {
+			return value.Double(1), nil
+		}
+		return value.Double(0), nil
+	},
+	{value.TypeBool, value.TypeString}: func(v value.Value) (value.Value, error) {
+		if bool(v.(value.Bool)) {
+			return value.Str("true"), nil
+		}
+		return value.Str("false"), nil
+	},
+	{value.TypeBool, value.TypeInt32}: func(v value.Value) (value.Value, error) {
+		if bool(v.(value.Bool)) {
+			return value.Int32(1), nil
+		}
+		return value.Int32(0), nil
+	},
+	{value.TypeBool, value.TypeInt64}: func(v value.Value) (value.Value, error) {
+		if bool(v.(value.Bool)) {
+			return value.Int64(1), nil
+		}
+		return value.Int64(0), nil
+	},
+	{value.TypeBool, value.TypeDecimal128}: func(v value.Value) (value.Value, error) {
+		if bool(v.(value.Bool)) {
+			return mkDecimal("1"), nil
+		}
+		return mkDecimal("0"), nil
+	},
+
+	// from date
+	{value.TypeDate, value.TypeDouble}: func(v value.Value) (value.Value, error) {
+		return value.Double(float64(int64(v.(value.Datetime)))), nil
+	},
+	{value.TypeDate, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return formatDate("%Y-%m-%dT%H:%M:%S.%LZ", int64(v.(value.Datetime)), time.UTC)
+	},
+	{value.TypeDate, value.TypeDate}: identityConv,
+	{value.TypeDate, value.TypeInt64}: func(v value.Value) (value.Value, error) {
+		return value.Int64(int64(v.(value.Datetime))), nil
+	},
+	{value.TypeDate, value.TypeDecimal128}: func(v value.Value) (value.Value, error) {
+		return mkDecimal(strconv.FormatInt(int64(v.(value.Datetime)), 10)), nil
+	},
+
+	// from timestamp
+	{value.TypeTimestamp, value.TypeDate}: func(v value.Value) (value.Value, error) {
+		ms, _ := coerceToDateMillis(v)
+		return value.Datetime(ms), nil
+	},
+
+	// from int
+	{value.TypeInt32, value.TypeDouble}: func(v value.Value) (value.Value, error) { return value.Double(value.CoerceToDouble(v)), nil },
+	{value.TypeInt32, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return value.Str(strconv.FormatInt(int64(v.(value.Int32)), 10)), nil
+	},
+	{value.TypeInt32, value.TypeInt32}: identityConv,
+	{value.TypeInt32, value.TypeInt64}: func(v value.Value) (value.Value, error) { return value.Int64(int64(v.(value.Int32))), nil },
+	{value.TypeInt32, value.TypeDecimal128}: func(v value.Value) (value.Value, error) {
+		return mkDecimal(strconv.FormatInt(int64(v.(value.Int32)), 10)), nil
+	},
+
+	// from long
+	{value.TypeInt64, value.TypeDouble}: func(v value.Value) (value.Value, error) { return value.Double(value.CoerceToDouble(v)), nil },
+	{value.TypeInt64, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return value.Str(strconv.FormatInt(int64(v.(value.Int64)), 10)), nil
+	},
+	{value.TypeInt64, value.TypeDate}:  numberToDate,
+	{value.TypeInt64, value.TypeInt32}: func(v value.Value) (value.Value, error) { return castLongToInt(int64(v.(value.Int64))) },
+	{value.TypeInt64, value.TypeInt64}: identityConv,
+	{value.TypeInt64, value.TypeDecimal128}: func(v value.Value) (value.Value, error) {
+		return mkDecimal(strconv.FormatInt(int64(v.(value.Int64)), 10)), nil
+	},
+
+	// from decimal
+	{value.TypeDecimal128, value.TypeDouble}: deferredConv,
+	{value.TypeDecimal128, value.TypeString}: func(v value.Value) (value.Value, error) {
+		return value.Str(v.(value.Decimal).String()), nil
+	},
+	{value.TypeDecimal128, value.TypeDate}:       numberToDate,
+	{value.TypeDecimal128, value.TypeInt32}:      func(v value.Value) (value.Value, error) { return castDecimalToInt(v.(value.Decimal)) },
+	{value.TypeDecimal128, value.TypeInt64}:      func(v value.Value) (value.Value, error) { return castDecimalToLong(v.(value.Decimal)) },
+	{value.TypeDecimal128, value.TypeDecimal128}: identityConv,
+}
+
+func oidHex(o value.ObjectID) string {
+	const hexd = "0123456789abcdef"
+	var b [24]byte
+	for i, c := range o {
+		b[i*2] = hexd[c>>4]
+		b[i*2+1] = hexd[c&0xf]
+	}
+	return string(b[:])
+}
+
+// performConversion dispatches to the table; target Bool is a uniform coerceToBool over any non-nullish
+// input; MinKey/MaxKey participate only as a Bool target. Anything with no cell is ConversionFailure.
+func performConversion(targetType value.Type, input value.Value) (value.Value, error) {
+	inType := input.Type()
+	if targetType == value.TypeBool {
+		return value.Bool(value.CoerceToBool(input)), nil
+	}
+	if inType == value.TypeMinKey || inType == value.TypeMaxKey ||
+		targetType == value.TypeMinKey || targetType == value.TypeMaxKey {
+		return nil, convFail("Unsupported conversion from %s to %s in $convert with no onError value", typeName(input), targetType.Name())
+	}
+	fn, ok := convTable[convKey{inType, targetType}]
+	if !ok {
+		return nil, convFail("Unsupported conversion from %s to %s in $convert with no onError value", typeName(input), targetType.Name())
+	}
+	return fn(input)
+}
+
+// computeTargetType is ExpressionConvert::computeTargetType: a string type alias ("missing" → the EOO
+// target), a numeric integral BSON type code, else FailedToParse.
+func computeTargetType(v value.Value) (value.Type, error) {
+	if s, ok := v.(value.Str); ok {
+		if string(s) == "missing" {
+			return targetTypeMissing, nil
+		}
+		t, ok := value.TypeFromAlias(string(s))
+		if !ok {
+			return 0, mongoerr.Newf(mongoerr.CodeBadValue, "Unknown type name: %s", string(s))
+		}
+		return t, nil
+	}
+	if value.IsNumeric(v) {
+		n, ok := value.Integral32(v)
+		if !ok {
+			return 0, mongoerr.New(mongoerr.CodeFailedToParse, "In $convert, numeric 'to' argument is not an integer")
+		}
+		t, ok := value.TypeFromNumber(n)
+		if !ok {
+			return 0, mongoerr.Newf(mongoerr.CodeFailedToParse,
+				"In $convert, numeric value for 'to' does not correspond to a BSON type: %d", n)
+		}
+		return t, nil
+	}
+	return 0, mongoerr.Newf(mongoerr.CodeFailedToParse,
+		"$convert's 'to' argument must be a string or number, but is %s", typeName(v))
+}
+
+// parseConvertTarget is ConvertTargetTypeInfo::parse: nullish 'to' → no target (→ null result); an
+// object form reads its 'type' field; else the scalar is the type. (The 'subtype' field is only used by
+// the BinData cells, which are deferred.)
+func parseConvertTarget(toVal value.Value) (value.Type, bool, error) {
+	if isNullish(toVal) {
+		return 0, false, nil
+	}
+	typeVal := toVal
+	if doc, ok := toVal.(*value.Document); ok {
+		typeVal, _ = doc.Get("type")
+		if typeVal == nil {
+			typeVal = value.Missing{}
+		}
+	}
+	t, err := computeTargetType(typeVal)
+	if err != nil {
+		return 0, false, err
+	}
+	return t, true, nil
+}
+
+// parseBinDataFormat validates the 'format' argument (mongod's parseBinDataFormat): nullish → none; a
+// non-string is 4341114; an unrecognized format string is 4341125. The value is only consumed by the
+// BinData cells (deferred), but the validation runs for every $convert.
+func validateBinDataFormat(formatVal value.Value) error {
+	if isNullish(formatVal) {
+		return nil
+	}
+	s, ok := formatVal.(value.Str)
+	if !ok {
+		return mongoerr.Newf(mongoerr.CodeConvertFormatType,
+			"$convert requires that 'format' be a string, found: %s", typeName(formatVal))
+	}
+	switch string(s) {
+	case "auto", "base64", "base64url", "hex", "utf8", "uuid":
+		return nil
+	default:
+		return mongoerr.Newf(mongoerr.CodeConvertFormatInvalid, "Invalid 'format' argument for $convert: %s", string(s))
+	}
+}
+
+func isConversionFailure(err error) bool {
+	var ce *mongoerr.CommandError
+	return errors.As(err, &ce) && ce.Code == mongoerr.CodeConversionFailure
+}
+
+// --- the $convert expression node ---
+
+type convertExpr struct {
+	input, to       Expr
+	format          Expr // nil if absent
+	onError, onNull Expr // nil if absent
+}
+
+func (*convertExpr) isExpr() {}
+
+func (e *convertExpr) Eval(ctx *EvalCtx) (value.Value, error) {
+	toVal, err := e.to.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inputVal, err := e.input.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var formatVal value.Value = value.Missing{}
+	if e.format != nil {
+		if formatVal, err = e.format.Eval(ctx); err != nil {
+			return nil, err
+		}
+	}
+	// Parse 'to' and 'format' before the input-nullish short-circuit's converse: mongod parses the
+	// target (which can throw FailedToParse), then short-circuits a nullish input to onNull, then a
+	// nullish target to null, then validates format, then converts (catching ConversionFailure).
+	targetType, haveTarget, err := parseConvertTarget(toVal)
+	if err != nil {
+		return nil, err
+	}
+	if isNullish(inputVal) {
+		if e.onNull != nil {
+			return e.onNull.Eval(ctx)
+		}
+		return value.Null{}, nil
+	}
+	if !haveTarget {
+		return value.Null{}, nil
+	}
+	if err := validateBinDataFormat(formatVal); err != nil {
+		return nil, err
+	}
+	res, cerr := performConversion(targetType, inputVal)
+	if cerr != nil {
+		if e.onError != nil && isConversionFailure(cerr) {
+			return e.onError.Eval(ctx)
+		}
+		return nil, cerr
+	}
+	return res, nil
+}
+
+func (e *convertExpr) Optimize() (Expr, error) {
+	for _, p := range []*Expr{&e.input, &e.to, &e.format, &e.onError, &e.onNull} {
+		if *p != nil {
+			o, err := (*p).Optimize()
+			if err != nil {
+				return nil, err
+			}
+			*p = o
+		}
+	}
+	// Fold only when every child is constant (mongod's allNullOrConstant case); onError/onNull are
+	// evaluated lazily, so a non-constant onError/onNull blocks folding even if the conversion would
+	// not need them.
+	allConst := isConst(e.input) && isConst(e.to) &&
+		(e.format == nil || isConst(e.format)) &&
+		(e.onError == nil || isConst(e.onError)) && (e.onNull == nil || isConst(e.onNull))
+	if allConst {
+		v, err := e.Eval(&EvalCtx{Root: value.NewDocument()})
+		if err != nil {
+			return nil, err
+		}
+		return &constant{v}, nil
+	}
+	return e, nil
+}
+
+func parseConvert(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+	if rv.Type != bson.TypeEmbeddedDocument {
+		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse,
+			"$convert expects an object of named arguments but found: %s", rv.Type.String())
+	}
+	doc, _ := rv.DocumentOK()
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $convert object")
+	}
+	e := &convertExpr{}
+	for _, el := range elems {
+		var dst *Expr
+		switch el.Key() {
+		case "input":
+			dst = &e.input
+		case "to":
+			dst = &e.to
+		case "format":
+			dst = &e.format
+		case "onError":
+			dst = &e.onError
+		case "onNull":
+			dst = &e.onNull
+		default:
+			return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "$convert found an unknown argument: %s", el.Key())
+		}
+		if *dst, err = parseOperand(el.Value(), pc); err != nil {
+			return nil, err
+		}
+	}
+	if e.input == nil {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "Missing 'input' parameter to $convert")
+	}
+	if e.to == nil {
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "Missing 'to' parameter to $convert")
+	}
+	return e, nil
+}
+
+// parseConvertAlias parses a $to* shorthand: a single argument (singleton array or unwrapped, 50723)
+// desugared to $convert with a fixed 'to' (and, for $toString, the implicit "auto" format).
+func parseConvertAlias(op, to, format string) func(bson.RawValue, *parseCtx) (Expr, error) {
+	return func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
+		args, err := parseArgs(rv, pc)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) != 1 {
+			return nil, mongoerr.Newf(mongoerr.CodeConvertAliasArity,
+				"%s requires a single argument, got %d", op, len(args))
+		}
+		e := &convertExpr{input: args[0], to: &constant{value.Str(to)}}
+		if format != "" {
+			e.format = &constant{value.Str(format)}
+		}
+		return e, nil
+	}
+}

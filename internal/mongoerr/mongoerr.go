@@ -315,6 +315,17 @@ const (
 	CodeTsSecondType    Code = 5687301
 	CodeTsIncrementType Code = 5687302
 
+	// $convert + $to* (ExpressionConvert). Parse-time 'to'/argument errors reuse CodeFailedToParse (9)
+	// and an invalid type-name alias reuses CodeBadValue (2). ConversionFailure (241, codes.go) is the
+	// runtime cast error caught by onError. The 'format' BinData argument has its own Location codes.
+	CodeConvertFormatType    Code = 4341114 // 'format' is not a string
+	CodeConvertFormatInvalid Code = 4341125 // 'format' is not a recognized BinData format
+	CodeConvertFormatMissing Code = 4341115 // 'format' is required for a BinData conversion
+	CodeConvertSubtypeNotInt Code = 4341106 // numeric 'subtype' is not an integer
+	CodeConvertSubtypeRange  Code = 4341107 // numeric 'subtype' is not a valid BinData type
+	CodeConvertSubtypeType   Code = 4341108 // 'subtype' is not a number
+	CodeConvertAliasArity    Code = 50723   // a $to* shorthand requires exactly one argument
+
 	// $getField (ExpressionGetField). 'field' may be dynamic (string checked at runtime).
 	CodeGetFieldUnknownArg   Code = 3041701 // unknown argument to $getField
 	CodeGetFieldMissingField Code = 3041702 // $getField requires 'field'

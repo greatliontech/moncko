@@ -190,6 +190,24 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSingleArg("$tsSecond", tsSecondOf)(rv, pc)
 	case "$tsIncrement":
 		return parseSingleArg("$tsIncrement", tsIncrementOf)(rv, pc)
+	case "$convert":
+		return parseConvert(rv, pc)
+	case "$toString":
+		return parseConvertAlias("$toString", "string", "auto")(rv, pc)
+	case "$toBool":
+		return parseConvertAlias("$toBool", "bool", "")(rv, pc)
+	case "$toInt":
+		return parseConvertAlias("$toInt", "int", "")(rv, pc)
+	case "$toLong":
+		return parseConvertAlias("$toLong", "long", "")(rv, pc)
+	case "$toDouble":
+		return parseConvertAlias("$toDouble", "double", "")(rv, pc)
+	case "$toDecimal":
+		return parseConvertAlias("$toDecimal", "decimal", "")(rv, pc)
+	case "$toDate":
+		return parseConvertAlias("$toDate", "date", "")(rv, pc)
+	case "$toObjectId":
+		return parseConvertAlias("$toObjectId", "objectId", "")(rv, pc)
 	case "$abs":
 		return parseSingleNumeric("$abs", absNumeric, decAbsFn)(rv, pc)
 	case "$ceil":
@@ -932,14 +950,11 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
 var unimplementedExprOps = map[string]bool{
-	"convert":        true,
-	"dateFromString": true,
-	"expr":           true,
-	"function":       true,
-	"meta":           true,
-	"rand":           true,
-	"toBool":         true, "toDate": true, "toDecimal": true, "toDouble": true,
-	"toHashedIndexKey": true, "toInt": true, "toLong": true, "toObjectId": true,
-	"toString": true,
-	"toUUID":   true,
+	"dateFromString":   true,
+	"expr":             true,
+	"function":         true,
+	"meta":             true,
+	"rand":             true,
+	"toHashedIndexKey": true,
+	"toUUID":           true, // BinData/UUID target — the $convert BinData cells land in a later chunk
 }
