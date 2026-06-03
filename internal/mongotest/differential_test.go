@@ -2565,10 +2565,13 @@ func genRoundPrecision(t *rapid.T) (any, bool) {
 }
 
 // TestDiffRoundTruncRapid: $round/$trunc over int/long/double/decimal with an optional precision must
-// produce a byte-identical result (decimals are byte-exact via decimal128 quantize; doubles match
-// within tolerance) or the same error code (28667 arity / 51081 non-numeric value / 51082 precision
-// not 32-bit-integral / 51083 precision out of [-20,100] / 16004 non-numeric precision). A leading
-// $sort fixes the stream so a content-dependent error code is deterministic.
+// produce a BYTE-IDENTICAL result (compareResultsLogical) or the same error code (28667 arity / 51081
+// non-numeric value / 51082 precision not 32-bit-integral / 51083 precision out of [-20,100] / 16004
+// non-numeric precision). Doubles too: mongod rounds a double as Decimal128(double, 34 digits).quantize().
+// toDouble(), and moncko mirrors that (SetFloat64 → Quantize → Float64) — quantize and the decimal↔double
+// conversions are correctly-rounded, so the eric and Intel-BID backends agree exactly (the 1-ULP
+// divergence in decimal-math-ops.md is only for decimal transcendentals). A leading $sort fixes the
+// stream so a content-dependent error code is deterministic.
 func TestDiffRoundTruncRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -2604,7 +2607,7 @@ func TestDiffRoundTruncRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
