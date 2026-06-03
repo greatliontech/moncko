@@ -5895,6 +5895,131 @@ func TestDiffWindowTopBottom(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields range-based windows (select by sortBy value, not document position) ---
+
+// genWindowRangeDoc: a unique _id, partition key g, a SPARSE unique sort key s (distinct values drawn
+// from a wider range so range windows include varying document counts and have gaps), a numeric field n
+// for $sum/$avg, and a scalar v for $min/$max/$push.
+func genWindowRangeDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "rwg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 3).Draw(t, "rwnp") != 0 {
+		d.Set("n", genSumInput(t))
+	}
+	if rapid.IntRange(0, 9).Draw(t, "rwvp") != 0 {
+		d.Set("v", genWindowScalar(t))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// rangeWindowSpecs is the curated set of valid range-based window bounds: 'unbounded'/'current'/numeric
+// (including fractional) offsets applied to the sortBy value. Forward-ordered so all are valid.
+var rangeWindowSpecs = []any{
+	bD(bE("range", bson.A{"unbounded", "unbounded"})),
+	bD(bE("range", bson.A{"unbounded", "current"})),
+	bD(bE("range", bson.A{"unbounded", 2})),
+	bD(bE("range", bson.A{"current", "unbounded"})),
+	bD(bE("range", bson.A{-2, "unbounded"})),
+	bD(bE("range", bson.A{"current", "current"})),
+	bD(bE("range", bson.A{-2, 2})),
+	bD(bE("range", bson.A{-1, 3})),
+	bD(bE("range", bson.A{0, 5})),
+	bD(bE("range", bson.A{-3, 0})),
+	bD(bE("range", bson.A{-1, 1})),
+	bD(bE("range", bson.A{-1.5, 1.5})),
+	bD(bE("range", bson.A{-0.5, 2.5})),
+}
+
+// genRangeField builds an output statement {op: arg, window: {range: …}} for an op over a range window.
+func genRangeWinField(t *rapid.T, name, op, arg string) bson.D {
+	var body bson.D
+	if op == "$count" {
+		body = bD(bE(op, bD()))
+	} else {
+		body = bD(bE(op, arg))
+	}
+	body = append(body, bE("window", rapid.SampledFrom(rangeWindowSpecs).Draw(t, "rwwin_"+name)))
+	return body
+}
+
+// genWindowRangeSpec builds a $setWindowFields spec using range windows (sortBy must be ascending),
+// occasionally a deliberately invalid one to pin the range sortBy / bounds codes.
+func genWindowRangeSpec(t *rapid.T) any {
+	if rapid.IntRange(0, 7).Draw(t, "rwinvalid") == 0 {
+		return rapid.SampledFrom([]any{
+			bD(bE("sortBy", bD(bE("s", -1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1})))))))),              // 8947401 range needs ascending sortBy
+			bD(bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1})))))))),                                             // 5339902 range needs a sortBy
+			bD(bE("sortBy", bD(bE("s", 1), bE("_id", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{-1, 1})))))))), // 5339902 range needs a single-field sortBy
+			bD(bE("sortBy", bD(bE("s", 1))), bE("output", bD(bE("w", bD(bE("$sum", "$n"), bE("window", bD(bE("range", bson.A{2, -2})))))))),               // 5339900 bounds out of order
+		}).Draw(t, "rwbad")
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "rwpart") {
+		spec = append(spec, bE("partitionBy", "$g"))
+	}
+	spec = append(spec, bE("sortBy", bD(bE("s", 1)))) // range requires an ascending sortBy
+	out := bson.D{}
+	ops := []struct{ name, op, arg string }{
+		{"ws", "$sum", "$n"}, {"wa", "$avg", "$n"}, {"wmn", "$min", "$v"}, {"wmx", "$max", "$v"},
+		{"wp", "$push", "$v"}, {"wc", "$count", ""}, {"wf", "$first", "$v"}, {"wl", "$last", "$v"},
+	}
+	for _, o := range ops {
+		if rapid.Bool().Draw(t, "rwuse_"+o.name) {
+			out = append(out, bE(o.name, genRangeWinField(t, o.name, o.op, o.arg)))
+		}
+	}
+	if rapid.Bool().Draw(t, "rwuse_n") { // a $minN over a range window exercises the N family + range spans
+		out = append(out, bE("wn", bD(bE("$minN", bD(bE("input", "$v"), bE("n", int32(2)))), bE("window", rapid.SampledFrom(rangeWindowSpecs).Draw(t, "rwnwin")))))
+	}
+	if len(out) == 0 {
+		out = append(out, bE("wc", genRangeWinField(t, "wc", "$count", "")))
+	}
+	spec = append(spec, bE("output", out))
+	return spec
+}
+
+// TestDiffWindowRange: random range-based windows ($sum/$avg/$min/$max/$count/$push/$first/$last/$minN)
+// over a sparse unique ascending sortBy must agree with the oracle per-document (value-exact,
+// field-order-insensitive). The window is selected by sortBy VALUE, so the sparse key creates windows of
+// varying size; a trailing $sort on _id orders the output. Invalid specs pin the range parse codes.
+func TestDiffWindowRange(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		used := map[int]bool{}
+		svals := make([]int, n)
+		for i := range svals {
+			for {
+				x := rapid.IntRange(0, 4*n).Draw(t, "sval")
+				if !used[x] {
+					used[x], svals[i] = true, x
+					break
+				}
+			}
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowRangeDoc(t, i, svals[i])
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", genWindowRangeSpec(t))),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $setWindowFields $covariancePop/$covarianceSamp over documents windows ---
 
 // genWindowCovNum draws a finite numeric (int32/int64/finite double, small range) for a covariance

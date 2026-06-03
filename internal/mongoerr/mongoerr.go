@@ -582,6 +582,8 @@ const (
 	CodeWindowOutputConflict    Code = 6307900 // 'output' specification contains two conflicting paths
 	CodeWindowBoundsNotInOrder  Code = 5339900 // lower window bound must not exceed the upper bound
 	CodeWindowDocBoundsNeedSort Code = 5339901 // document-based bounds require a sortBy
+	CodeWindowRangeNeedsSort    Code = 5339902 // range-based bounds require a single-field sortBy
+	CodeWindowRangeNeedsAsc     Code = 8947401 // range-based bounds require an ascending sortBy
 	// $rank/$denseRank/$documentNumber (accumulator_rank.cpp + window_function_expression.h
 	// ExpressionFromRankAccumulator::parse): they take no arguments and require a single-element sortBy.
 	CodeWindowRankNoArgs     Code = 5371601 // rank-style window functions take no other arguments

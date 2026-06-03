@@ -1,7 +1,7 @@
 # $setWindowFields — deferred window operators, range windows, decimal sums
 
-Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan (range
-windows + $addToSet; bounded-window $stdDev; $integral/$derivative/$expMovingAvg + range+unit windows;
+Lands: incrementally — the remaining operator families across the $setWindowFields chunk plan
+($addToSet; bounded-window $stdDev; $integral/$derivative/$expMovingAvg; range+unit (time) windows;
 $linearFill/$locf; $percentile/$median), and "when window $sum/$avg over decimal (or mixed) is
 exercised" for the decimal gap.
 
@@ -15,10 +15,13 @@ positional `$shift`, the rank functions `$rank`/`$denseRank`/`$documentNumber`,
 `$minN`/`$maxN`/`$firstN`/`$lastN`/`$top`/`$bottom`/`$topN`/`$bottomN` (reusing the `$group`
 accumulator machinery, with window functions' classic `validateN` codes), and
 `$covariancePop`/`$covarianceSamp` (all window forms — covariance's `getValue` is shared by both
-executors and always Double) — faithful to mongod's `document_source_set_window_fields.cpp` desugar +
-`window_function/` executors, byte-exact for the floating sums via the replayed add/remove slide
-(`removableSum`). Differentially verified by `TestDiffWindowFields`, `TestDiffWindowRank`,
-`TestDiffWindowStdDev`, `TestDiffWindowN`, `TestDiffWindowTopBottom`, and `TestDiffWindowCovariance`.
+executors and always Double) — over both **documents-based and numeric range-based windows** (every op
+is driven off the per-document window index span; range bounds select the span by sortBy value). Faithful
+to mongod's `document_source_set_window_fields.cpp` desugar + `window_function/` executors, byte-exact for
+the floating sums via the replayed add-then-remove slide (`removableSum`; the document and range
+removable executors reduce to one diff over the span). Differentially verified by `TestDiffWindowFields`,
+`TestDiffWindowRange`, `TestDiffWindowRank`, `TestDiffWindowStdDev`, `TestDiffWindowN`,
+`TestDiffWindowTopBottom`, and `TestDiffWindowCovariance`.
 
 ## Deferred surface (loud-fail CommandNotSupported 115 — never a silent approximation)
 
@@ -35,10 +38,9 @@ executors and always Double) — faithful to mongod's `document_source_set_windo
    recompute cannot reproduce — it needs the faithful incremental add/remove slide (as `removableSum`
    does for `$sum`).
 
-2. **Range-based windows.** `{window: {range: [lo, hi]}}` and the time form `{range: […], unit: …}`
-   loud-fail 115 (`parseWindowBounds`). mongod's `WindowFunctionExecNonRemovableRange` /
-   `WindowFunctionExecRemovableRange` select the window by the sortBy *value* (not document position),
-   and the `unit` form needs the timelib-equivalent calendar arithmetic.
+2. **Range windows with a time `unit`.** Numeric range windows `{window: {range: [lo, hi]}}` are
+   implemented (value-based span). The time form `{range: […], unit: …}` loud-fails 115
+   (`parseRangeBounds`) — it needs the timelib-equivalent calendar arithmetic over Date sortBy values.
 
 3. **Decimal window `$sum`/`$avg`.** A decimal input reaching `$sum`/`$avg` loud-fails 115
    (`guardNoDecimal`), as `$group`'s decimal summation is deferred
