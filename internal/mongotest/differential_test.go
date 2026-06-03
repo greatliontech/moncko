@@ -6316,6 +6316,63 @@ func TestDiffRedactRapid(t *testing.T) {
 	})
 }
 
+// --- $documents differential. {$documents: <expr→array of objects>} is a collectionless source
+// (aggregate:1) that emits the array's documents. Covers a literal array and a $map expression with an
+// optional trailing $match/$sort, plus the validation: an empty {aggregate:1} pipeline (73), a
+// {aggregate:1} pipeline whose first stage is not a source (73), $documents in a normal over-a-
+// collection aggregate (73), $documents not the first stage (40602), a non-array argument (5858203, at
+// runtime), and a non-object array element (40228, at runtime). The "$documents not first" case uses a
+// collection aggregate so 40602 is isolated from the collectionless (73) checks. ---
+
+func genDocumentsArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "dn")
+	a := make(bson.A, n)
+	for i := 0; i < n; i++ {
+		a[i] = bD(bE("_id", int32(i)), bE("v", int32(rapid.IntRange(0, 9).Draw(t, "dv"))))
+	}
+	return a
+}
+
+func TestDiffDocumentsRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		var cmd bson.D
+		switch rapid.IntRange(0, 7).Draw(t, "dform") {
+		case 0: // empty collectionless pipeline → 73
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", bson.A{}), bE("cursor", bD()))
+		case 1: // collectionless, first stage not a source → 73
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", bson.A{bD(bE("$match", bD()))}), bE("cursor", bD()))
+		case 2: // $documents in a normal (over-a-collection) aggregate → 73
+			cmd = bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$documents", genDocumentsArray(t)))}), bE("cursor", bD()))
+		case 3: // $documents not first (collection aggregate isolates 40602 from the 73 checks)
+			cmd = bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$match", bD())), bD(bE("$documents", genDocumentsArray(t)))}), bE("cursor", bD()))
+		case 4: // non-array argument → 5858203 (runtime)
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", bson.A{bD(bE("$documents", int32(5)))}), bE("cursor", bD()))
+		case 5: // non-object array element → 40228 (runtime)
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", bson.A{bD(bE("$documents", bson.A{int32(1), int32(2)}))}), bE("cursor", bD()))
+		case 6: // valid: literal array, optional $match, deterministic $sort
+			pipe := bson.A{bD(bE("$documents", genDocumentsArray(t)))}
+			if rapid.Bool().Draw(t, "dmatch") {
+				pipe = append(pipe, bD(bE("$match", bD(bE("v", bD(bE("$lt", int32(5))))))))
+			}
+			pipe = append(pipe, bD(bE("$sort", bD(bE("_id", int32(1))))))
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", pipe), bE("cursor", bD()))
+		default: // valid: a $map expression producing documents
+			inExpr := bD(bE("_id", "$$x"), bE("w", bD(bE("$add", bson.A{"$$x", int32(10)}))))
+			mapExpr := bD(bE("$map", bD(bE("input", bson.A{int32(0), int32(1), int32(2)}), bE("as", "x"), bE("in", inExpr))))
+			pipe := bson.A{
+				bD(bE("$documents", mapExpr)),
+				bD(bE("$sort", bD(bE("_id", int32(1))))),
+			}
+			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", pipe), bE("cursor", bD()))
+		}
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

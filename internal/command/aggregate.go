@@ -38,9 +38,11 @@ type pipeCtx struct {
 // existing query+expr+value layers) are listed in implementedStages; other real stages are recognized
 // (knownStages) and loud-unimplemented, and an unregistered stage name is mongod's 40324.
 func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
-	collName, ok := req.Body.Lookup(req.Command).StringValueOK()
-	if !ok {
-		return nil, mongoerr.Unimplemented("collectionless aggregate") // aggregate: 1 (e.g. $documents) is deferred
+	cmdVal := req.Body.Lookup(req.Command)
+	collName, isStr := cmdVal.StringValueOK()
+	collectionless := !isStr && isCollectionlessAgg(cmdVal) // {aggregate: 1} — a collectionless source pipeline
+	if !isStr && !collectionless {
+		return nil, mongoerr.Unimplemented("aggregate with a non-string, non-1 target")
 	}
 	for _, opt := range []string{"collation", "explain"} {
 		if present(req.Body, opt) {
@@ -48,15 +50,25 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 		}
 	}
 	db := strVal(req.Body, "$db")
-	stages, err := parsePipeline(&pipeCtx{store: d.store, db: db}, req.Body.Lookup("pipeline"))
+	pipelineRV := req.Body.Lookup("pipeline")
+	stages, err := parsePipeline(&pipeCtx{store: d.store, db: db}, pipelineRV)
 	if err != nil {
 		return nil, err
 	}
-	ns := db + "." + collName
-	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+	if ce := validateCollectionless(collectionless, pipelineRV); ce != nil {
 		return nil, ce
 	}
-	docs := d.store.Find(ns)
+	var ns string
+	var docs []bson.Raw
+	if collectionless {
+		ns = db + ".$cmd.aggregate" // collectionless aggregate cursor namespace; the source stage generates the input
+	} else {
+		ns = db + "." + collName
+		if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
+			return nil, ce
+		}
+		docs = d.store.Find(ns)
+	}
 	for _, st := range stages {
 		if docs, err = st(docs); err != nil {
 			return nil, err
@@ -110,6 +122,17 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 		}
 		stages = append(stages, st)
 	}
+	// Pass 3 (position): a collectionless source ($documents) is only valid as the first stage
+	// (pipeline.cpp validateCommon, PositionRequirement::kFirst → 40602). Checked after full parse so a
+	// stage content error outranks it, as in mongod.
+	for i, so := range stageObjs {
+		if i == 0 {
+			continue
+		}
+		if fields, _ := so.Elements(); len(fields) > 0 && collectionlessSource[fields[0].Key()] {
+			return nil, mongoerr.Newf(mongoerr.CodeStageFirstOnly, "%s is only valid as the first stage in a pipeline", fields[0].Key())
+		}
+	}
 	return stages, nil
 }
 
@@ -120,7 +143,7 @@ var implementedStages = map[string]bool{
 	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
 	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
 	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
-	"$redact": true,
+	"$redact": true, "$documents": true,
 }
 
 // correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
@@ -282,6 +305,8 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseSample(spec)
 	case "$redact":
 		return parseRedact(spec)
+	case "$documents":
+		return parseDocuments(spec)
 	case "$bucket":
 		return parseBucket(spec)
 	case "$bucketAuto":
@@ -882,6 +907,93 @@ func sampleSize(rv bson.RawValue) (int64, bool) {
 	return 0, false
 }
 
+// parseDocuments compiles $documents (document_source_documents.cpp): a collectionless source whose
+// argument is an expression that must evaluate to an array of objects, emitted as the stage's output.
+// mongod desugars it to {$queue:[{}]},$project,$unwind,$replaceRoot — i.e. the expression is evaluated
+// against a single empty document; a non-array result rides $unwind's strict 5858203, and a non-object
+// element rides $replaceRoot's 40228. $documents is independent of any collection and must be the first
+// stage (40602 elsewhere — enforced in parsePipeline / validateCollectionless).
+func parseDocuments(spec bson.RawValue) (stageFn, error) {
+	e, err := expr.Parse(spec)
+	if err != nil {
+		return nil, err
+	}
+	return func(_ []bson.Raw) ([]bson.Raw, error) {
+		v, eerr := e.Eval(&expr.EvalCtx{Root: value.NewDocument()})
+		if eerr != nil {
+			return nil, eerr
+		}
+		arr, ok := v.(value.Array)
+		if !ok {
+			return nil, mongoerr.New(mongoerr.CodeDocumentsNonArr, "an array is expected")
+		}
+		out := make([]bson.Raw, 0, len(arr))
+		for _, el := range arr {
+			doc, ok := el.(*value.Document)
+			if !ok {
+				return nil, mongoerr.New(mongoerr.CodeReplaceRootNonObject,
+					"elements within the array passed to $documents must evaluate to an object, but resulting value was not an object")
+			}
+			rb, rerr := doc.ToRaw()
+			if rerr != nil {
+				return nil, mongoerr.Internal("encode $documents element: " + rerr.Error())
+			}
+			out = append(out, rb)
+		}
+		return out, nil
+	}, nil
+}
+
+// collectionlessSource are the initial-source stages that generate their own documents (mongod's
+// StageConstraints isIndependentOfAnyCollection): valid only as the FIRST stage of a collectionless
+// pipeline (aggregate:1, or a collectionless sub-pipeline). moncko implements $documents.
+var collectionlessSource = map[string]bool{"$documents": true}
+
+// isCollectionlessAgg reports whether the aggregate command target is the literal 1 ({aggregate: 1}).
+func isCollectionlessAgg(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return rv.Int32() == 1
+	case bson.TypeInt64:
+		return rv.Int64() == 1
+	case bson.TypeDouble:
+		return rv.Double() == 1
+	}
+	return false
+}
+
+// validateCollectionless enforces the top-level collectionless contract (pipeline.cpp
+// validateTopLevelPipeline), after the pipeline has parsed (a stage content error outranks it): an
+// empty {aggregate:1} pipeline is 73; {aggregate:1} requires the first stage to be a collectionless
+// source (73); a collectionless source as the first stage of a normal (over-a-collection) aggregate is
+// 73 ("can only be run with {aggregate: 1}").
+func validateCollectionless(collectionless bool, pipelineRV bson.RawValue) *mongoerr.CommandError {
+	arr, ok := pipelineRV.ArrayOK()
+	if !ok {
+		return nil // parsePipeline already reported the non-array
+	}
+	elems, _ := bson.Raw(arr).Elements()
+	if len(elems) == 0 {
+		if collectionless {
+			return mongoerr.New(mongoerr.CodeInvalidNamespace, "{aggregate: 1} is not valid for an empty pipeline.")
+		}
+		return nil
+	}
+	first, _ := elems[0].Value().DocumentOK()
+	fe, _ := bson.Raw(first).Elements()
+	if len(fe) == 0 {
+		return nil
+	}
+	name := fe[0].Key()
+	switch {
+	case collectionless && !collectionlessSource[name]:
+		return mongoerr.Newf(mongoerr.CodeInvalidNamespace, "{aggregate: 1} is not valid for '%s'; a collection is required.", name)
+	case !collectionless && collectionlessSource[name]:
+		return mongoerr.Newf(mongoerr.CodeInvalidNamespace, "'%s' can only be run with {aggregate: 1}", name)
+	}
+	return nil
+}
+
 // parseBucket compiles $bucket (document_source_bucket.cpp), which mongod desugars to a $group over a
 // $switch on the sorted boundaries followed by $sort {_id:1}. moncko builds the identical $group spec
 // (as a value tree, so the decoded constants round-trip) and reuses parseGroup; a value that falls
@@ -1318,7 +1430,7 @@ func countField(rv bson.RawValue) (string, error) {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$documents": true, "$densify": true, "$fill": true,
+	"$densify": true, "$fill": true,
 	"$setWindowFields": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
 	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
 	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
