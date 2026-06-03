@@ -2335,34 +2335,46 @@ func genMathDoc(t *rapid.T, id int) bson.Raw {
 	return raw
 }
 
-func genMathSpec(t *rapid.T) bson.D {
-	switch rapid.IntRange(0, 8).Draw(t, "mop") {
+// genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
+// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with
+// compareResultsLogical.
+func genMathSpecExact(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "meop") {
 	case 0:
 		return bD(bE("r", bD(bE("$abs", "$n"))))
 	case 1:
 		return bD(bE("r", bD(bE("$ceil", "$n"))))
 	case 2:
 		return bD(bE("r", bD(bE("$floor", "$n"))))
-	case 3:
+	default:
 		return bD(bE("r", bD(bE("$sqrt", "$n"))))
-	case 4:
+	}
+}
+
+// genMathSpecTranscendental draws a libm transcendental: $exp/$ln/$log10/$log/$pow. These are NOT
+// correctly-rounded by IEEE, so Go's math and C++'s libm can differ in the last ULP — compared within a
+// relative tolerance.
+func genMathSpecTranscendental(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 4).Draw(t, "mtop") {
+	case 0:
 		return bD(bE("r", bD(bE("$exp", "$n"))))
-	case 5:
+	case 1:
 		return bD(bE("r", bD(bE("$ln", "$n"))))
-	case 6:
+	case 2:
 		return bD(bE("r", bD(bE("$log10", "$n"))))
-	case 7:
+	case 3:
 		return bD(bE("r", bD(bE("$log", bson.A{"$n", "$m"}))))
 	default:
 		return bD(bE("r", bD(bE("$pow", bson.A{"$n", "$m"}))))
 	}
 }
 
-// TestDiffMathRapid: a random math expression over int/long/double operands must agree with the oracle
-// on the result (type-preservation for $abs/$ceil/$floor, double results for the transcendentals, the
-// $pow integer-result rule) within a double tolerance (libm vs Go math), or on the argument/domain
-// error code (28765/28680/28714/28766/28761/28756-28759/28762-28764). A leading $sort fixes the stream
-// so a content-dependent error code is deterministic. Decimal is excluded (decimal-math-ops.md).
+// TestDiffMathRapid: a random TRANSCENDENTAL math expression ($exp/$ln/$log10/$log/$pow) over
+// int/long/double operands must agree with the oracle on the result within a double tolerance (libm vs Go
+// math are not correctly-rounded, so the last ULP can differ), or on the argument/domain error code
+// (28765/28766/28761/28762-28764). A leading $sort fixes the stream so a content-dependent error code is
+// deterministic. Decimal is excluded (decimal-math-ops.md). The exact ops ($abs/$ceil/$floor/$sqrt) are
+// byte-exact and split into TestDiffMathExactRapid.
 func TestDiffMathRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -2377,10 +2389,36 @@ func TestDiffMathRapid(t *testing.T) {
 		insertBoth(t, b, coll, docs)
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genMathSpec(t))),
+			bD(bE("$project", genMathSpecTranscendental(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+// TestDiffMathExactRapid: $abs/$ceil/$floor (type-preserving, no rounding) and $sqrt (IEEE
+// correctly-rounded) must agree with the oracle BYTE-EXACTLY (compareResultsLogical), or on the
+// argument/domain error code ($abs's 28680 on INT_MIN/LLONG_MIN, $sqrt's 28714 on a negative,
+// $abs/$ceil/$floor/$sqrt's 28765 on a non-numeric). The corpus and error structure are shared with
+// TestDiffMathRapid.
+func TestDiffMathExactRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genMathDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", genMathSpecExact(t))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
 
