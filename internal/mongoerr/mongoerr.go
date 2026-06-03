@@ -39,6 +39,10 @@ const (
 	// $ifNull (expression.cpp:ExpressionIfNull::validateChildren).
 	CodeIfNullTooFewArgs Code = 1257300 // $ifNull needs at least two arguments
 
+	// $rand (expression.cpp:ExpressionRandom::parse). A non-object/array argument trips the generic
+	// CodeExpectedObject (10065, BSONElement::embeddedObjectUserCheck); a non-empty object/array is 3040501.
+	CodeRandArgs Code = 3040501 // $rand does not currently accept arguments
+
 	// arithmetic ($mod — expression.cpp:ExpressionMod::apply; $divide uses CodeBadValue, and
 	// $add/$subtract/$multiply/$divide non-numeric use CodeTypeMismatch).
 	CodeModByZero        Code = 16610   // can't $mod by zero (int/long/double operands)

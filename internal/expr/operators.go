@@ -192,6 +192,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseSingleArg("$tsIncrement", tsIncrementOf)(rv, pc)
 	case "$toHashedIndexKey":
 		return parseToHashedIndexKey(rv, pc)
+	case "$rand":
+		return parseRand(rv, pc)
 	case "$convert":
 		return parseConvert(rv, pc)
 	case "$toString":
@@ -958,5 +960,4 @@ var unimplementedExprOps = map[string]bool{
 	"expr":           true,
 	"function":       true,
 	"meta":           true,
-	"rand":           true,
 }

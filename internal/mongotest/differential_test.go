@@ -8490,3 +8490,133 @@ func TestDiffToHashedIndexKeyRapid(t *testing.T) {
 		compareResults(t, runFind(t, b.oracle, coll, filter), runFind(t, b.moncko, coll, filter))
 	})
 }
+
+// randArg is a $rand argument candidate and whether mongod accepts it ($rand requires an EMPTY object;
+// an empty array is also accepted, since BSONElement::Obj() reads an array as a BSONObj). Non-empty
+// object/array → 3040501; any non-object/array → 10065.
+type randArg struct {
+	arg   any
+	valid bool
+}
+
+var randArgs = []randArg{
+	{bD(), true},                   // {} — the canonical form
+	{bson.A{}, true},               // [] — empty array, accepted
+	{bD(bE("x", int32(1))), false}, // non-empty object → 3040501
+	{bson.A{int32(1)}, false},      // non-empty array → 3040501
+	{int32(5), false},              // non-object/array → 10065
+	{"x", false},                   // non-object/array → 10065
+	{nil, false},                   // null → 10065
+	{2.5, false},                   // non-object/array → 10065
+	{true, false},                  // non-object/array → 10065
+}
+
+// assertRandResult checks a $rand result document's field "r": it must be a double in [0.0, 1.0) — the
+// kMinValue/kMaxValue contract. Returns the value (NaN sentinel on failure) for non-folding checks.
+func assertRandResult(t failer, who string, doc bson.Raw) float64 {
+	t.Helper()
+	f, ok := doc.Lookup("r").DoubleOK()
+	if !ok {
+		t.Errorf("%s: $rand result is not a double: %s", who, doc.String())
+		return math.NaN()
+	}
+	if !(f >= 0.0 && f < 1.0) {
+		t.Errorf("%s: $rand result %v is outside [0,1)", who, f)
+	}
+	return f
+}
+
+// TestDiffRandRapid: $rand's PARSE contract must match the oracle byte-for-byte across both the SBE
+// ($project) and classic ($match $expr) pipeline shapes — empty object/array succeed, a non-empty
+// object/array is 3040501, a non-object/array is 10065. The VALUE is non-deterministic (a uniform
+// double in [0,1) drawn per evaluation), so it cannot be compared to the oracle; instead, when parsing
+// succeeds, both backends must independently return a double in [0,1) for every document.
+func TestDiffRandRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		ra := rapid.SampledFrom(randArgs).Draw(t, "randarg")
+		expr := bD(bE("$rand", ra.arg))
+
+		// SBE shape: $project the value.
+		pcmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		po := runAggregate(t, b.oracle, pcmd)
+		pm := runAggregate(t, b.moncko, pcmd)
+		if ra.valid {
+			if po.failed || pm.failed {
+				t.Errorf("$rand(%v) project: unexpected failure oracle=%v(%d) moncko=%v(%d)", ra.arg, po.failed, po.code, pm.failed, pm.code)
+			} else {
+				for _, d := range po.docs {
+					assertRandResult(t, "oracle", d)
+				}
+				for _, d := range pm.docs {
+					assertRandResult(t, "moncko", d)
+				}
+			}
+		} else {
+			compareResults(t, po, pm) // both must fail with the same parse-error code
+		}
+
+		// Classic shape: $match $expr (always true for valid rand, since rand < 2.0); error parity otherwise.
+		mcmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+			bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{expr, 2.0})))))),
+			bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("_id", 1)))),
+		}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, mcmd), runAggregate(t, b.moncko, mcmd))
+	})
+}
+
+// TestDiffRandNotFolded pins the entailed invariant that $rand is NOT constant-folded: evaluated over
+// many documents it yields more than one distinct value (a folded $rand would emit one shared value to
+// every document). Verified independently on each backend (the values are non-deterministic), and each
+// value lies in [0,1).
+func TestDiffRandNotFolded(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearColl(t, b, coll)
+	const n = 50
+	docs := make([]bson.Raw, n)
+	for i := range docs {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(int32(i)))
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[i] = raw
+	}
+	insertBoth(t, b, coll, docs)
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", bD(bE("$rand", bD()))))))}), bE("cursor", bD()))
+	for _, who := range []struct {
+		name string
+		c    *mongo.Client
+	}{{"oracle", b.oracle}, {"moncko", b.moncko}} {
+		res := runAggregate(t, who.c, cmd)
+		if res.failed {
+			t.Fatalf("%s: $rand project failed code=%d", who.name, res.code)
+		}
+		seen := map[float64]bool{}
+		for _, d := range res.docs {
+			seen[assertRandResult(t, who.name, d)] = true
+		}
+		if len(seen) < 2 {
+			t.Errorf("%s: $rand produced %d distinct value(s) over %d docs — looks constant-folded", who.name, len(seen), n)
+		}
+	}
+}
