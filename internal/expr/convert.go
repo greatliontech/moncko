@@ -190,6 +190,146 @@ func mkDecimal(s string) value.Value {
 	return value.Decimal{H: h, L: l}
 }
 
+// --- string → number / objectId (NumberParser semantics) ---
+
+// rejectHexPrefix is mongod's explicit lowercase-"0x" guard applied to every string→number target
+// (NumberParser would otherwise accept "0x…" as a hex double). Note it is lowercase-only: "0X…" is not
+// rejected here (it falls through to the target's parser).
+func rejectHexPrefix(s string) error {
+	if strings.HasPrefix(s, "0x") {
+		return convFail("Illegal hexadecimal input in $convert with no onError value: %s", s)
+	}
+	return nil
+}
+
+func parseStringToInt(v value.Value) (value.Value, error) {
+	s := string(v.(value.Str))
+	if err := rejectHexPrefix(s); err != nil {
+		return nil, err
+	}
+	n, err := strconv.ParseInt(s, 10, 32)
+	if err != nil {
+		return nil, convFail("Failed to parse number '%s' in $convert with no onError value", s)
+	}
+	return value.Int32(int32(n)), nil
+}
+
+func parseStringToLong(v value.Value) (value.Value, error) {
+	s := string(v.(value.Str))
+	if err := rejectHexPrefix(s); err != nil {
+		return nil, err
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil, convFail("Failed to parse number '%s' in $convert with no onError value", s)
+	}
+	return value.Int64(n), nil
+}
+
+// parseStringToDouble matches NumberParser base-0: decimal/scientific/inf/nan, a leading sign, no
+// whitespace, whole string. mongod's strtod accepts an uppercase-"0X" hex value with no binary
+// exponent (e.g. "0X1f" → 31); Go's ParseFloat requires a 'p' exponent for hex, so one is appended.
+func parseStringToDouble(v value.Value) (value.Value, error) {
+	s := string(v.(value.Str))
+	if err := rejectHexPrefix(s); err != nil {
+		return nil, err
+	}
+	parse := s
+	if strings.HasPrefix(s, "0X") && !strings.ContainsAny(s, "pP") {
+		parse = s + "p0"
+	}
+	f, err := strconv.ParseFloat(parse, 64)
+	if err != nil {
+		return nil, convFail("Failed to parse number '%s' in $convert with no onError value", s)
+	}
+	if math.IsNaN(f) {
+		// Go's NaN payload differs from mongod's strtod NaN; use the canonical quiet-NaN bits.
+		return value.Double(math.Float64frombits(0x7FF8000000000000)), nil
+	}
+	if f == 0 && nonzeroSignificand(s) {
+		// mongod's NumberParser rejects underflow; Go's ParseFloat silently returns 0.
+		return nil, convFail("Failed to parse number '%s' in $convert with no onError value", s)
+	}
+	return value.Double(f), nil
+}
+
+// nonzeroSignificand reports whether s has a nonzero significand digit (used to detect underflow: a
+// string that parses to 0.0 but is not a zero literal).
+func nonzeroSignificand(s string) bool {
+	s = strings.TrimLeft(s, "+-")
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if i := strings.IndexAny(s, "eEpP"); i >= 0 {
+		s = s[:i]
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c >= '1' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
+			return true
+		}
+	}
+	return false
+}
+
+func parseStringToDecimal(v value.Value) (value.Value, error) {
+	s := string(v.(value.Str))
+	if err := rejectHexPrefix(s); err != nil {
+		return nil, err
+	}
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		return nil, convFail("Failed to parse number '%s' in $convert with no onError value", s)
+	}
+	h, l := d.GetBytes()
+	return value.Decimal{H: h, L: l}, nil
+}
+
+// parseStringToOID is OID::createFromString: exactly 24 hexadecimal characters.
+func parseStringToOID(v value.Value) (value.Value, error) {
+	s := string(v.(value.Str))
+	if len(s) != 24 {
+		return nil, convFail("Failed to parse objectId '%s' in $convert with no onError value: "+
+			"Invalid string length for parsing to OID, expected 24 but found %d", s, len(s))
+	}
+	var o value.ObjectID
+	for i := 0; i < 12; i++ {
+		hi, ok1 := hexNibble(s[2*i])
+		lo, ok2 := hexNibble(s[2*i+1])
+		if !ok1 || !ok2 {
+			return nil, convFail("Failed to parse objectId '%s' in $convert with no onError value: Invalid character", s)
+		}
+		o[i] = hi<<4 | lo
+	}
+	return o, nil
+}
+
+func hexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// decimalToDouble is performCastDecimalToDouble: round ties-to-even; a finite decimal that overflows to
+// ±Inf is a ConversionFailure (a NaN/±Inf input passes through unflagged).
+func decimalToDouble(v value.Value) (value.Value, error) {
+	d := v.(value.Decimal)
+	if d.IsNaN() {
+		return value.Double(math.Float64frombits(0x7FF8000000000000)), nil // canonical quiet NaN bits
+	}
+	f := value.CoerceToDouble(d) // big.Rat.Float64 → round-half-to-even, mongod's kRoundTiesToEven
+	if f == 0 && strings.HasPrefix(d.String(), "-") {
+		f = math.Copysign(0, -1) // big.Rat drops the zero sign; mongod keeps the decimal's sign
+	}
+	if !isDecimalInf(d) && math.IsInf(f, 0) {
+		return nil, convFail("Conversion would overflow target type in $convert with no onError value: %s", d.String())
+	}
+	return value.Double(f), nil
+}
+
 // --- the conversion table ---
 
 type convKey struct{ in, target value.Type }
@@ -215,13 +355,13 @@ var convTable = map[convKey]convFn{
 	{value.TypeDouble, value.TypeDecimal128}: deferredConv,
 
 	// from string
-	{value.TypeString, value.TypeDouble}:     deferredConv,
-	{value.TypeString, value.TypeObjectID}:   deferredConv,
+	{value.TypeString, value.TypeDouble}:     parseStringToDouble,
+	{value.TypeString, value.TypeObjectID}:   parseStringToOID,
 	{value.TypeString, value.TypeString}:     identityConv,
 	{value.TypeString, value.TypeDate}:       deferredConv, // permanently deferred (free-form parser)
-	{value.TypeString, value.TypeInt32}:      deferredConv,
-	{value.TypeString, value.TypeInt64}:      deferredConv,
-	{value.TypeString, value.TypeDecimal128}: deferredConv,
+	{value.TypeString, value.TypeInt32}:      parseStringToInt,
+	{value.TypeString, value.TypeInt64}:      parseStringToLong,
+	{value.TypeString, value.TypeDecimal128}: parseStringToDecimal,
 	{value.TypeString, value.TypeBinData}:    deferredConv,
 
 	// from binData
@@ -315,7 +455,7 @@ var convTable = map[convKey]convFn{
 	},
 
 	// from decimal
-	{value.TypeDecimal128, value.TypeDouble}: deferredConv,
+	{value.TypeDecimal128, value.TypeDouble}: decimalToDouble,
 	{value.TypeDecimal128, value.TypeString}: func(v value.Value) (value.Value, error) {
 		return value.Str(v.(value.Decimal).String()), nil
 	},

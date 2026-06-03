@@ -7959,6 +7959,13 @@ func TestDiffDateFromPartsTZRapid(t *testing.T) {
 // (docs/issues/date-tz-snapshot.md); wall→instant in DST gaps is handled by wallToInstant.
 var dateMathZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Sydney", "Australia/Lord_Howe",
 	"Asia/Kolkata", "+05:30", "-08:00", "+00", nil, int32(5), "Bogus/Z", "$tz"}
+
+// dateMathSafeZones is the DST-free timezone set for the result-producing ops ($dateAdd/$dateSubtract/
+// $dateTrunc): a large amount or binSize can move the result far outside the modern window, and a named
+// zone would then hit the pre-1990 historical-snapshot gap (docs/issues/date-tz-snapshot.md). Offsets
+// have no transitions, so they are exact at any instant. Named-zone wall→instant (dateAdd/dateTrunc) is
+// verified by the wallToInstant tests; the dateDiff offset correction keeps named zones (modern inputs).
+var dateMathSafeZones = []any{nil, "UTC", "+05:30", "-08:00", "+00", "-0930", int32(5), "Bogus/Z"}
 var dateMathUnits = []any{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond",
 	"fortnight", nil, int32(7)}
 var dateMathSOW = []any{"monday", "sunday", "wednesday", "sat", "funday", nil}
@@ -8034,7 +8041,7 @@ func TestDiffDateMathRapid(t *testing.T) {
 				bE("amount", genDateAmount(t)),
 			}
 			if rapid.Bool().Draw(t, "htz") {
-				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
+				args = append(args, bE("timezone", rapid.SampledFrom(dateMathSafeZones).Draw(t, "tz")))
 			}
 			if rapid.IntRange(0, 9).Draw(t, "drop") == 0 { // occasionally drop a required arg / add unknown
 				args = args[:rapid.IntRange(0, len(args)).Draw(t, "n")]
@@ -8062,7 +8069,7 @@ func TestDiffDateMathRapid(t *testing.T) {
 				args = append(args, bE("binSize", rapid.SampledFrom([]any{int32(1), int32(5), int32(0), int32(-3), int64(15), 2.5, nil, "$amt"}).Draw(t, "bin")))
 			}
 			if rapid.Bool().Draw(t, "htz") {
-				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
+				args = append(args, bE("timezone", rapid.SampledFrom(dateMathSafeZones).Draw(t, "tz")))
 			}
 			if rapid.Bool().Draw(t, "hsow") {
 				args = append(args, bE("startOfWeek", rapid.SampledFrom(dateMathSOW).Draw(t, "sow")))
@@ -8225,11 +8232,17 @@ func TestDiffTsRapid(t *testing.T) {
 	})
 }
 
-// genConvInput draws a $convert input for the implemented (chunk-1) matrix: numerics (with NaN/±Inf
-// and overflow-prone magnitudes), bool, date (incl. out-of-printable-range), ObjectID, Timestamp,
-// null. String and BinData inputs are excluded (their cells are deferred to a later chunk).
+// convStrings is the curated string corpus for string→number/objectId cells (well-behaved numbers,
+// signs, scientific, inf/nan, hex 0x/0X, 24-hex ObjectIDs, underflow/overflow, and garbage).
+var convStrings = []string{"123", "1.5", "0x1F", "0X1f", "0X1.8p3", "1e3", "+5", "-5", "inf", "Infinity",
+	"nan", "NaN", "-0", "9999999999999999999", "3.14", "1.5e10", "", "abc", "12abc", "  ", "2147483648",
+	"1e-400", "1e309", "0", "5ab9cbfa31c2ab715d42129e", "5AB9CBFA31C2AB715D42129E", "XYZ", "-2147483648"}
+
+// genConvInput draws a $convert input: numerics (with NaN/±Inf and overflow-prone magnitudes), bool,
+// date (incl. out-of-printable-range), ObjectID, Timestamp, string (curated corpus), null. BinData is
+// excluded (its cells are deferred to a later chunk).
 func genConvInput(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 9).Draw(t, "ci") {
+	switch rapid.IntRange(0, 10).Draw(t, "ci") {
 	case 0:
 		return value.Int32(rapid.Int32().Draw(t, "i32"))
 	case 1:
@@ -8249,17 +8262,24 @@ func genConvInput(t *rapid.T) value.Value {
 		return genOID(t)
 	case 8:
 		return value.Timestamp{T: rapid.Uint32().Draw(t, "T"), I: rapid.Uint32().Draw(t, "I")}
+	case 9:
+		return value.Str(rapid.SampledFrom(convStrings).Draw(t, "s"))
 	default:
 		return value.Null{}
 	}
 }
 
-// convDeferred reports whether (input, target alias) is a chunk-1-deferred cell (decimal↔double),
-// which the differential skips (those loud-fail 115 vs the oracle's value).
+// convDeferred reports whether (input, target alias) is a still-deferred cell — double→decimal (the
+// 15-digit-cohort coercion) and string→date (the free-form parser) — which the differential skips
+// (those loud-fail 115 vs the oracle's value). string→binData is also deferred but no alias targets it.
 func convDeferred(in value.Value, to string) bool {
-	_, isDec := in.(value.Decimal)
-	_, isDbl := in.(value.Double)
-	return (isDec && to == "double") || (isDbl && to == "decimal")
+	switch in.(type) {
+	case value.Double:
+		return to == "decimal"
+	case value.Str:
+		return to == "date" || to == "binData"
+	}
+	return false
 }
 
 // TestDiffConvertRapid: $convert and the $to* shorthands over the implemented matrix (numeric/bool/date/
@@ -8301,8 +8321,11 @@ func TestDiffConvertRapid(t *testing.T) {
 		case 4: // 'to' as a numeric code / 2.5 / 99 / {type} / missing / invalid / null
 			tov := rapid.SampledFrom([]any{int32(1), int32(2), int32(16), int32(18), int32(19), int32(7), int32(8), int32(9),
 				int32(99), 2.0, 2.5, bson.D{{"type", "string"}}, "missing", "bogusType", "object", nil}).Draw(t, "tov")
-			if c, ok := tov.(int32); ok && ((isDoubleV(in) && c == 19) || (isDecimalV(in) && c == 1)) {
-				return // deferred decimal↔double cell (code 1=double, 19=decimal)
+			if c, ok := tov.(int32); ok {
+				codeAlias := map[int32]string{1: "double", 2: "string", 16: "int", 18: "long", 19: "decimal", 7: "objectId", 8: "bool", 9: "date"}
+				if a := codeAlias[c]; a != "" && convDeferred(in, a) {
+					return // a still-deferred cell reached via a numeric type code
+				}
 			}
 			expr = bD(bE("$convert", bson.D{bE("input", "$v"), bE("to", tov)}))
 		case 5: // format present (validation; ignored by non-BinData cells)
@@ -8318,8 +8341,8 @@ func TestDiffConvertRapid(t *testing.T) {
 			}).Draw(t, "perr")))
 		default: // $to* aliases
 			al := rapid.SampledFrom([]string{"$toString", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toBool", "$toDate", "$toObjectId"}).Draw(t, "al")
-			if (al == "$toDecimal" && isDoubleV(in)) || (al == "$toDouble" && isDecimalV(in)) {
-				return
+			if (al == "$toDecimal" && isDoubleV(in)) || (al == "$toDate" && isStrV(in)) {
+				return // deferred: double→decimal, string→date
 			}
 			if rapid.Bool().Draw(t, "arr") {
 				expr = bD(bE(al, bson.A{"$v"}))
@@ -8334,3 +8357,4 @@ func TestDiffConvertRapid(t *testing.T) {
 
 func isDoubleV(v value.Value) bool  { _, ok := v.(value.Double); return ok }
 func isDecimalV(v value.Value) bool { _, ok := v.(value.Decimal); return ok }
+func isStrV(v value.Value) bool     { _, ok := v.(value.Str); return ok }
