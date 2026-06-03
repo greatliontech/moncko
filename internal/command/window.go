@@ -24,10 +24,11 @@ import (
 //
 // Implemented so far: the document-based-window accumulators $sum/$avg/$min/$max/$count/$push, the
 // window endpoints $first/$last, the positional $shift, the rank functions $rank/$denseRank/
-// $documentNumber, $stdDevPop/$stdDevSamp over left-unbounded windows, and the N / top-bottom family
-// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN. Every other v8.0 window operator, the
-// range-based window forms, and bounded-window $stdDev are recognized and loud-fail
-// (CommandNotSupported 115) rather than silently approximate — docs/issues/setwindowfields-operators.md.
+// $documentNumber, $stdDevPop/$stdDevSamp over left-unbounded windows, the N / top-bottom family
+// $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN, and $covariancePop/$covarianceSamp. Every
+// other v8.0 window operator, the range-based window forms, and bounded-window $stdDev are recognized
+// and loud-fail (CommandNotSupported 115) rather than silently approximate —
+// docs/issues/setwindowfields-operators.md.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
 	sortLess      func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
@@ -69,6 +70,8 @@ const (
 	wopStdDevPop
 	wopStdDevSamp
 	wopNAcc // $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN (reuses the $group N machinery)
+	wopCovPop
+	wopCovSamp
 )
 
 // boundKind classifies one end of a document-based window bound: unbounded, the current document
@@ -135,6 +138,7 @@ var implementedWindowOps = map[string]windowOpKind{
 	"$stdDevPop": wopStdDevPop, "$stdDevSamp": wopStdDevSamp,
 	"$minN": wopNAcc, "$maxN": wopNAcc, "$firstN": wopNAcc, "$lastN": wopNAcc,
 	"$top": wopNAcc, "$bottom": wopNAcc, "$topN": wopNAcc, "$bottomN": wopNAcc,
+	"$covariancePop": wopCovPop, "$covarianceSamp": wopCovSamp,
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
@@ -809,6 +813,10 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		return windowStdDev(in, o.bounds, false), nil
 	case wopStdDevSamp:
 		return windowStdDev(in, o.bounds, true), nil
+	case wopCovPop:
+		return windowCovariance(in, o.bounds, false), nil
+	case wopCovSamp:
+		return windowCovariance(in, o.bounds, true), nil
 	case wopFirst:
 		return windowEndpoint(in, o.bounds, false), nil
 	case wopLast:
@@ -1060,6 +1068,55 @@ func windowStdDev(in []value.Value, bounds docWindowBounds, samp bool) []value.V
 		} else {
 			r[j] = value.Double(math.Sqrt(m2 / float64(adjusted)))
 		}
+	}
+	return r
+}
+
+// windowCovariance computes $covariancePop (samp=false) / $covarianceSamp (samp=true) over each
+// document's window. Its input is a 2-element array [x, y]; mongod counts a document only when both
+// elements are numeric (window_function_covariance.cpp validateValue). The covariance is
+// sum((xᵢ-x̄)(yᵢ-ȳ)) / adjustedCount (pop: count, samp: count-1), recomputed two-pass over the window's
+// valid pairs — the result is always a Double (covariance's getValue is shared by the removable and
+// non-removable executors: a single-pair population covariance is Double(0.0), which the two-pass
+// formula also yields), so unlike $stdDev there is no executor-dependent type and both unbounded and
+// bounded windows are supported. The result is irrational, compared with a relative tolerance
+// (compareResultsApprox). Non-finite (NaN/±Inf) pair values are out of scope (the generator feeds finite
+// numerics — docs/issues/setwindowfields-operators.md).
+func windowCovariance(in []value.Value, bounds docWindowBounds, samp bool) []value.Value {
+	m := len(in)
+	r := make([]value.Value, m)
+	for j := 0; j < m; j++ {
+		a, b := windowSpan(j, m, bounds)
+		var xs, ys []float64
+		for k := a; k <= b; k++ {
+			arr, ok := in[k].(value.Array)
+			if !ok || len(arr) != 2 || !value.IsNumeric(arr[0]) || !value.IsNumeric(arr[1]) {
+				continue // validateValue: a pair counts only when both elements are numeric
+			}
+			xs = append(xs, value.CoerceToDouble(arr[0]))
+			ys = append(ys, value.CoerceToDouble(arr[1]))
+		}
+		count := len(xs)
+		adjusted := count
+		if samp {
+			adjusted = count - 1
+		}
+		if adjusted <= 0 {
+			r[j] = value.Null{}
+			continue
+		}
+		var meanX, meanY float64
+		for i := range xs {
+			meanX += xs[i]
+			meanY += ys[i]
+		}
+		meanX /= float64(count)
+		meanY /= float64(count)
+		var cxy float64
+		for i := range xs {
+			cxy += (xs[i] - meanX) * (ys[i] - meanY)
+		}
+		r[j] = value.Double(cxy / float64(adjusted))
 	}
 	return r
 }

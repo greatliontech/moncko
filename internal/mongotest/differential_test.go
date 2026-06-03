@@ -5895,6 +5895,100 @@ func TestDiffWindowTopBottom(t *testing.T) {
 	})
 }
 
+// --- $setWindowFields $covariancePop/$covarianceSamp over documents windows ---
+
+// genWindowCovNum draws a finite numeric (int32/int64/finite double, small range) for a covariance
+// input; non-finite values are out of scope (windowCovariance's note).
+func genWindowCovNum(t *rapid.T, label string) value.Value {
+	switch rapid.IntRange(0, 3).Draw(t, label+"k") {
+	case 0:
+		return value.Int64(int64(rapid.IntRange(-30, 30).Draw(t, label+"64")))
+	case 1:
+		return value.Double(float64(rapid.IntRange(-30, 30).Draw(t, label+"d")))
+	default:
+		return value.Int32(int32(rapid.IntRange(-30, 30).Draw(t, label+"32")))
+	}
+}
+
+// genWindowCovDoc: a unique _id, partition key g, UNIQUE sort key s, and the finite numeric pair (x, y)
+// (each sometimes missing → that document's pair is not counted, like mongod's validateValue).
+func genWindowCovDoc(t *rapid.T, id, s int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "cwg"))))
+	d.Set("s", value.Int32(int32(s)))
+	if rapid.IntRange(0, 4).Draw(t, "cwxp") != 0 {
+		d.Set("x", genWindowCovNum(t, "cwx"))
+	}
+	if rapid.IntRange(0, 4).Draw(t, "cwyp") != 0 {
+		d.Set("y", genWindowCovNum(t, "cwy"))
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genWindowCovField builds a $covariancePop/$covarianceSamp output statement over the pair [$x, $y] with
+// a random documents window.
+func genWindowCovField(t *rapid.T, op string) bson.D {
+	body := bD(bE(op, bson.A{"$x", "$y"}))
+	if w := rapid.SampledFrom(windowSpecs).Draw(t, "cw_"+op); w != nil {
+		body = append(body, bE("window", w))
+	}
+	return body
+}
+
+// TestDiffWindowCovariance: random $covariancePop/$covarianceSamp over documents windows must agree with
+// the oracle within a relative tolerance (compareResultsApprox — covariance is irrational). Covariance's
+// getValue is shared by both executors and is always Double, so all window forms are exercised.
+func TestDiffWindowCovariance(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		perm := make([]int, n)
+		for i := range perm {
+			perm[i] = i
+		}
+		for i := n - 1; i > 0; i-- {
+			j := rapid.IntRange(0, i).Draw(t, "perm")
+			perm[i], perm[j] = perm[j], perm[i]
+		}
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genWindowCovDoc(t, i, perm[i])
+		}
+		insertBoth(t, b, coll, docs)
+		spec := bson.D{}
+		if rapid.Bool().Draw(t, "cwpart") {
+			spec = append(spec, bE("partitionBy", "$g"))
+		}
+		dir := 1
+		if rapid.Bool().Draw(t, "cwdesc") {
+			dir = -1
+		}
+		spec = append(spec, bE("sortBy", bD(bE("s", dir))))
+		out := bson.D{}
+		if rapid.Bool().Draw(t, "cwuse_cp") {
+			out = append(out, bE("cp", genWindowCovField(t, "$covariancePop")))
+		}
+		if rapid.Bool().Draw(t, "cwuse_cs") || len(out) == 0 {
+			out = append(out, bE("cs", genWindowCovField(t, "$covarianceSamp")))
+		}
+		spec = append(spec, bE("output", out))
+		pipeline := bson.A{
+			bD(bE("$setWindowFields", spec)),
+			bD(bE("$sort", bD(bE("_id", 1)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- N-accumulators ($minN/$maxN/$firstN/$lastN) differential. The input field x is a single numeric
 // type (int32) plus null/missing, so $minN/$maxN ordering ties are byte-identical (which equal
 // instance is kept is then immaterial); $minN/$maxN skip nullish, $firstN/$lastN keep order and map
