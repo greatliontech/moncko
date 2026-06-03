@@ -6474,6 +6474,126 @@ func TestDiffOut(t *testing.T) {
 	})
 }
 
+// --- $merge differential. $merge upserts the pipeline output into a target collection, keyed by 'on'
+// (default _id). Like the other DDL/write differentials this is an imperative table (mongod cannot take
+// high-volume DDL; merge is low-rate). For each mode combination it seeds source + a partially-
+// overlapping target, runs $merge on both backends, and compares the (empty) cursor result then the
+// target collection. Covers whenMatched replace/keepExisting/merge with whenNotMatched insert/discard,
+// whenMatched:fail (duplicate-key) and whenNotMatched:fail (13113), the string-into shorthand, and the
+// validation surface (into 51178/5786800/5786801/40414; on 51186/51134/51187/31465; whenMatched 51191 +
+// BadValue enum; whenNotMatched BadValue enum; let 51199; the fail/discard combo 51189; not-last 40601).
+// The whenMatched update-pipeline form and non-_id 'on' are loud-deferred (merge-pipeline-on.md) and so
+// are not exercised here. ---
+
+func TestDiffMerge(t *testing.T) {
+	b := dialBackends(t)
+	doc := func(id int32, extra ...bson.E) bson.Raw {
+		raw, err := bson.Marshal(append(bson.D{bE("_id", id)}, extra...))
+		if err != nil {
+			panic(err)
+		}
+		return bson.Raw(raw)
+	}
+	srcStd := []bson.Raw{doc(1, bE("a", int32(10)), bE("b", int32(20))), doc(2, bE("a", int32(11)), bE("b", int32(21))), doc(5, bE("a", int32(50)))}
+	tgtStd := []bson.Raw{doc(1, bE("a", int32(1)), bE("c", int32(100))), doc(2, bE("a", int32(2)), bE("c", int32(200))), doc(9, bE("a", int32(9)))}
+
+	// merged runs a $merge built by mk(tgt) over seeded src/tgt and compares the resulting target.
+	merged := func(t *testing.T, srcDocs, tgtDocs []bson.Raw, mk func(tgt string) bson.D) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		if len(srcDocs) > 0 {
+			insertBoth(t, b, src, srcDocs)
+		}
+		if len(tgtDocs) > 0 {
+			insertBoth(t, b, tgt, tgtDocs)
+		}
+		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(tgt)}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareCollectionByID(t, b, tgt)
+	}
+	mergeStage := func(tgt string, opts ...bson.E) bson.D {
+		return bD(bE("$merge", append(bson.D{bE("into", tgt)}, opts...)))
+	}
+
+	t.Run("merge-insert", func(t *testing.T) {
+		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt) }) // defaults: merge + insert
+	})
+	t.Run("replace-insert", func(t *testing.T) {
+		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "replace")) })
+	})
+	t.Run("keepExisting-insert", func(t *testing.T) {
+		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "keepExisting")) })
+	})
+	t.Run("merge-discard", func(t *testing.T) {
+		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenNotMatched", "discard")) })
+	})
+	t.Run("shorthand-string", func(t *testing.T) {
+		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return bD(bE("$merge", tgt)) }) // {$merge: "<coll>"}
+	})
+	t.Run("fail-insert-no-collision", func(t *testing.T) { // all source _ids absent from target → all inserted
+		merged(t, []bson.Raw{doc(7, bE("a", int32(70)))}, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "fail")) })
+	})
+	t.Run("merge-fail-all-match", func(t *testing.T) { // every source _id matches → whenNotMatched:fail is fine
+		src := []bson.Raw{doc(1, bE("a", int32(10))), doc(2, bE("a", int32(11)))}
+		merged(t, src, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenNotMatched", "fail")) })
+	})
+
+	// errCase runs a $merge (over an empty source) and compares only the error code — used for failures
+	// whose partial target state is not contractually defined (write errors) or pure parse errors.
+	errCase := func(t *testing.T, srcDocs, tgtDocs []bson.Raw, mk func(src, tgt string) bson.D) {
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		if len(srcDocs) > 0 {
+			insertBoth(t, b, src, srcDocs)
+		}
+		if len(tgtDocs) > 0 {
+			insertBoth(t, b, tgt, tgtDocs)
+		}
+		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(src, tgt)}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	}
+	t.Run("whenNotMatched-fail-unmatched", func(t *testing.T) { // a source _id absent from target → 13113
+		errCase(t, srcStd, tgtStd, func(_, tgt string) bson.D { return mergeStage(tgt, bE("whenNotMatched", "fail")) })
+	})
+	t.Run("whenMatched-fail-collision", func(t *testing.T) { // a source _id already present → duplicate-key
+		errCase(t, srcStd, tgtStd, func(_, tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "fail")) })
+	})
+	t.Run("validation", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			merge any // the $merge argument
+		}{
+			{"into-type", int32(5)},                                                                                 // 51178
+			{"into-empty-string", ""},                                                                               // 5786800
+			{"into-coll-empty", bD(bE("into", bD(bE("coll", ""))))},                                                 // 5786801
+			{"into-missing", bD(bE("whenMatched", "merge"))},                                                        // 40414
+			{"on-type", bD(bE("into", "t"), bE("on", int32(5)))},                                                    // 51186
+			{"on-elem", bD(bE("into", "t"), bE("on", bson.A{int32(5)}))},                                            // 51134
+			{"on-empty", bD(bE("into", "t"), bE("on", bson.A{}))},                                                   // 51187
+			{"on-dup", bD(bE("into", "t"), bE("on", bson.A{"x", "x"}))},                                             // 31465
+			{"whenMatched-type", bD(bE("into", "t"), bE("whenMatched", int32(5)))},                                  // 51191
+			{"whenMatched-enum", bD(bE("into", "t"), bE("whenMatched", "bogus"))},                                   // BadValue
+			{"whenNotMatched-enum", bD(bE("into", "t"), bE("whenNotMatched", "bogus"))},                             // BadValue
+			{"let-no-pipeline", bD(bE("into", "t"), bE("let", bD(bE("v", int32(1)))))},                              // 51199
+			{"fail-discard-combo", bD(bE("into", "t"), bE("whenMatched", "fail"), bE("whenNotMatched", "discard"))}, // 51189
+			{"unknown-field", bD(bE("into", "t"), bE("bad", int32(1)))},                                             // 40415
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				errCase(t, nil, nil, func(_, _ string) bson.D { return bD(bE("$merge", c.merge)) })
+			})
+		}
+	})
+	t.Run("not-last", func(t *testing.T) { // $merge must be the final stage → 40601
+		src := freshColl()
+		defer dropColl(b, src)
+		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$merge", "t")), bD(bE("$match", bD()))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
 // or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066

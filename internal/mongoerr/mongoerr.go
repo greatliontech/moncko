@@ -213,7 +213,7 @@ const (
 	CodeMergeOnEmpty         Code = 51187   // $merge 'on' must include at least one field
 	CodeMergeOnDuplicate     Code = 31465   // $merge 'on' has a duplicate field
 	CodeMergeWhenMatchedType Code = 51191   // $merge 'whenMatched' must be a string or an array
-	CodeMergeModeCombo       Code = 51189   // unsupported whenMatched/whenNotMatched combination
+	CodeMergeModeCombo       Code = 51181   // unsupported whenMatched/whenNotMatched combination (parse path)
 	CodeMergeLetReservedNew  Code = 51273   // 'let' may not redefine 'new' other than $$ROOT
 	CodeMergeLetNonPipeline  Code = 51199   // 'let' requires a pipeline whenMatched mode
 	CodeMergeOnFieldBad      Code = 51132   // an 'on' field is missing/null/undefined/array in an output doc
