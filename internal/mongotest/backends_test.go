@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/greatliontech/moncko"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/mongodb"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -17,8 +18,20 @@ import (
 )
 
 // oracleImage pins the oracle by digest — a trust-by-differential design is only as trustworthy as a
-// fixed oracle (architecture §0). This is mongo:8.0.
-const oracleImage = "mongo@sha256:b3f7ad203b34c4519d235df0ba63834235f91ba8a9c23be67e22ecc861524173"
+// fixed oracle (architecture §0). This is mongo:8.0.23 (public release tag r8.0.23, commit e1c5eb1c),
+// so the oracle binary and the readable mongo source are the same version: every behaviour we model is
+// grounded in the exact source that built this binary.
+const oracleImage = "mongo@sha256:f93b9015613e393b76fdf4fb71f3435ece6a3b46cc56c62c08875ad08442aa4c"
+
+// oracleSeccompProfile denies the rseq syscall (ENOSYS) and allows everything else. mongod 8.0.20+
+// carries the SERVER-121912 startup guard, which aborts on Linux kernels ≥6.19 when tcmalloc's per-CPU
+// caches are active. Those caches require rseq (restartable sequences); denying the syscall makes
+// tcmalloc fall back to its slow path (per-CPU caches inactive), so the guard passes on any kernel.
+// This is a memory-allocator performance feature only — results are bit-identical — and disabling it
+// AVOIDS the very incompatibility the guard warns about, so the digest-pinned oracle stays a faithful
+// anchor. Applied unconditionally so the oracle behaves identically on every host and in CI,
+// independent of the host kernel version.
+const oracleSeccompProfile = `{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["rseq"],"action":"SCMP_ACT_ERRNO","errnoRet":38}]}`
 
 var oracleURI string
 
@@ -38,7 +51,11 @@ func TestMain(m *testing.M) {
 	// variants. That selection is performance-only — results are bit-identical, so the
 	// digest-pinned oracle stays a faithful trust anchor (architecture §0). Unset by
 	// default, so healthy hosts and CI launch the image pristine.
-	var opts []testcontainers.ContainerCustomizer
+	opts := []testcontainers.ContainerCustomizer{
+		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.SecurityOpt = append(hc.SecurityOpt, "seccomp="+oracleSeccompProfile)
+		}),
+	}
 	if tun := os.Getenv("MONCKO_ORACLE_GLIBC_TUNABLES"); tun != "" {
 		opts = append(opts, testcontainers.WithEnv(map[string]string{"GLIBC_TUNABLES": tun}))
 	}
