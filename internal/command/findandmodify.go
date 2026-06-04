@@ -1,6 +1,8 @@
 package command
 
 import (
+	"strings"
+
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/update"
@@ -37,6 +39,29 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		}
 	}
 
+	ns := nsOf(req.Body, req.Command)
+
+	// Parse the update BEFORE the query: mongod's findAndModify reports an update parse error (e.g. a
+	// $set spec's path-conflict 40176) ahead of a query parse error, matching the update command's
+	// update-first precedence. (Operator updates rarely error at parse, so the precedence only becomes
+	// observable with the pipeline form's path-conflict.)
+	var upd update.Update
+	if hasUpdate {
+		// findAndModify's arrayFilters option is loud-unimplemented above, so no array filters are passed;
+		// a $[<id>] in the update then correctly errors (no filter found) and $[] still works. The pipeline
+		// builder wires the array form ([{$set:…}]) through the same executor the update command uses
+		// (mongod routes both through update_driver → pipeline_executor.cpp), so a findAndModify pipeline
+		// update applies identically — the single-document N=1 case of the update command's path.
+		db, _, _ := strings.Cut(ns, ".")
+		buildPipeline := func(spec bson.RawValue) (update.PipelineApplier, error) {
+			return d.buildUpdatePipeline(db, spec)
+		}
+		var perr error
+		if upd, perr = update.Parse(req.Body.Lookup("update"), nil, buildPipeline); perr != nil {
+			return nil, perr
+		}
+	}
+
 	qRaw := subDoc(req.Body, "query")
 	m, err := query.Parse(qRaw)
 	if err != nil {
@@ -57,21 +82,13 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		}
 	}
 
-	ns := nsOf(req.Body, req.Command)
 	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
 		return nil, ce
 	}
+
 	var apply func(*value.Document) (bool, error)
 	var mkInsert func() (bson.Raw, error)
 	if hasUpdate {
-		// findAndModify's arrayFilters option is loud-unimplemented above, so no array filters are passed;
-		// a $[<id>] in the update then correctly errors (no filter found) and $[] still works. A nil
-		// pipeline builder keeps the array form loud-unimplemented here (findAndModify pipeline updates
-		// are wired separately from the update command).
-		upd, perr := update.Parse(req.Body.Lookup("update"), nil, nil)
-		if perr != nil {
-			return nil, perr
-		}
 		apply = func(doc *value.Document) (bool, error) {
 			matchedField, mferr := positionalField(upd, m, doc)
 			if mferr != nil {

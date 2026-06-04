@@ -4690,6 +4690,45 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 	})
 }
 
+// TestDiffFindAndModifyPipelineRapid: a findAndModify whose `update` is the array (pipeline) form must
+// agree with the oracle on the reply (n/updatedExisting/upserted + the returned pre/post-image value)
+// AND on the resulting collection — findAndModify routes a pipeline update through the same executor as
+// the update command (mongod's update_driver → pipeline_executor.cpp), so this pins that the
+// single-document findAndModify path applies it identically (incl. new:true/false and upsert-seed).
+// Distinct-key corpus (genReshapeDoc), like TestDiffUpdatePipelineRapid: a pipeline update over a
+// duplicate-field-name document is MongoDB-undefined (docs/issues — the result is path-dependent).
+func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+
+		cmd := bD(bE("findAndModify", coll))
+		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+			cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
+			cmd = append(cmd, bE("update", genUpdatePipeline(t)), bE("upsert", true))
+		} else {
+			cmd = append(cmd, bE("query", genFilter(t, 3)), bE("update", genUpdatePipeline(t)))
+		}
+		if rapid.Bool().Draw(t, "sort") {
+			cmd = append(cmd, bE("sort", famSort(t)))
+		}
+		if rapid.Bool().Draw(t, "new") {
+			cmd = append(cmd, bE("new", true))
+		}
+		compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
+		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	})
+}
+
 // --- update array operators ($push/$pop/$addToSet/$pullAll) differential ---
 //
 // Array ops STORE without computing, so the full value space is fine (no decimal-cohort concern); the
