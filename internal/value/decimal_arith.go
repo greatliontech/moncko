@@ -61,6 +61,26 @@ func decConst(s string) Decimal {
 	return Decimal{H: h, L: l}
 }
 
+func DecimalZero() Decimal { return decimalZero }
+
+func DecimalNaN() Decimal { return decConst("NaN") }
+
+func DecimalInf(sign int) Decimal {
+	if sign < 0 {
+		return decConst("-Infinity")
+	}
+	return decConst("Infinity")
+}
+
+func DecimalAdd(a, b Decimal) Decimal { return decBinAdd(a, b).(Decimal) }
+
+func DecimalNeg(d Decimal) Decimal { return decBinSub(decimalZero, d).(Decimal) }
+
+func DecimalDivInt(d Decimal, n int64) Decimal {
+	out, _ := decBinDiv(d, Int64(n))
+	return out.(Decimal)
+}
+
 // numToEric coerces a numeric value to a *eric.Big, matching mongod's coerceToDecimal: int/long exact,
 // a double at 15 significant digits, a decimal unchanged. NaN/±Inf map to their decimal forms.
 func numToEric(v Value) *eric.Big {

@@ -18,6 +18,9 @@ func (d Decimal) String() string { return d.d128().String() }
 // IsNaN reports whether the decimal is a NaN.
 func (d Decimal) IsNaN() bool { return d.d128().IsNaN() }
 
+// InfSign returns +1 for +Inf, -1 for -Inf, 0 for finite (driver IsInf returns the same).
+func (d Decimal) InfSign() int { return d.infSign() }
+
 // infSign returns +1 for +Inf, -1 for -Inf, 0 for finite (driver IsInf returns the same).
 func (d Decimal) infSign() int { return d.d128().IsInf() }
 
@@ -68,6 +71,10 @@ func (d Decimal) Int64Exact() (int64, bool) {
 	}
 	return r.Num().Int64(), true
 }
+
+// Int64RoundTiesToEven returns Decimal128::toLong's default conversion: finite values round to the
+// nearest int64 with ties to even, and only NaN/Inf/out-of-range values fail.
+func (d Decimal) Int64RoundTiesToEven() (int64, bool) { return decToLongHalfEven(d) }
 
 // Int32Exact returns the decimal as an int32 only when it is finite, integral, and representable as
 // an int32 (mongo's Value::integral for NumberDecimal — toIntExact with no rounding flag).

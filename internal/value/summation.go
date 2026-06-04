@@ -186,21 +186,20 @@ func SumNonDecimalDD(vals []Value) Value {
 // the result is decimalTotal + nonDecimalTotal.getDecimal(). Caller guarantees numeric inputs.
 func SumDecimalDD(vals []Value) Value {
 	var dd DoubleDoubleSum
-	decTotal := decConst("0")
+	decTotal := DecimalZero()
 	for _, v := range vals {
 		switch x := v.(type) {
 		case Decimal:
-			decTotal = decBinAdd(decTotal, x).(Decimal)
+			decTotal = DecimalAdd(decTotal, x)
 		default:
 			dd.AddNumeric(v)
 		}
 	}
-	return decBinAdd(decTotal, dd.GetDecimal())
+	return DecimalAdd(decTotal, dd.GetDecimal())
 }
 
 // AvgDecimalDD computes mongod's decimal $avg result: SumDecimalDD(vals) divided by the numeric count.
 // Caller guarantees count > 0 and that vals contains at least one Decimal128.
 func AvgDecimalDD(vals []Value, count int64) Value {
-	out, _ := decBinDiv(SumDecimalDD(vals), Int64(count))
-	return out
+	return DecimalDivInt(SumDecimalDD(vals).(Decimal), count)
 }

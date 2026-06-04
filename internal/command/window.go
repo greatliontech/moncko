@@ -37,8 +37,8 @@ import (
 // index span (windowSpans), position-based for documents bounds and value-based for range bounds (a time
 // 'unit' range computes its boundaries with calendar dateAdd over a Date sortBy), so the slide
 // (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
-// span) and the recompute logic are shared. The remaining loud-fail (CommandNotSupported 115) surface is
-// the bounded-window $stdDev form and decimal $sum/$avg — docs/issues/setwindowfields-operators.md.
+// span) and the recompute logic are shared. Decimal $sum/$avg use the same RemovableSum state shape as
+// mongod: Decimal128 finite total + DoubleDoubleSummation non-decimal finite total + non-finite counts.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
 	sortLess      func(a, b bson.Raw) bool                // within-partition comparator (nil if no sortBy)
@@ -1275,14 +1275,8 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 	removable := o.bounds.lower.kind != bUnbounded
 	switch o.op {
 	case wopSum, wopCount:
-		if err := guardNoDecimal(in, o.op); err != nil {
-			return nil, err
-		}
 		return slideRemovableSum(in, spans, removable, false), nil
 	case wopAvg:
-		if err := guardNoDecimal(in, o.op); err != nil {
-			return nil, err
-		}
 		return slideRemovableSum(in, spans, removable, true), nil
 	case wopMin:
 		return windowMinMax(in, spans, false), nil
@@ -1526,8 +1520,8 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 // carries the running value in Decimal128 and returns result.toDouble() for non-decimal inputs; moncko
 // replays the recurrence in float64, so the result differs only in the low bits and is compared with a
 // relative tolerance (compareResultsApprox) — the first (init) value is byte-exact. A decimal input would
-// keep mongod's result in Decimal128, which the float64 path cannot reproduce, so it is deferred
-// (loud-fail) rather than silently approximated — docs/issues/setwindowfields-operators.md.
+// keep mongod's result in Decimal128, which the float64 path cannot reproduce, so it loud-fails rather
+// than silently approximating a Decimal128 recurrence.
 func windowExpMovingAvg(in []value.Value, alpha float64) ([]value.Value, error) {
 	m := len(in)
 	r := make([]value.Value, m)
@@ -1846,9 +1840,9 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 // and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
 // value (6050106), and the sortBy type may not switch between numeric and date within a partition
 // (TypeMismatch). The interpolated result is irrational, so the differential compares it with a relative
-// tolerance (compareResultsApprox); known points are byte-exact. Decimal fill/sortBy values are deferred
-// with $group's decimal summation (docs/issues/setwindowfields-operators.md) — guarded out, never silently
-// approximated.
+// tolerance (compareResultsApprox); known points are byte-exact. Decimal fill/sortBy values would require
+// Decimal128 interpolation rather than the float64 path, so they loud-fail instead of silently
+// approximating.
 func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
 	fill := make([]value.Value, m)
@@ -1958,22 +1952,6 @@ func valTypeName(v value.Value) string {
 		return "missing"
 	}
 	return v.Type().Name()
-}
-
-// guardNoDecimal loud-fails a $sum/$avg whose window sees a decimal input. Byte-exact decimal window
-// summation is deferred along with $group's (docs/issues/setwindowfields-operators.md); chunk 1's
-// generator feeds only non-decimal numerics, so this guards against a silent wrong result.
-func guardNoDecimal(in []value.Value, op windowOpKind) error {
-	for _, v := range in {
-		if _, ok := v.(value.Decimal); ok {
-			name := "$sum"
-			if op == wopAvg {
-				name = "$avg"
-			}
-			return mongoerr.Unimplemented("$setWindowFields " + name + " over a decimal window value")
-		}
-	}
-	return nil
 }
 
 // windowSpan returns the clamped [a, b] document index range of the window for the document at sorted
@@ -2228,8 +2206,8 @@ func slideRemovableStdDev(in []value.Value, spans [][2]int, samp bool) []value.V
 // Its input is a 2-element array [x, y]; a document counts only when both elements are numeric
 // (validateValue), otherwise it is skipped. covariance's getValue is shared by the removable and
 // non-removable executors (always a Double; a single-pair population covariance is Double(0.0)), so both
-// window forms are supported with no executor-dependent type. Non-finite (NaN/±Inf) pair values are out
-// of scope (the generator feeds finite numerics — docs/issues/setwindowfields-operators.md).
+// window forms are supported with no executor-dependent type. The conformance generator feeds finite
+// numeric pairs; non-finite pair handling is not part of the pinned covariance corpus.
 func windowCovariance(in []value.Value, spans [][2]int, samp bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
@@ -2401,18 +2379,18 @@ func slideRemovableSum(in []value.Value, spans [][2]int, removable, avg bool) []
 }
 
 // removableSum is a removable $sum state — a faithful port of mongod's RemovableSum
-// (window_function_sum.{h,cpp}): a DoubleDoubleSummation for the finite int/long/double total plus
-// separate counts for NaN, ±Inf, and the presence of double/decimal inputs, so add()/remove() can
-// slide and the result type narrows exactly as mongod's getValue does. The non-decimal total is
-// byte-exact with the oracle; decimal inputs are guarded out (computeOutput's guardNoDecimal) and
-// deferred (docs/issues/setwindowfields-operators.md).
+// (window_function_sum.{h,cpp}): a DoubleDoubleSummation for finite int/long/double inputs, a Decimal128
+// total for finite decimal inputs, and separate counts for NaN/±Inf plus observed double/decimal inputs,
+// so add()/remove() can slide and the result type narrows exactly as mongod's getValue does.
 type removableSum struct {
 	dd           value.DoubleDoubleSum
+	decTotal     value.Decimal
 	posInf       int
 	negInf       int
 	nan          int
 	doubleCount  int64
 	decimalCount int64
+	decimalSeen  bool  // a finite decimal has widened the accumulator state to Decimal128
 	count        int64 // numeric values currently in the window (for $avg)
 	widest       int   // 0=empty, 1=int, 2=long, 3=double — the widest finite type processed into dd
 }
@@ -2465,7 +2443,24 @@ func (s *removableSum) update(v value.Value, q int) {
 			}
 		}
 	case value.Decimal:
-		s.decimalCount += int64(q) // deferred; guarded out before reaching the slide
+		s.decimalCount += int64(q)
+		switch {
+		case x.IsNaN():
+			s.nan += q
+		case x.InfSign() == 1:
+			s.posInf += q
+		case x.InfSign() == -1:
+			s.negInf += q
+		default:
+			if !s.decimalSeen {
+				s.decimalSeen = true
+				s.decTotal = value.DecimalZero()
+			}
+			if q < 0 {
+				x = value.DecimalNeg(x)
+			}
+			s.decTotal = value.DecimalAdd(s.decTotal, x)
+		}
 	}
 }
 
@@ -2477,23 +2472,48 @@ const (
 )
 
 // sumValue reads the running total. NaN/±Inf counts decide first, then the finite total is read from
-// the DoubleDoubleSummation typed by the widest input (AccumulatorSum::getValue / SumNonDecimalDD). When
-// removable is set (the bounded-window executor's RemovableSum::getValue) it additionally narrows
-// double→integral when no real double was seen and long→int when it fits; the non-removable executor's
-// AccumulatorSum does NOT, so an unbounded-window long sum stays NumberLong. decimalCount is always 0
-// here (decimals are guarded out).
+// the Decimal128+DoubleDouble state if any finite decimal has widened the accumulator state, otherwise
+// from the DoubleDoubleSummation typed by the widest non-decimal input. When removable is set (the
+// bounded-window executor's RemovableSum::getValue) it additionally narrows double/decimal→integral when
+// no real double or decimal remains; the non-removable executor's AccumulatorSum does NOT, so an
+// unbounded-window long sum stays NumberLong.
 func (s *removableSum) sumValue(removable bool) value.Value {
 	if s.nan > 0 {
+		if s.decimalCount > 0 {
+			return value.DecimalNaN()
+		}
 		return value.Double(math.NaN())
 	}
 	if s.posInf > 0 && s.negInf > 0 {
+		if s.decimalCount > 0 {
+			return value.DecimalNaN()
+		}
 		return value.Double(math.NaN())
 	}
 	if s.posInf > 0 {
+		if s.decimalCount > 0 {
+			return value.DecimalInf(1)
+		}
 		return value.Double(math.Inf(1))
 	}
 	if s.negInf > 0 {
+		if s.decimalCount > 0 {
+			return value.DecimalInf(-1)
+		}
 		return value.Double(math.Inf(-1))
+	}
+	if s.decimalSeen {
+		dec := value.DecimalAdd(s.decTotal, s.dd.GetDecimal())
+		if s.decimalCount > 0 {
+			return dec
+		}
+		if s.doubleCount > 0 {
+			return value.Double(value.CoerceToDouble(dec))
+		}
+		if l, ok := dec.Int64RoundTiesToEven(); ok {
+			return value.IntOrLong(l)
+		}
+		return value.Double(value.CoerceToDouble(dec))
 	}
 	var val value.Value
 	switch s.widest {
@@ -2547,6 +2567,11 @@ func (s *removableSum) avgValue(removable bool) value.Value {
 			return sum
 		}
 		return value.Double(f / float64(s.count))
+	case value.Decimal:
+		if x.IsNaN() || x.InfSign() != 0 {
+			return sum
+		}
+		return value.DecimalDivInt(x, s.count)
 	}
 	return sum
 }

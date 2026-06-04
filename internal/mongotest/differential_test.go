@@ -7097,15 +7097,19 @@ func TestDiffGroupDecimalAccumulators(t *testing.T) {
 // genWindowDoc builds a corpus document: a unique _id, a small-int partition key g, a UNIQUE sort key s
 // (drawn from a permutation, so sortBy {s} is a total order within every partition — window membership
 // and $push order are then deterministic and identical on both backends, with no reliance on mongod's
-// unspecified within-partition tie order), a non-decimal numeric field n for $sum/$avg, and a scalar v
-// for $min/$max/$push.
-func genWindowDoc(t *rapid.T, id, s int) bson.Raw {
+// unspecified within-partition tie order), a numeric field n for $sum/$avg, and a scalar v for
+// $min/$max/$push.
+func genWindowDoc(t *rapid.T, id, s int, decimalMode bool) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "wg"))))
 	d.Set("s", value.Int32(int32(s)))
 	if rapid.IntRange(0, 3).Draw(t, "wnpresent") != 0 { // ~1/4 missing
-		d.Set("n", genSumInput(t))
+		if decimalMode {
+			d.Set("n", genGroupSumInput(t, true))
+		} else {
+			d.Set("n", genSumInput(t))
+		}
 	}
 	if rapid.IntRange(0, 9).Draw(t, "wvpresent") != 0 {
 		d.Set("v", genWindowScalar(t))
@@ -7322,8 +7326,9 @@ func TestDiffWindowFields(t *testing.T) {
 			perm[i], perm[j] = perm[j], perm[i]
 		}
 		docs := make([]bson.Raw, n)
+		decimalMode := rapid.Bool().Draw(t, "wdecimalMode")
 		for i := range docs {
-			docs[i] = genWindowDoc(t, i, perm[i])
+			docs[i] = genWindowDoc(t, i, perm[i], decimalMode)
 		}
 		insertBoth(t, b, coll, docs)
 		pipeline := bson.A{
@@ -7334,6 +7339,77 @@ func TestDiffWindowFields(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
+}
+
+func windowDecimalDoc(id int, n value.Value) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(0))
+	d.Set("s", value.Int32(int32(id)))
+	d.Set("n", n)
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowDecimalSumAvg pins Decimal128 $setWindowFields $sum/$avg over both non-removable
+// left-unbounded and removable bounded windows. Cases mirror window_function_sum/avg tests: finite
+// decimal totals, Decimal128 NaN/±Inf, one-sided double ±Inf with a decimal in the window (which returns
+// Decimal128 infinities), and type narrowing after decimals leave a removable window. Double-derived NaN
+// payload bytes remain under the decimal-update-bytes deferral.
+func TestDiffWindowDecimalSumAvg(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	cases := []struct {
+		name string
+		vals []value.Value
+	}{
+		{"finite decimal", []value.Value{dmDec("1.5"), value.Int32(2), dmDec("3.25"), value.Double(0.5)}},
+		{"decimal nan inf", []value.Value{value.Int32(1), dmDec("NaN"), dmDec("Infinity"), value.Int32(3)}},
+		{"decimal inf cancellation", []value.Value{dmDec("Infinity"), value.Int32(1), dmDec("-Infinity"), value.Int32(2)}},
+		{"double inf with decimal", []value.Value{dmDec("1"), value.Double(math.Inf(1)), value.Int32(3)}},
+		{"nonfinite decimal leaves", []value.Value{dmDec("NaN"), value.Double(1e16), value.Double(1), value.Double(-1e16)}},
+		{"decimal leaves window", []value.Value{dmDec("-100000000000000000000000000000"), value.Double(1.5), dmDec("1"), value.Int32(2)}},
+	}
+	windowSpecs := []struct {
+		name string
+		spec bson.D
+	}{
+		{"left-unbounded", bD(bE("documents", bson.A{"unbounded", "current"}))},
+		{"current-unbounded", bD(bE("documents", bson.A{"current", "unbounded"}))},
+		{"bounded", bD(bE("documents", bson.A{-1, 1}))},
+		{"current", bD(bE("documents", bson.A{"current", "current"}))},
+	}
+	for _, c := range cases {
+		for _, wspec := range windowSpecs {
+			t.Run(c.name+"/"+wspec.name, func(t *testing.T) {
+				clearColl(t, b, coll)
+				docs := make([]bson.Raw, len(c.vals))
+				for i, v := range c.vals {
+					docs[i] = windowDecimalDoc(i, v)
+				}
+				insertBoth(t, b, coll, docs)
+				cmd := bD(
+					bE("aggregate", coll),
+					bE("pipeline", bson.A{
+						bD(bE("$setWindowFields", bD(
+							bE("sortBy", bD(bE("s", 1))),
+							bE("output", bD(
+								bE("ws", bD(bE("$sum", "$n"), bE("window", wspec.spec))),
+								bE("wa", bD(bE("$avg", "$n"), bE("window", wspec.spec))),
+							)),
+						))),
+						bD(bE("$sort", bD(bE("_id", 1)))),
+					}),
+					bE("cursor", bD()),
+				)
+				compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			})
+		}
+	}
 }
 
 // genWindowStdDevDoc builds a corpus document for the left-unbounded window std-dev differential: a unique
@@ -7375,9 +7451,8 @@ func genWindowStdDevDoc(t *rapid.T, id, s int) bson.Raw {
 // leftUnboundedWindowSpecs are the left-unbounded document windows (plus nil = the default
 // [unbounded, unbounded]). $stdDev uses only these: mongod runs them through the non-removable
 // AccumulatorStdDev, which a fresh Welford recompute matches in both value (within tolerance) and result
-// type — a bounded/removable window instead slides an incremental sum-of-squares whose floating error
-// decides the degenerate-zero type (NumberInt vs NumberDouble), and moncko loud-fails it
-// (docs/issues/setwindowfields-operators.md).
+// type. Bounded/removable windows are covered separately by TestDiffWindowStdDevBounded because their
+// incremental sum-of-squares slide decides the degenerate-zero type (NumberInt vs NumberDouble).
 var leftUnboundedWindowSpecs = []any{
 	nil,
 	bD(bE("documents", bson.A{"unbounded", "unbounded"})),
