@@ -6310,11 +6310,12 @@ func TestDiffFill(t *testing.T) {
 // is deferred for a streaming duplicate quirk — densify-modes.md). The corpus
 // exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish pass-through, and
 // EMPTY input (non-partitioned explicit empty input still generates the full grid). It also runs DATE
-// densification with a fixed-duration unit (day/hour/minute) across all three modes — each integer
-// candidate c maps to dateBase + c·unitMs, so the date grid is the integer grid scaled into the time axis
-// (the grid increments by dateAdd; calendar units month/quarter/year are deferred). A trailing $sort by
-// (v[, p], _id) gives a total order for the zip compare; generated docs lack _id but are uniquely keyed by
-// (v, p). mode 0 pins the parse-error codes.
+// densification: fixed-duration units (day/hour/minute) across all three modes (each candidate c maps to
+// dateBase + c·spacingMs, so the date grid is the integer grid scaled into the time axis), and CALENDAR
+// units (month/quarter/year) in 'partition' mode (day-spaced reals so the calendar dateAdd grid generates
+// points to validate; explicit/full calendar bounds are deferred). A trailing $sort by (v[, p], _id) gives
+// a total order for the zip compare; generated docs lack _id but are uniquely keyed by (v, p). mode 0 pins
+// the parse-error codes.
 func TestDiffDensify(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6322,8 +6323,17 @@ func TestDiffDensify(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		errorMode := rapid.IntRange(0, 4).Draw(t, "dmode") == 0
+		// Date mode: densify a Date field. Fixed-duration units (day/hour/minute) work in every mode; CALENDAR
+		// units (month/quarter/year) work only in 'partition' bounds (anchored at the real min, no decrement —
+		// byte-exact), since explicit/full's anchor chain is non-invertible for them (deferred — densify-modes.md).
+		dateMode := !errorMode && rapid.Bool().Draw(t, "ddate")
+		calendarDate := dateMode && rapid.Bool().Draw(t, "dcal")
 		bc := 0 // valid-path bounds: 0 explicit [lo,hi], 1 "partition", 2 "full"
-		if !errorMode {
+		switch {
+		case errorMode:
+		case calendarDate:
+			bc = 1 // calendar units → 'partition' bounds only
+		default:
 			bc = rapid.IntRange(0, 2).Draw(t, "dbc")
 		}
 		partBounds, fullBounds := bc == 1, bc == 2
@@ -6331,28 +6341,32 @@ func TestDiffDensify(t *testing.T) {
 		// duplicate quirk — densify-modes.md), so 'full' is non-partitioned here.
 		partitioned := partBounds || (!fullBounds && rapid.Bool().Draw(t, "dpart"))
 		useInt64 := rapid.Bool().Draw(t, "dint64")
-		// Date mode: densify a Date field with a fixed-duration unit (calendar units month/quarter/year are
-		// deferred — densify-modes.md). The grid increments by dateAdd; mapping each integer candidate c to
-		// the instant dateBase + c·unitMs makes the date grid the integer grid scaled into the time axis
-		// (dateAdd(d, day, k) = d + k·86400000 in UTC), so the same on-grid coincidence / gap structure holds.
-		dateMode := !errorMode && rapid.Bool().Draw(t, "ddate")
-		const dateBase = int64(1_000_000_000_000) // 2001-09-09, well-aligned for fixed-duration arithmetic
+		const dateBase = int64(1_000_000_000_000) // 2001-09-09
 		var unit string
-		var unitMs int64
+		var spacingMs int64 // ms between consecutive candidate instants
 		if dateMode {
 			ui := rapid.IntRange(0, 2).Draw(t, "dunit")
-			unit = []string{"day", "hour", "minute"}[ui]
-			unitMs = []int64{86400000, 3600000, 60000}[ui]
+			if calendarDate {
+				// Space the real instants by a large day-multiple (NOT the true calendar length) so the grid
+				// spans several units and generates points; the dateAdd grid (calendar) won't align with the
+				// day-spaced reals, so there is no on-grid coincidence — that just leaves the grid generation
+				// itself (DocGenerator's dateAdd chain) under test, which is the byte-exact concern.
+				unit = []string{"month", "quarter", "year"}[ui]
+				spacingMs = []int64{40, 120, 400}[ui] * 86400000
+			} else {
+				unit = []string{"day", "hour", "minute"}[ui]
+				spacingMs = []int64{86400000, 3600000, 60000}[ui] // == unit length → c land on the grid (dedup)
+			}
 		}
 		mkVal := func(c int) value.Value {
 			if dateMode {
-				return value.Datetime(dateBase + int64(c)*unitMs)
+				return value.Datetime(dateBase + int64(c)*spacingMs)
 			}
 			return value.Int32(int32(c))
 		}
 		mkBound := func(c int) any {
 			if dateMode {
-				return bson.DateTime(dateBase + int64(c)*unitMs)
+				return bson.DateTime(dateBase + int64(c)*spacingMs)
 			}
 			if useInt64 {
 				return int64(c)

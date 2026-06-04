@@ -37,10 +37,12 @@ const (
 // subtlety and double values are byte-exact too; NON-partitioned 'full' bounds for integers (the sole
 // partition's min IS the global min, anchored at the global [min, max] with the upper bound INCLUSIVE); and
 // DATE densification with FIXED-duration units (ms…week) across all three working modes (the grid
-// increments by dateAdd; fixed units are pure ms arithmetic → invertible anchor → byte-exact).
-// Still deferred (loud-fail 115, docs/issues/densify-modes.md): PARTITIONED 'full' (a streaming duplicate
-// quirk), CALENDAR-unit (month/quarter/year) densification, double/decimal explicit/full bounds, and
-// decimal partition values.
+// increments by dateAdd; fixed units are pure ms arithmetic → invertible anchor → byte-exact), plus
+// CALENDAR units (month/quarter/year) in 'partition' mode (anchored at the real min, no decrement, so the
+// non-invertible dateAdd never bites). Still deferred (loud-fail 115, docs/issues/densify-modes.md):
+// PARTITIONED 'full' (a streaming duplicate quirk), CALENDAR-unit explicit/full bounds, and double/decimal
+// explicit/full bounds — all of which need a faithful streaming state-machine simulation (the materialized
+// grid model cannot express their data-dependent anchor chain); and decimal partition values.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned
@@ -146,12 +148,10 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	}
 
 	// --- mode dispatch. Calendar units (month/quarter/year) have a non-invertible dateAdd, so the
-	// explicit/full anchor chain (incr(decr(anchor))) diverges from `anchor`; deferred for all modes
-	// (docs/issues/densify-modes.md). Fixed-duration units (ms…week) are pure ms arithmetic → invertible →
-	// the same byte-exact regime as integers.
-	if haveUnit && densifyCalendarUnit(unit) {
-		return nil, mongoerr.Unimplemented("$densify calendar-unit (month/quarter/year) densification")
-	}
+	// explicit/full anchor chain (incr(decr(anchor))) diverges from `anchor` — deferred for those modes
+	// (docs/issues/densify-modes.md). Partition mode anchors at the real min with no decrement, so calendar
+	// units are byte-exact there. Fixed-duration units (ms…week) are pure ms arithmetic → invertible → the
+	// same byte-exact regime as integers, in every mode.
 	switch bk {
 	case densifyFull:
 		// PARTITIONED full mode has a streaming quirk the materialized grid model cannot reproduce: a
@@ -170,12 +170,18 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		if !haveUnit && densifyNonInteger(step) {
 			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a non-integer (double/decimal) step")
 		}
+		if haveUnit && densifyCalendarUnit(unit) { // non-invertible anchor chain — deferred
+			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a calendar unit (month/quarter/year)")
+		}
 	case densifyExplicit:
 		// Explicit double/decimal numeric bounds: the first grid value is path-dependent (incr(decr(lo)) for
 		// the gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
 		// (Fixed-unit date bounds are invertible, so they proceed.)
 		if !haveUnit && densifyNonInteger(lo) {
 			return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
+		}
+		if haveUnit && densifyCalendarUnit(unit) { // non-invertible anchor chain — deferred
+			return nil, mongoerr.Unimplemented("$densify explicit bounds with a calendar unit (month/quarter/year)")
 		}
 	case densifyPartition:
 		// Partition mode anchors the grid at the partition's real min and increments — no rangeStart

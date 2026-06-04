@@ -31,12 +31,11 @@ chain is byte-exact and the anchor is invertible). Differentially verified by `T
   and a generated doc at the same value both appear). Reproducing it byte-exactly needs a faithful
   per-partition streaming state-machine simulation, not the grid-minus-coincident-reals collapse. The
   desugar sort also drops the partition fields for full (full reorders across partitions). (chunk 3b)
-- **CALENDAR-unit densification** (`unit` in {month, quarter, year}) — these have a variable-length,
-  NON-invertible `dateAdd`, so the explicit/full anchor chain `increment(decrement(anchor))` diverges from
-  `anchor` (same path-dependence as non-integer numeric bounds); for 'partition' bounds a calendar unit is
-  byte-exact (pure increment from the real min, no decrement) but is currently loud-failed for all modes
-  uniformly to keep test==ship. Implement partition-calendar first (free), then explicit/full-calendar with
-  the path-exact first-grid-value distinction. The fixed-duration units (week and smaller) are done. (chunk 5)
+- **CALENDAR-unit EXPLICIT/FULL densification** (`unit` in {month, quarter, year}) — these have a
+  variable-length, NON-invertible `dateAdd`, so the explicit/full anchor chain `increment(decrement(anchor))`
+  diverges from `anchor` (same path-dependence as non-integer numeric bounds). Calendar units in 'partition'
+  bounds ARE done (byte-exact — pure increment from the real min, no decrement). Explicit/full need the
+  faithful streaming simulation below.
 - **Double / decimal explicit bounds** — explicit `[lo, hi]` where the type is double or decimal. The grid's
   FIRST value is path-dependent in mongod: the gap-at-front / kNeedGen path uses `increment(decrement(lo))`
   while the empty-input / all-below-lo finish path uses `lo` exactly (via the `minOverride`). For integers
