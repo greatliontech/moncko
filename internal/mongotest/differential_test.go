@@ -6296,26 +6296,25 @@ func TestDiffFill(t *testing.T) {
 	})
 }
 
-// --- $densify (explicit integer / 'partition' / 'full' bounds; date deferred — densify-modes.md) ---
+// --- $densify (all bounds modes / numeric & date types; only NumberDecimal deferred — densify-modes.md) ---
 
 // TestDiffDensify: random $densify must agree with the oracle byte-exactly (compareResultsLogical).
-// $densify desugars to a $sort + a generative $_internalDensify that fills gaps in the numeric `field` on
-// a step grid: every input doc passes through, and each grid point not coincident (ValueComparator) with a
-// real doc spawns a generated doc carrying the partition key + that grid value. The grid is byte-exact
-// (value.AddNumeric replays ExpressionAdd). Three bounds modes are exercised: explicit [lo,hi) (INTEGER
-// only — incr(decr(lo)) == lo for integers, sidestepping the deferred double/decimal first-grid-value
-// path-dependence), 'partition' (each partition's own [min, max), anchored at the real min with no
-// rangeStart decrement → byte-exact for any non-decimal type), and NON-partitioned 'full' (the global
-// [min, max], max inclusive — INTEGER only, sharing the explicit anchor path-dependence; partitioned full
-// is deferred for a streaming duplicate quirk — densify-modes.md). The corpus
-// exercises gaps, on-grid coincidence (dedup), off-grid / out-of-bounds reals, nullish pass-through, and
-// EMPTY input (non-partitioned explicit empty input still generates the full grid). It also runs DATE
-// densification: fixed-duration units (day/hour/minute) across all three modes (each candidate c maps to
-// dateBase + c·spacingMs, so the date grid is the integer grid scaled into the time axis), and CALENDAR
-// units (month/quarter/year) in 'partition' mode (day-spaced reals so the calendar dateAdd grid generates
-// points to validate; explicit/full calendar bounds are deferred). A trailing $sort by (v[, p], _id) gives
-// a total order for the zip compare; generated docs lack _id but are uniquely keyed by (v, p). mode 0 pins
-// the parse-error codes.
+// $densify desugars to a $sort + a generative $_internalDensify that fills gaps in the `field` on a step
+// grid; moncko ports that streaming state machine, so this exercises the full surface:
+//   - bounds: explicit [lo,hi), 'partition' (each partition's own [min,max)), and 'full' (the global
+//     [min,max], inclusive) — partitioned OR not (partitioned 'full' triggers mongod's duplicate quirk:
+//     a partition seen after the global min is tracked at globalMin-step, so the finish pass regenerates
+//     its on-grid reals — the simulation reproduces it);
+//   - numeric types int32 / int64 / FRACTIONAL double (tenths — c/10 is inexact, so incr(decr(lo)) != lo,
+//     exercising the data-dependent gap-front vs finish anchor chain);
+//   - DATE densification with fixed-duration units (day/hour/minute — c maps to dateBase + c·spacingMs) and
+//     calendar units (month/quarter/year — day-spaced reals so the calendar dateAdd grid generates points).
+//
+// The corpus covers gaps, on-grid coincidence (dedup via table-advancement), off-grid / out-of-bounds
+// reals, nullish pass-through, and EMPTY input (non-partitioned explicit still generates the full grid). A
+// trailing $sort by (v[, p], _id) gives a total order for the zip compare (a generated doc lacks _id but is
+// uniquely keyed by (v, p), except a partitioned-'full' duplicate, where the generated doc's missing _id
+// sorts before the real). mode 0 pins the parse-error codes.
 func TestDiffDensify(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -6323,24 +6322,23 @@ func TestDiffDensify(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		errorMode := rapid.IntRange(0, 4).Draw(t, "dmode") == 0
-		// Date mode: densify a Date field. Fixed-duration units (day/hour/minute) work in every mode; CALENDAR
-		// units (month/quarter/year) work only in 'partition' bounds (anchored at the real min, no decrement —
-		// byte-exact), since explicit/full's anchor chain is non-invertible for them (deferred — densify-modes.md).
+		// Date mode: densify a Date field with a fixed-duration (day/hour/minute) or calendar (month/quarter/
+		// year) unit — both work in every bounds mode (the streaming simulation reproduces the data-dependent
+		// anchor chain).
 		dateMode := !errorMode && rapid.Bool().Draw(t, "ddate")
 		calendarDate := dateMode && rapid.Bool().Draw(t, "dcal")
 		bc := 0 // valid-path bounds: 0 explicit [lo,hi], 1 "partition", 2 "full"
-		switch {
-		case errorMode:
-		case calendarDate:
-			bc = 1 // calendar units → 'partition' bounds only
-		default:
+		if !errorMode {
 			bc = rapid.IntRange(0, 2).Draw(t, "dbc")
 		}
 		partBounds, fullBounds := bc == 1, bc == 2
-		// 'partition' bounds REQUIRE partitionByFields; partitioned 'full' is deferred (a streaming
-		// duplicate quirk — densify-modes.md), so 'full' is non-partitioned here.
-		partitioned := partBounds || (!fullBounds && rapid.Bool().Draw(t, "dpart"))
-		useInt64 := rapid.Bool().Draw(t, "dint64")
+		// 'partition' bounds REQUIRE partitionByFields; full (and explicit) may be partitioned or not — the
+		// simulation reproduces the partitioned-'full' duplicate quirk faithfully.
+		partitioned := partBounds || rapid.Bool().Draw(t, "dpart")
+		// Numeric value/bound/step type: int32, int64, or FRACTIONAL double (tenths — c/10 is inexact, so
+		// incr(decr(lo)) != lo, exercising the data-dependent anchor chain). Date mode uses an int32/int64 step.
+		dblMode := !dateMode && rapid.Bool().Draw(t, "ddbl")
+		useInt64 := !dblMode && rapid.Bool().Draw(t, "dint64")
 		const dateBase = int64(1_000_000_000_000) // 2001-09-09
 		var unit string
 		var spacingMs int64 // ms between consecutive candidate instants
@@ -6350,7 +6348,7 @@ func TestDiffDensify(t *testing.T) {
 				// Space the real instants by a large day-multiple (NOT the true calendar length) so the grid
 				// spans several units and generates points; the dateAdd grid (calendar) won't align with the
 				// day-spaced reals, so there is no on-grid coincidence — that just leaves the grid generation
-				// itself (DocGenerator's dateAdd chain) under test, which is the byte-exact concern.
+				// itself (the dateAdd chain) under test, which is the byte-exact concern.
 				unit = []string{"month", "quarter", "year"}[ui]
 				spacingMs = []int64{40, 120, 400}[ui] * 86400000
 			} else {
@@ -6359,19 +6357,26 @@ func TestDiffDensify(t *testing.T) {
 			}
 		}
 		mkVal := func(c int) value.Value {
-			if dateMode {
+			switch {
+			case dateMode:
 				return value.Datetime(dateBase + int64(c)*spacingMs)
+			case dblMode:
+				return value.Double(float64(c) / 10.0)
+			default:
+				return value.Int32(int32(c))
 			}
-			return value.Int32(int32(c))
 		}
 		mkBound := func(c int) any {
-			if dateMode {
+			switch {
+			case dateMode:
 				return bson.DateTime(dateBase + int64(c)*spacingMs)
-			}
-			if useInt64 {
+			case dblMode:
+				return float64(c) / 10.0
+			case useInt64:
 				return int64(c)
+			default:
+				return int32(c)
 			}
-			return int32(c)
 		}
 		step := rapid.IntRange(1, 4).Draw(t, "dstep")
 		lo := rapid.IntRange(-4, 4).Draw(t, "dlo")
@@ -6450,9 +6455,13 @@ func TestDiffDensify(t *testing.T) {
 			if partitioned {
 				sp = append(sp, bE("partitionByFields", bson.A{"p"}))
 			}
-			// step type follows useInt64 (date mode requires a whole-number step — int32/int64 both qualify).
+			// step type matches the value/bound type (5876900 for numeric bounds); date mode requires a
+			// whole-number step (int32/int64).
 			stepV := any(int32(step))
-			if useInt64 {
+			switch {
+			case dblMode:
+				stepV = float64(step) / 10.0
+			case useInt64:
 				stepV = int64(step)
 			}
 			rng := bson.D{bE("step", stepV)}

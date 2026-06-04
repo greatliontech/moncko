@@ -25,24 +25,16 @@ const (
 // densifyExec is a compiled $densify stage (document_source_densify.cpp). $densify is sugar that mongod
 // desugars to [$sort(partitionFields…, field), $_internalDensify]; $_internalDensify is a generative
 // streaming stage that fills gaps in the numeric/date `field` on a step grid, per partition, over full /
-// partition / explicit [lo,hi) bounds. moncko materializes the stream, so the faithful collapse is: per
-// partition, emit realDocs ∪ {grid chain within bounds, suppressing any grid point that coincides
-// (ValueComparator) with a real doc}, then sort by the desugar's sort pattern. The grid is produced by a
-// chain of ExpressionAdd increments, replayed byte-exactly with value.AddNumeric.
+// partition / explicit [lo,hi) bounds. moncko's `stage` is a faithful materialized port of that streaming
+// state machine (see its doc comment), so it reproduces every mode, type, and unit byte-for-byte —
+// explicit/partition/full bounds; int32/int64/double values; fixed-duration AND calendar date units; the
+// partitioned-'full' duplicate quirk — across the data-dependent anchor chain that a simpler grid model
+// cannot express.
 //
-// Implemented so far: explicit INTEGER bounds (int32/int64) — the grid is lo, lo+step, … < hi (integers
-// make the gap-front vs minOverride first-grid-value paths coincide, incr(decr(lo)) == lo, so it is
-// byte-exact); and 'partition' bounds for any non-decimal type — each partition's grid runs from its real
-// min to its real max (exclusive), anchored at min with NO rangeStart decrement, so there is no path
-// subtlety and double values are byte-exact too; NON-partitioned 'full' bounds for integers (the sole
-// partition's min IS the global min, anchored at the global [min, max] with the upper bound INCLUSIVE); and
-// DATE densification with FIXED-duration units (ms…week) across all three working modes (the grid
-// increments by dateAdd; fixed units are pure ms arithmetic → invertible anchor → byte-exact), plus
-// CALENDAR units (month/quarter/year) in 'partition' mode (anchored at the real min, no decrement, so the
-// non-invertible dateAdd never bites). Still deferred (loud-fail 115, docs/issues/densify-modes.md):
-// PARTITIONED 'full' (a streaming duplicate quirk), CALENDAR-unit explicit/full bounds, and double/decimal
-// explicit/full bounds — all of which need a faithful streaming state-machine simulation (the materialized
-// grid model cannot express their data-dependent anchor chain); and decimal partition values.
+// The ONE deferral (loud-fail 115, docs/issues/densify-modes.md): NumberDecimal grids, whose increment is a
+// ULP off mongod's Intel-BID arithmetic (ericlagergren — decimal-math-ops.md). A decimal step, decimal
+// explicit bounds, or a decimal partition/full grid anchor loud-fails; a decimal value merely passing
+// through an integer/double grid (explicit) is fine.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned
@@ -147,49 +139,18 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			"One cannot specify the bounds as 'partition' without specifying a non-empty array of partitionByFields. You may have meant to specify 'full' bounds.")
 	}
 
-	// --- mode dispatch. Calendar units (month/quarter/year) have a non-invertible dateAdd, so the
-	// explicit/full anchor chain (incr(decr(anchor))) diverges from `anchor` — deferred for those modes
-	// (docs/issues/densify-modes.md). Partition mode anchors at the real min with no decrement, so calendar
-	// units are byte-exact there. Fixed-duration units (ms…week) are pure ms arithmetic → invertible → the
-	// same byte-exact regime as integers, in every mode.
-	switch bk {
-	case densifyFull:
-		// PARTITIONED full mode has a streaming quirk the materialized grid model cannot reproduce: a
-		// partition first seen after the global min is established is tracked at globalMin-step, so the
-		// finish pass regenerates the WHOLE global grid for it — duplicating that partition's own on-grid
-		// real docs (real + generated at the same value). Reproducing it needs a faithful per-partition
-		// state-machine simulation; deferred (docs/issues/densify-modes.md). Non-partitioned full has no such
-		// quirk (its sole partition's min IS the global min).
-		if len(partitionByFields) > 0 {
-			return nil, mongoerr.Unimplemented("$densify partitioned 'full' bounds")
-		}
-		// Full anchors the grid at the global min via globalMin.decrement (gap-front) / globalMin exact
-		// (finish) — the same path-dependence as explicit bounds — so for NUMERIC mode a non-integer step
-		// (and, at runtime, a non-integer global min) is deferred; integers and fixed-unit dates are
-		// byte-exact (their anchor is invertible).
-		if !haveUnit && densifyNonInteger(step) {
-			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a non-integer (double/decimal) step")
-		}
-		if haveUnit && densifyCalendarUnit(unit) { // non-invertible anchor chain — deferred
-			return nil, mongoerr.Unimplemented("$densify 'full' bounds with a calendar unit (month/quarter/year)")
-		}
-	case densifyExplicit:
-		// Explicit double/decimal numeric bounds: the first grid value is path-dependent (incr(decr(lo)) for
-		// the gap-front path vs lo for the empty/all-below path); integers make these coincide. Deferred.
-		// (Fixed-unit date bounds are invertible, so they proceed.)
-		if !haveUnit && densifyNonInteger(lo) {
-			return nil, mongoerr.Unimplemented("$densify explicit bounds over non-integer (double/decimal) values")
-		}
-		if haveUnit && densifyCalendarUnit(unit) { // non-invertible anchor chain — deferred
-			return nil, mongoerr.Unimplemented("$densify explicit bounds with a calendar unit (month/quarter/year)")
-		}
-	case densifyPartition:
-		// Partition mode anchors the grid at the partition's real min and increments — no rangeStart
-		// decrement, so it is byte-exact for any non-decimal type. A decimal step (or, at runtime, a decimal
-		// min) would diverge by a ULP (ericlagergren — decimal-math-ops.md), so loud-fail decimal here.
-		if !haveUnit && densifyDecimal(step) {
-			return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal step")
-		}
+	// --- mode dispatch. The streaming simulation (stage) handles every mode/type/unit faithfully — including
+	// the data-dependent explicit/full anchor chain (double, calendar, partitioned full). The ONLY deferral
+	// is NumberDecimal: its increment is a ULP off mongod's Intel-BID arithmetic (ericlagergren —
+	// decimal-math-ops.md), so a decimal grid (numeric mode with a decimal step or, at runtime, a decimal
+	// anchor) loud-fails. A decimal step under a date unit is fine (the grid is dates; the step is just a
+	// long), and a decimal real value under explicit numeric bounds is fine (it only passes through — the
+	// grid is anchored at the integer/double bound, not the value).
+	if !haveUnit && densifyDecimal(step) {
+		return nil, mongoerr.Unimplemented("$densify with a decimal step")
+	}
+	if bk == densifyExplicit && densifyDecimal(lo) { // 5876900 ⇒ hi/step also decimal
+		return nil, mongoerr.Unimplemented("$densify explicit bounds over a decimal value")
 	}
 
 	ex := &densifyExec{field: fieldPath, partitions: partitionByFields, step: step, unit: unit, boundsKind: bk, lo: lo, hi: hi}
@@ -311,17 +272,6 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 			"The bounds in a range statement must be the string 'full', 'partition', or an ascending array of two numbers or two dates")
 	}
 	return step, unit, haveUnit, bk, lo, hi, nil
-}
-
-// densifyCalendarUnit reports whether unit is a variable-length (calendar) time unit, whose dateAdd is not
-// invertible — so the explicit/full anchor chain incr(decr(anchor)) diverges from `anchor`. The
-// fixed-duration units (week and smaller) are pure millisecond arithmetic and thus invertible.
-func densifyCalendarUnit(unit string) bool {
-	switch unit {
-	case "year", "quarter", "month":
-		return true
-	}
-	return false
 }
 
 // densifyGetField reads the densify field's value from a decoded document along the path, WITHOUT array
@@ -582,7 +532,7 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 				return nil, mongoerr.New(mongoerr.CodeDensifyFieldType, "Densify field type must be numeric or a date")
 			}
 		}
-		if ex.boundsKind != densifyExplicit && densifyDecimal(fv) {
+		if ex.unit == "" && ex.boundsKind != densifyExplicit && densifyDecimal(fv) {
 			// partition/full anchor the grid at a real value; a decimal anchor diverges by a ULP (decimal-math-ops.md).
 			return nil, mongoerr.Unimplemented("$densify 'partition'/'full' bounds with a decimal densify value")
 		}
@@ -670,16 +620,8 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 }
 
 // densifyDecimal reports whether v is a NumberDecimal (whose increment would be a ULP off mongod's
-// Intel-BID arithmetic via ericlagergren — decimal-math-ops.md).
+// Intel-BID arithmetic via ericlagergren — decimal-math-ops.md), the one deferred grid type.
 func densifyDecimal(v value.Value) bool { return v.Type() == value.TypeDecimal128 }
-
-// densifyNonInteger reports whether v is double- or decimal-TYPED — the deferred explicit/'full' grid-anchor
-// types whose decrement/increment first value is path-dependent for non-integers (integers make
-// incr(decr(x)) == x).
-func densifyNonInteger(v value.Value) bool {
-	t := v.Type()
-	return t == value.TypeDouble || t == value.TypeDecimal128
-}
 
 // densifyNullish reports whether v is missing, null, or undefined (Value::nullish — the densify
 // pass-through predicate; distinct from this package's match-key isNullish, which excludes missing and
