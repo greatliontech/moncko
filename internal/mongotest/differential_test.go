@@ -6628,6 +6628,86 @@ func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
 	compareResults(t, oracle, moncko)
 }
 
+// TestDiffProjectRawStateAcrossStageBoundaries audits the raw-backed side of the same stage-boundary
+// contract: true pass-through stages preserve raw fast-path state, while stages that mutate the input
+// document materialize before a later duplicate-field projection.
+func TestDiffProjectRawStateAcrossStageBoundaries(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	markedDoc := func(n int32) *value.Document {
+		d := value.NewDocument()
+		d.Set("n", value.Int32(n))
+		return d
+	}
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	mainDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Set("start", value.Int32(1))
+		d.Set("v", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", markedDoc(1))
+		bdoc.Append("x", markedDoc(2))
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		arrDoc := value.NewDocument()
+		arrDoc.Set("x", markedDoc(1))
+		arrDoc.Append("x", markedDoc(2))
+		arrDoc.Set("z", value.Int32(1))
+		d.Set("arr", value.Array{arrDoc})
+		return rawDoc(d)
+	}
+	foreignDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(10))
+		d.Set("a", value.Int32(1))
+		d.Set("v", value.Int32(1))
+		return rawDoc(d)
+	}
+	cases := []struct {
+		name  string
+		stage bson.D
+		unset string
+	}{
+		{"match", bD(bE("$match", bD(bE("a", int32(1))))), "b.x"},
+		{"sort", bD(bE("$sort", bD(bE("_id", int32(1))))), "b.x"},
+		{"limit", bD(bE("$limit", int32(1))), "b.x"},
+		{"skip-zero", bD(bE("$skip", int32(0))), "b.x"},
+		{"sample", bD(bE("$sample", bD(bE("size", int32(1))))), "b.x"},
+		{"redact-keep", bD(bE("$redact", "$$KEEP")), "b.x"},
+		{"unwind-array", bD(bE("$unwind", "$arr")), "arr.x"},
+		{"lookup", bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "a"), bE("as", "joined")))), "b.x"},
+		{"lookup-pipeline", bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("aa", "$a"))), bE("pipeline", bson.A{bD(bE("$match", bD(bE("$expr", bD(bE("$eq", bson.A{"$a", "$$aa"}))))))}), bE("as", "joined")))), "b.x"},
+		{"graphLookup", bD(bE("$graphLookup", bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("connectToField", "v"), bE("as", "g")))), "b.x"},
+		{"setWindowFields", bD(bE("$setWindowFields", bD(bE("sortBy", bD(bE("_id", int32(1)))), bE("output", bD(bE("n", bD(bE("$count", bD())))))))), "b.x"},
+		{"fill", bD(bE("$fill", bD(bE("output", bD(bE("c", bD(bE("value", int32(1))))))))), "b.x"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, main)
+			clearColl(t, b, foreign)
+			insertBoth(t, b, main, []bson.Raw{mainDoc()})
+			insertBoth(t, b, foreign, []bson.Raw{foreignDoc()})
+			cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{
+				c.stage,
+				bD(bE("$unset", c.unset)),
+			}), bE("cursor", bD()))
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
+}
+
 // TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences pins that inclusion projection's
 // projected-field count applies on the materialized path too, not only on the raw BSON fast path.
 func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T) {

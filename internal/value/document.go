@@ -47,6 +47,7 @@ func (d *Document) Get(key string) (Value, bool) {
 // otherwise appends. A Missing val is a tombstone — it reserves/keeps the position but is dropped by
 // ToRaw. This is the $set/$addFields field-order semantics (architecture §2.3).
 func (d *Document) Set(key string, val Value) {
+	d.materialized = true
 	for i := range d.fields {
 		if d.fields[i].key == key {
 			d.fields[i].val = val
@@ -93,6 +94,14 @@ func (d *Document) SetProjectedOccurrence(key string, occurrence int, val Value)
 // Remove deletes the first field named key — its slot and all — reporting whether it existed. This is
 // the storage-level delete primitive; callers that need all duplicates gone must call it repeatedly.
 func (d *Document) Remove(key string) bool {
+	removed := d.removeFirst(key)
+	if removed {
+		d.materialized = true
+	}
+	return removed
+}
+
+func (d *Document) removeFirst(key string) bool {
 	for i := range d.fields {
 		if d.fields[i].key == key {
 			d.fields = append(d.fields[:i], d.fields[i+1:]...)
@@ -107,7 +116,7 @@ func (d *Document) Remove(key string) bool {
 // occurrences for that name because the cached missing value is observed by every duplicate.
 func (d *Document) RemoveProjected(key string) bool {
 	if !d.materialized {
-		return d.Remove(key)
+		return d.removeFirst(key)
 	}
 	out := d.fields[:0]
 	removed := false
