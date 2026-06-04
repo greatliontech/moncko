@@ -51,14 +51,15 @@ const (
 	CodeModByZeroDecimal Code = 5733415 // can't $mod by zero (a NumberDecimal operand is present)
 
 	// aggregation pipeline (pipeline.md; document_source*.cpp).
-	CodeStageOneField    Code = 16435 // a pipeline stage spec must contain exactly one field
-	CodeUnknownStage     Code = 40324 // unrecognized pipeline stage name (aggregate lite-parser path)
-	CodeSkipNegative     Code = 15956 // argument to $skip cannot be negative
-	CodeLimitNotPositive Code = 15958 // the $limit must be positive
-	CodeCountFieldType   Code = 40156 // $count field must be a non-empty string
-	CodeCountFieldDollar Code = 40158 // $count field cannot be $-prefixed
-	CodeCountFieldNul    Code = 40159 // $count field cannot contain a NUL
-	CodeCountFieldDot    Code = 40160 // $count field cannot contain '.'
+	CodeStageOneField     Code = 16435 // a pipeline stage spec must contain exactly one field
+	CodeLiteStageOneField Code = 40323 // lite parser: a pipeline stage spec must contain exactly one field
+	CodeUnknownStage      Code = 40324 // unrecognized pipeline stage name (aggregate lite-parser path)
+	CodeSkipNegative      Code = 15956 // argument to $skip cannot be negative
+	CodeLimitNotPositive  Code = 15958 // the $limit must be positive
+	CodeCountFieldType    Code = 40156 // $count field must be a non-empty string
+	CodeCountFieldDollar  Code = 40158 // $count field cannot be $-prefixed
+	CodeCountFieldNul     Code = 40159 // $count field cannot contain a NUL
+	CodeCountFieldDot     Code = 40160 // $count field cannot contain '.'
 
 	// $addFields/$set (+ the shared projection-spec validator — add_fields_projection_executor.cpp,
 	// document_source_add_fields.cpp).
@@ -66,6 +67,8 @@ const (
 	CodeProjectPathConflict  Code = 40176 // specification contains two conflicting paths (e.g. 'a' and 'a.b')
 	CodeProjectExprOneField  Code = 40181 // an expression specification must contain exactly one field
 	CodeProjectDottedSubObj  Code = 40183 // cannot use a dotted field name in a sub-object
+	CodeFieldPathEmptyPath   Code = 40352 // FieldPath cannot be constructed with empty string
+	CodeFieldPathEndDot      Code = 40353 // FieldPath must not end with a '.'
 	CodeFieldPathEmpty       Code = 15998 // FieldPath field names may not be empty strings
 	CodeFieldPathDollar      Code = 16410 // FieldPath field names may not start with '$'
 	CodeFieldPathNul         Code = 16411 // FieldPath field names may not contain '\0'
@@ -225,7 +228,9 @@ const (
 	CodeMergeModeCombo       Code = 51181   // unsupported whenMatched/whenNotMatched combination (parse path)
 	CodeMergeLetReservedNew  Code = 51273   // 'let' may not redefine 'new' other than $$ROOT
 	CodeMergeLetNonPipeline  Code = 51199   // 'let' requires a pipeline whenMatched mode
+	CodeMergeOnNoIndex       Code = 51183   // $merge 'on' fields must have a supporting unique index
 	CodeMergeOnFieldBad      Code = 51132   // an 'on' field is missing/null/undefined/array in an output doc
+	CodeMergeOnFieldArray    Code = 51185   // an 'on' field is an array in an output doc
 	// $merge whenNotMatched:fail with no match is CodeMergeStageNoMatchingDocument (13113); whenMatched:fail
 	// with a match surfaces as CodeDuplicateKey (11000) — both in codes.go.
 

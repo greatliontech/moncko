@@ -52,9 +52,9 @@ func (d *Dispatcher) createIndexes(req *wire.Request) (bson.D, error) {
 }
 
 // parseIndexSpec validates one index specification {key, name, v?} and normalizes it into a
-// store.IndexSpec. key and name are required (FailedToParse, mirroring index_key_validate.cpp); any
-// option beyond key/name/v is loud-unimplemented (defined, not silently accepted — e.g. a unique index
-// would change insert behaviour, so it is not accepted until enforced).
+// store.IndexSpec. key and name are required (FailedToParse, mirroring index_key_validate.cpp); unique
+// is accepted because the store enforces it; any option beyond key/name/v/unique is loud-unimplemented
+// rather than silently accepted.
 func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 	doc, ok := rv.DocumentOK()
 	if !ok {

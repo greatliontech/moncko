@@ -675,6 +675,28 @@ func (s *Store) ListIndexes(ns string) ([]bson.Raw, bool) {
 	return out, true
 }
 
+// HasSupportingUniqueIndexFor reports whether ns has a ready, non-partial unique index whose key
+// pattern's field names are exactly fields, ignoring order. The implicit {_id:1} index supports only
+// the singleton _id key, even when the collection does not yet exist; secondary indexes are metadata in
+// moncko, so every stored unique index is ready, non-partial, and default-collation.
+func (s *Store) HasSupportingUniqueIndexFor(ns string, fields []string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(fields) == 1 && fields[0] == "_id" {
+		return true
+	}
+	coll := s.collForRead(ns)
+	if coll == nil {
+		return false
+	}
+	for _, ix := range coll.indexes {
+		if ix.unique && keyPatternNamesExactFields(ix.key, fields) {
+			return true
+		}
+	}
+	return false
+}
+
 // HintMatchesIndex reports whether a query hint resolves to an existing index for ns: an index NAME
 // (string, incl. the implicit "_id_"), the {$natural: ±1} scan hint, the _id key {_id: 1}, or an exact
 // key-pattern (document) match against a secondary index. A hint over a non-existent collection is
@@ -768,6 +790,33 @@ func (c *collection) indexByKey(key bson.Raw) int {
 		}
 	}
 	return -1
+}
+
+func keyPatternNamesExactFields(key bson.Raw, fields []string) bool {
+	elems, err := key.Elements()
+	if err != nil || len(elems) != len(fields) {
+		return false
+	}
+	want := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		want[f] = true
+	}
+	for _, e := range elems {
+		if strings.HasPrefix(e.Key(), "$") || !isNumericKeyComponent(e.Value()) || !want[e.Key()] {
+			return false
+		}
+		delete(want, e.Key())
+	}
+	return len(want) == 0
+}
+
+func isNumericKeyComponent(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeDouble, bson.TypeInt32, bson.TypeInt64, bson.TypeDecimal128:
+		return true
+	default:
+		return false
+	}
 }
 
 // indexKeyTuples generates a document's deduplicated SET of key tuples for an index's key pattern via the
