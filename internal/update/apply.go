@@ -542,7 +542,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 	case modInc:
 		// arithmetic_node.cpp: $inc on a missing field sets it to the increment; on an existing numeric
 		// field it adds (commutatively); a non-numeric field is a TypeMismatch. nModified follows the
-		// store's byte comparison (a $inc by 0 that preserves the type is a no-op).
+		// SafeNum identity comparison (a decimal NaN over NaN is still a modification).
 		cur, found := getPath(doc, path)
 		if !found {
 			return setPath(doc, path, m.arg)

@@ -83,6 +83,21 @@ func TestDecimalArithSpecials(t *testing.T) {
 	}
 }
 
+func TestIdenticalDecimal(t *testing.T) {
+	if !Identical(decLit("1.0"), decLit("1")) {
+		t.Errorf("decimal cohorts with the same numeric value should be identical")
+	}
+	if !Identical(decLit("-0"), decLit("0")) {
+		t.Errorf("decimal -0 and +0 should be identical")
+	}
+	if Identical(decLit("NaN"), decLit("NaN")) {
+		t.Errorf("decimal NaN should not be identical to itself")
+	}
+	if Identical(decLit("1"), Int32(1)) {
+		t.Errorf("different numeric types should not be identical")
+	}
+}
+
 func TestNumberToMs(t *testing.T) {
 	cases := []struct {
 		name string

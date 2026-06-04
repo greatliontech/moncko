@@ -4781,13 +4781,12 @@ func TestDiffSortParallelArrays(t *testing.T) {
 
 // --- update arithmetic ($inc/$mul) differential ---
 //
-// A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares the stored
-// decimal128 BYTES, and moncko's value-exact (big.Rat) decimal arithmetic does not reproduce mongod's
-// IEEE cohort/exponent — so decimal $inc/$mul byte-parity is a distinct gap (docs/issues/
-// decimal-update-bytes.md) and decimal is kept out of this corpus. int/long/double results ARE
-// byte-exact and are compared as such; a non-numeric field (string/bool/date/null) is a TypeMismatch
-// (14) write error, a missing field is created (= increment, or factor×0). Dates appear as a non-numeric
-// field (→ error), not as a date-arithmetic operand ($inc/$mul are pure numeric).
+// A non-decimal numeric corpus: $inc/$mul STORE their result, so the differential compares result bytes.
+// int/long/double results are byte-exact and are compared here; decimal update arithmetic is covered by
+// the focused TestDiffUpdateArithDecimalRapid below, which avoids the double→decimal coercion byte gap.
+// A non-numeric field (string/bool/date/null) is a TypeMismatch (14) write error, a missing field is
+// created (= increment, or factor×0). Dates appear as a non-numeric field (→ error), not as a date-
+// arithmetic operand ($inc/$mul are pure numeric).
 
 // genIncScalar draws an update-arithmetic corpus field: int/long/double (numeric → computed), or a
 // non-numeric (string/bool/date/null → TypeMismatch). No decimal (see above).
@@ -4867,6 +4866,86 @@ func TestDiffUpdateArithRapid(t *testing.T) {
 		} else {
 			filter = genFilter(t, 3)
 			multi = rapid.Bool().Draw(t, "multi")
+		}
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
+	})
+}
+
+// genDecIncScalar draws a decimal-update corpus field. Doubles are excluded: double→decimal coercion has
+// a non-contractual NaN payload/cohort boundary, while decimal/int/long operands are byte-comparable.
+func genDecIncScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "dikind") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "didec")
+	case 4:
+		return value.Int32(int32(rapid.IntRange(-1000, 1000).Draw(t, "dii32")))
+	case 5:
+		return value.Int64(int64(rapid.IntRange(-100000, 100000).Draw(t, "dii64")))
+	case 6:
+		return value.Str(rapid.SampledFrom([]string{"x", "5"}).Draw(t, "distr"))
+	default:
+		return value.Null{}
+	}
+}
+
+func genDecIncDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b", "c"} {
+		if rapid.IntRange(0, 5).Draw(t, "dip_"+f) != 0 {
+			d.Set(f, genDecIncScalar(t))
+		}
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func genDecNumConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "dnc") {
+	case 0, 1, 2:
+		d := rapid.SampledFrom(decimalSamples).Draw(t, "dncdec").(value.Decimal)
+		return bson.NewDecimal128(d.H, d.L)
+	case 3:
+		return int32(rapid.IntRange(-1000, 1000).Draw(t, "dnci32"))
+	case 4:
+		return int64(rapid.IntRange(-100000, 100000).Draw(t, "dnci64"))
+	default:
+		d := dmDec("0").(value.Decimal)
+		return bson.NewDecimal128(d.H, d.L)
+	}
+}
+
+func genDecIncUpdate(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$inc", "$mul"}).Draw(t, "diop")
+	path := rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "dipath")
+	return bD(bE(op, bD(bE(path, genDecNumConst(t)))))
+}
+
+// TestDiffUpdateArithDecimalRapid: random $inc/$mul with decimal/int/long operands must agree with the
+// oracle on nModified and on the stored result bytes. This pins SafeNum::isIdentical's decimal rule:
+// decimal cohorts compare by numeric value, but decimal NaN is not identical to itself.
+func TestDiffUpdateArithDecimalRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "dndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genDecIncDoc(t, i)
+		}
+		u := genDecIncUpdate(t)
+		var filter bson.D
+		var multi, upsert bool
+		if rapid.IntRange(0, 3).Draw(t, "dupsert") == 0 {
+			filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "dupid")))
+			upsert = true
+		} else {
+			filter = genFilter(t, 3)
+			multi = rapid.Bool().Draw(t, "dmulti")
 		}
 		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
 	})

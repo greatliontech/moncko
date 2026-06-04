@@ -1,6 +1,6 @@
-# Residual decimal128 byte gaps ($mod cohort, double→decimal coercion, $inc/$mul modified-count)
+# Residual decimal128 byte gaps ($mod cohort, double→decimal coercion)
 
-Lands: when the remaining decimal byte/semantics gaps below are closed
+Lands: when the remaining decimal byte gaps below are closed
 
 ## Resolved: +, −, ×, ÷ are byte-exact
 
@@ -12,6 +12,13 @@ quotient up to the IEEE preferred scale (`exp(a)−exp(b)`), since ericlagergren
 form (e.g. `1.50/1` → `"1.50"`, not `"1.5"`). `TestDiffDecimalArithBytesRapid` byte-verifies this in
 `$project` over decimal/int operands. `$inc`/`$mul` reuse the same `SafeAdd`/`SafeMul`→`decBinAdd`/
 `decBinMul`, so their stored result bytes are byte-exact too.
+
+## Resolved: decimal `$inc`/`$mul` modified-count
+
+`value.Identical` now mirrors `SafeNum::isIdentical` for Decimal128: same decimal type, numeric equality
+by value/cohort-insensitive compare, and NaN not identical to itself. `TestDiffUpdateArithDecimalRapid`
+byte-verifies decimal/int/long `$inc`/`$mul` results and `nModified` against the oracle while still
+excluding the double→decimal coercion gap below.
 
 ## Remaining gaps
 
@@ -27,14 +34,8 @@ form (e.g. `1.50/1` → `"1.50"`, not `"1.5"`). `TestDiffDecimalArithBytesRapid`
    byte-compared (their VALUE is covered by `TestDiffArithmeticRapid`); the byte tests use decimal/int
    operands only.
 
-3. **decimal `$inc`/`$mul` modified-count.** `value.Identical` (codec.go) falls back to byte equality
-   for decimal, so a decimal-NaN `$inc 0` is reported unmodified (`nModified=0`), but mongod's
-   `SafeNum::isIdentical` treats NaN as non-identical → modified. (Pre-existing; surfaced when decimal
-   is allowed through `$inc`/`$mul`. To close: make `Identical` treat decimal NaN as non-identical, like
-   double, then add decimal to the `$inc`/`$mul` byte generator.)
-
 ## References
 
 - `internal/value/decimal_arith.go` (ericlagergren `+−×÷`; `decBinMod`/`decFromRat` on math/big).
-- `internal/value/codec.go` (`Identical` — decimal modified-count fallback).
+- `internal/value/codec.go` (`Identical` — SafeNum identity, including Decimal128).
 - mongo v8.0 `src/mongo/platform/decimal128.cpp` (Intel BID; preferred-exponent + fmod).

@@ -323,8 +323,8 @@ func (s *Store) RenameCollection(from, to string, dropTarget bool) *mongoerr.Com
 	return nil
 }
 
-// UpdateResult reports an update's outcome: documents matched, documents modified (whose stored bytes
-// changed), and — on an upsert insert — the _id of the inserted document.
+// UpdateResult reports an update's outcome: documents matched, documents the update layer reports as
+// modified, and — on an upsert insert — the _id of the inserted document.
 type UpdateResult struct {
 	Matched    int
 	Modified   int
@@ -332,11 +332,10 @@ type UpdateResult struct {
 }
 
 // Update applies apply to documents in ns matched by pred — every match if multi, else the first.
-// apply mutates a decoded copy; the document is re-encoded and stored, and counts as modified iff its
-// stored bytes change (the codec round-trips byte-exact, so a no-op update keeps the original bytes,
-// matching mongod's nModified). With upsert and no match, the document built by mkInsert is inserted
-// (its _id generated like a normal insert). Matching, mutation, and the upsert are atomic under the
-// write lock.
+// apply mutates a decoded copy; the apply layer decides whether mongod would count the document as
+// modified (byte-equality for stored-value ops, SafeNum identity for update arithmetic). With upsert and
+// no match, the document built by mkInsert is inserted (its _id generated like a normal insert). Matching,
+// mutation, and the upsert are atomic under the write lock.
 // replacementRaw, when non-nil, is the raw replacement document for a replacement-style update: nModified
 // then follows mongod's object_replace_executor noop rule (binaryEqual(original, replacement)) rather
 // than the operator rule (the re-encoded document differs from the original), so a replacement that
