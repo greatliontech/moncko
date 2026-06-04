@@ -1652,11 +1652,13 @@ func bucketID(raw bson.Raw) value.Value {
 // and divides it into 'buckets' buckets of ≈ round(n/buckets) documents each (the last bucket takes the
 // remainder), emitting one document per bucket {_id: {min, max}, …output}. A bucket boundary never
 // splits equal groupBy values (they are absorbed into the earlier bucket); a bucket's max is the next
-// bucket's min (exclusive), or the actual max for the last bucket. Missing groupBy is treated as null
-// (as in $group). groupBy must be a $-path/expression (40239); buckets a positive (40243) integral
-// (40242) number (40241); output an object (40244); groupBy+buckets required (40246); unknown option
-// 40245; spec an object (40240). The 'granularity' option (preferred-number rounding) is
-// loud-unimplemented (docs/issues/bucketauto-granularity.md).
+// bucket's min (exclusive), or the actual max for the last bucket. With granularity, min/max boundaries
+// are rounded through MongoDB's GranularityRounder series and newly in-range values are absorbed into
+// the current bucket. Missing groupBy is treated as null (as in $group), except granularity requires the
+// raw groupBy key to be numeric, non-NaN, and non-negative (40258/40259/40260). groupBy must be a
+// $-path/expression (40239); buckets a positive (40243) integral (40242) number (40241); output an
+// object (40244); groupBy+buckets required (40246); unknown option 40245; spec an object (40240);
+// granularity a known string (40261/40257).
 func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
@@ -1667,6 +1669,7 @@ func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	var buckets int
 	var haveGroupBy, haveBuckets bool
 	var accs []groupAcc
+	var rounder bucketAutoRounder
 	for _, e := range elems {
 		switch e.Key() {
 		case "groupBy":
@@ -1702,7 +1705,15 @@ func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 				accs = append(accs, a)
 			}
 		case "granularity":
-			return nil, mongoerr.Unimplemented("$bucketAuto 'granularity'")
+			gv, derr := value.Decode(e.Value())
+			if derr != nil {
+				return nil, mongoerr.Internal("decode $bucketAuto granularity: " + derr.Error())
+			}
+			r, err := parseBucketAutoGranularity(gv)
+			if err != nil {
+				return nil, err
+			}
+			rounder = r
 		default:
 			return nil, mongoerr.Newf(mongoerr.CodeBucketAutoUnknownArg, "Unrecognized option to $bucketAuto: %s", e.Key())
 		}
@@ -1735,6 +1746,11 @@ func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 			if kerr != nil {
 				return nil, kerr
 			}
+			if rounder != nil {
+				if err := validateBucketAutoGranularityKey(k); err != nil {
+					return nil, err
+				}
+			}
 			if value.IsMissing(k) {
 				k = value.Null{} // missing groupBy is grouped as null (as in $group)
 			}
@@ -1750,19 +1766,43 @@ func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 		if approx < 1 {
 			approx = 1
 		}
+		var previousMax value.Value
 		for i, bucketNum := 0, 0; i < n; bucketNum++ {
 			isLast := bucketNum == buckets-1
 			bmin := pairs[i].key
+			if rounder != nil {
+				if previousMax != nil {
+					bmin = previousMax
+				} else {
+					bmin = rounder.roundDown(pairs[i].key)
+				}
+			}
 			end := i + approx
 			if isLast || end > n {
 				end = n
 			}
-			for end < n && value.Compare(pairs[end].key, pairs[end-1].key) == 0 {
-				end++ // never split equal groupBy values across a boundary
-			}
-			bmax := pairs[end-1].key // last bucket: inclusive actual max
-			if end < n {
-				bmax = pairs[end].key // otherwise the next bucket's (exclusive) min
+			actualMax := pairs[end-1].key
+			var bmax value.Value
+			if rounder != nil {
+				boundary := rounder.roundUp(actualMax)
+				for end < n && (value.Compare(boundary, pairs[end].key) > 0 || value.Compare(actualMax, pairs[end].key) == 0) {
+					actualMax = pairs[end].key
+					end++
+				}
+				if value.CoerceToDouble(boundary) == 0 && end < n {
+					bmax = rounder.roundDown(pairs[end].key)
+				} else {
+					bmax = boundary
+				}
+			} else {
+				for end < n && value.Compare(pairs[end].key, actualMax) == 0 {
+					actualMax = pairs[end].key
+					end++ // never split equal groupBy values across a boundary
+				}
+				bmax = actualMax // last bucket: inclusive actual max
+				if end < n {
+					bmax = pairs[end].key // otherwise the next bucket's (exclusive) min
+				}
 			}
 			bdocs := make([]*value.Document, end-i)
 			for j := i; j < end; j++ {
@@ -1785,6 +1825,7 @@ func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 				return nil, mongoerr.Internal("encode $bucketAuto output: " + rerr.Error())
 			}
 			out = append(out, rb)
+			previousMax = bmax
 			i = end
 		}
 		return out, nil

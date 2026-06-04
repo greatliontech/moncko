@@ -165,16 +165,21 @@ const (
 	CodeBucketSpecObject       Code = 40201 // the $bucket argument must be an object
 	CodeBucketGroupByType      Code = 40202 // 'groupBy' must be a $-prefixed path or an expression
 
-	// $bucketAuto (document_source_bucket_auto.cpp). The data-dependent boundary computation; the
-	// optional 'granularity' (preferred-number rounding) is loud-unimplemented.
-	CodeBucketAutoGroupByType Code = 40239 // 'groupBy' must be a $-prefixed path or an expression
-	CodeBucketAutoSpecObject  Code = 40240 // the $bucketAuto argument must be an object
-	CodeBucketAutoBucketsNum  Code = 40241 // 'buckets' must be a numeric value
-	CodeBucketAutoBucketsInt  Code = 40242 // 'buckets' must be a 32-bit integer
-	CodeBucketAutoBucketsPos  Code = 40243 // 'buckets' must be greater than 0
-	CodeBucketAutoOutputObj   Code = 40244 // 'output' must be an object
-	CodeBucketAutoUnknownArg  Code = 40245 // unrecognized option to $bucketAuto
-	CodeBucketAutoMissing     Code = 40246 // $bucketAuto requires 'groupBy' and 'buckets'
+	// $bucketAuto (document_source_bucket_auto.cpp + granularity_rounder*.cpp). The stage sorts by
+	// groupBy, splits data-dependent buckets, and optionally rounds boundaries with a named granularity.
+	CodeBucketAutoGroupByType     Code = 40239 // 'groupBy' must be a $-prefixed path or an expression
+	CodeBucketAutoSpecObject      Code = 40240 // the $bucketAuto argument must be an object
+	CodeBucketAutoBucketsNum      Code = 40241 // 'buckets' must be a numeric value
+	CodeBucketAutoBucketsInt      Code = 40242 // 'buckets' must be a 32-bit integer
+	CodeBucketAutoBucketsPos      Code = 40243 // 'buckets' must be greater than 0
+	CodeBucketAutoOutputObj       Code = 40244 // 'output' must be an object
+	CodeBucketAutoUnknownArg      Code = 40245 // unrecognized option to $bucketAuto
+	CodeBucketAutoMissing         Code = 40246 // $bucketAuto requires 'groupBy' and 'buckets'
+	CodeBucketAutoBadGranularity  Code = 40257 // unknown granularity name
+	CodeBucketAutoGranNonNumeric  Code = 40258 // granularity requires numeric groupBy keys
+	CodeBucketAutoGranNaN         Code = 40259 // granularity rejects NaN groupBy keys
+	CodeBucketAutoGranNegative    Code = 40260 // granularity requires non-negative groupBy keys
+	CodeBucketAutoGranularityType Code = 40261 // 'granularity' must be a string
 
 	// $graphLookup (document_source_graph_lookup.cpp). A per-input-document breadth-first transitive
 	// closure over the foreign collection. The spec-not-object / missing-or-non-string 'from' / invalid

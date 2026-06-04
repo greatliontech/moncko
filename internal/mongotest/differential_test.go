@@ -11069,8 +11069,7 @@ func TestDiffBucketRapid(t *testing.T) {
 // tie never splits a bucket — equal values are absorbed together, so bucket membership is fixed by the
 // key); the output accumulators are order-INDEPENDENT ($sum/$avg/$min/$max/count), so the result is
 // deterministic even though the doc order within a tied key is not. ($push/$first/$last would need
-// distinct keys; granularity is loud-unimplemented — docs/issues/bucketauto-granularity.md.) Covers the
-// parse errors 40239-40246. ---
+// distinct keys.) Covers the parse errors 40239-40246 plus granularity parse errors 40257/40261. ---
 
 func genBucketAutoDoc(t *rapid.T, id int) bson.Raw {
 	d := bD(bE("_id", int32(id)))
@@ -11103,6 +11102,8 @@ func genBucketAutoSpec(t *rapid.T) any {
 			bD(bE("$bucketAuto", bD(bE("buckets", int32(2))))),                                              // missing groupBy → 40246
 			bD(bE("$bucketAuto", bD(bE("groupBy", "$v")))),                                                  // missing buckets → 40246
 			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("bad", int32(1))))),    // unknown option → 40245
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("granularity", int32(1))))),
+			bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("granularity", "BAD")))),
 		}).Draw(t, "babad")
 	}
 	inner := bD(bE("groupBy", "$v"), bE("buckets", int32(rapid.IntRange(1, 4).Draw(t, "babuckets"))))
@@ -11135,6 +11136,213 @@ func TestDiffBucketAutoRapid(t *testing.T) {
 			insertBoth(t, b, coll, docs)
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{genBucketAutoSpec(t)}), bE("cursor", bD()))
+		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	})
+}
+
+func bucketAutoRaw(id int, v any) bson.Raw {
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("v", v), bE("w", int32(id+1))))
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func bucketAutoMissingRaw(id int) bson.Raw {
+	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("w", int32(id+1))))
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+func bucketAutoDocs(vals ...any) []bson.Raw {
+	docs := make([]bson.Raw, len(vals))
+	for i, v := range vals {
+		docs[i] = bucketAutoRaw(i, v)
+	}
+	return docs
+}
+
+func bucketAutoGranularitySpec(buckets int32, granularity string) bson.D {
+	return bD(bE("$bucketAuto", bD(
+		bE("groupBy", "$v"),
+		bE("buckets", buckets),
+		bE("granularity", granularity),
+	)))
+}
+
+func compareBucketAutoGranularity(t failer, b *backends, coll string, docs []bson.Raw, stage bson.D) {
+	t.Helper()
+	clearColl(t, b, coll)
+	if len(docs) > 0 {
+		insertBoth(t, b, coll, docs)
+	}
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
+	compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+}
+
+// TestDiffBucketAutoGranularityFocused pins MongoDB's granularity-specific boundary adjustments: rounded
+// maxima, first-min roundDown, absorption under a rounded boundary, zero handling, infinity, data errors,
+// and every registered preferred-number / power-of-two rounder name.
+func TestDiffBucketAutoGranularityFocused(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+
+	type bucketAutoGranularityCase struct {
+		name  string
+		docs  []bson.Raw
+		stage bson.D
+	}
+	cases := []bucketAutoGranularityCase{
+		{
+			name:  "round max",
+			docs:  bucketAutoDocs(int32(24), int32(15), int32(30), int32(50), int32(0)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "round first min",
+			docs:  bucketAutoDocs(int32(24), int32(15), int32(30), int32(50), int32(1)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "absorb rounded range",
+			docs:  bucketAutoDocs(int32(0), int32(5), int32(10), int32(15), int32(30)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "all zero",
+			docs:  bucketAutoDocs(int32(0), int32(0), int32(0), int32(0)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "infinity",
+			docs:  bucketAutoDocs(int32(1), math.Inf(1), math.Inf(1), math.Inf(1)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "powers of two",
+			docs:  bucketAutoDocs(0.1, 0.2, 0.3, 1.5, 3.6),
+			stage: bucketAutoGranularitySpec(2, "POWERSOF2"),
+		},
+		{
+			name: "decimal preferred",
+			docs: bucketAutoDocs(
+				bsonDecimal("1"), bsonDecimal("15"), bsonDecimal("24"), bsonDecimal("30"), bsonDecimal("50"),
+			),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "decimal powers of two",
+			docs:  bucketAutoDocs(bsonDecimal("0.12"), bsonDecimal("0.13")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "decimal powers exact",
+			docs:  bucketAutoDocs(bsonDecimal("0.125")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "decimal powers just below",
+			docs:  bucketAutoDocs(bsonDecimal("0.1249999999999999999999999999999999")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "decimal powers just above",
+			docs:  bucketAutoDocs(bsonDecimal("0.2500000000000000000000000000000001")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "decimal powers near one",
+			docs:  bucketAutoDocs(bsonDecimal("1.0000000000000001")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "decimal powers above double range",
+			docs:  bucketAutoDocs(bsonDecimal("1E+6144")),
+			stage: bucketAutoGranularitySpec(1, "POWERSOF2"),
+		},
+		{
+			name:  "NaN error",
+			docs:  bucketAutoDocs(int32(0), math.NaN(), int32(1), int32(1)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "non-numeric error",
+			docs:  bucketAutoDocs(int32(0), "test", int32(1), int32(1)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "negative error",
+			docs:  bucketAutoDocs(int32(0), int32(-1), int32(1), int32(2)),
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "missing error",
+			docs:  []bson.Raw{bucketAutoRaw(0, int32(0)), bucketAutoMissingRaw(1), bucketAutoRaw(2, int32(1))},
+			stage: bucketAutoGranularitySpec(2, "R5"),
+		},
+		{
+			name:  "granularity type error",
+			stage: bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("granularity", int32(1))))),
+		},
+		{
+			name:  "granularity name error",
+			stage: bD(bE("$bucketAuto", bD(bE("groupBy", "$v"), bE("buckets", int32(2)), bE("granularity", "BAD")))),
+		},
+	}
+
+	for _, granularity := range []string{"R5", "R10", "R20", "R40", "R80", "1-2-5", "E6", "E12", "E24", "E48", "E96", "E192", "POWERSOF2"} {
+		cases = append(cases, bucketAutoGranularityCase{
+			name:  "registered " + granularity,
+			docs:  bucketAutoDocs(int32(1), int32(2), int32(3), int32(4), int32(5), int32(9)),
+			stage: bucketAutoGranularitySpec(3, granularity),
+		})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compareBucketAutoGranularity(t, b, coll, tc.docs, tc.stage)
+		})
+	}
+}
+
+func genBucketAutoGranularityDoc(t *rapid.T, id int) bson.Raw {
+	base := rapid.IntRange(0, 12).Draw(t, "bagv")
+	switch rapid.IntRange(0, 2).Draw(t, "bagtype") {
+	case 0:
+		return bucketAutoRaw(id, int32(base))
+	case 1:
+		return bucketAutoRaw(id, int64(base))
+	default:
+		frac := 0.25 * float64(rapid.IntRange(0, 3).Draw(t, "bagfrac"))
+		return bucketAutoRaw(id, float64(base)+frac)
+	}
+}
+
+// TestDiffBucketAutoGranularityRapid exercises finite non-negative numeric keys against every registered
+// granularity. The separate focused test covers the non-numeric / NaN / negative error paths.
+func TestDiffBucketAutoGranularityRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	granularities := []string{"R5", "R10", "R20", "R40", "R80", "1-2-5", "E6", "E12", "E24", "E48", "E96", "E192", "POWERSOF2"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(0, 9).Draw(t, "ndocs")
+		if n > 0 {
+			docs := make([]bson.Raw, n)
+			for i := range docs {
+				docs[i] = genBucketAutoGranularityDoc(t, i)
+			}
+			insertBoth(t, b, coll, docs)
+		}
+		stage := bucketAutoGranularitySpec(
+			int32(rapid.IntRange(1, 4).Draw(t, "bagbuckets")),
+			rapid.SampledFrom(granularities).Draw(t, "bagran"),
+		)
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
 }
