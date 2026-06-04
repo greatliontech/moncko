@@ -3,6 +3,8 @@
 *.out
 .DS_Store
 
-# rapid property-test failfiles (transient repro aids; real regressions become explicit tests)
-testdata/rapid/
+# rapid property-test failfiles (transient repro aids; real regressions become explicit tests).
+# **/ so it matches at any depth — the failfiles land next to the test package (internal/.../testdata),
+# not at the repo root, so a root-anchored "testdata/rapid/" would miss them.
+**/testdata/rapid/
 .claude
