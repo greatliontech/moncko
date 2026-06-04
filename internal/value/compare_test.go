@@ -60,6 +60,8 @@ func TestCompareOrder(t *testing.T) {
 		{"oid byte order", ObjectID{0, 0, 1}, ObjectID{0, 0, 2}, -1},
 		{"bindata length first", Binary{0, []byte{1, 2}}, Binary{0, []byte{1, 2, 3}}, -1},
 		{"bindata subtype after length", Binary{0, []byte{9}}, Binary{2, []byte{1}}, -1},
+		{"subtype2 length includes legacy prefix", Binary{2, []byte{}}, Binary{0, []byte{1, 2, 3}}, 1},
+		{"subtype2 equal adjusted length compares subtype", Binary{2, []byte{1}}, Binary{0, []byte{1, 2, 3, 4, 5}}, 1},
 		// array element-wise + prefix
 		{"array elementwise", Array{Int32(1), Int32(2)}, Array{Int32(1), Int32(3)}, -1},
 		{"array prefix shorter first", Array{Int32(1)}, Array{Int32(1), Int32(0)}, -1},

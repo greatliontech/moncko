@@ -31,10 +31,10 @@ const (
 // partitioned-'full' duplicate quirk — across the data-dependent anchor chain that a simpler grid model
 // cannot express.
 //
-// The ONE deferral (loud-fail 115, docs/issues/densify-modes.md): NumberDecimal grids, whose increment is a
-// ULP off mongod's Intel-BID arithmetic (ericlagergren — decimal-math-ops.md). A decimal step, decimal
-// explicit bounds, or a decimal partition/full grid anchor loud-fails; a decimal value merely passing
-// through an integer/double grid (explicit) is fine.
+// The one loud-fail path is NumberDecimal grids, whose increment is a ULP off mongod's Intel-BID
+// arithmetic in the available decimal backend. A decimal step, decimal explicit bounds, or a decimal
+// partition/full grid anchor loud-fails; a decimal value merely passing through an integer/double grid
+// (explicit) is fine.
 type densifyExec struct {
 	field      []string  // densify field path components
 	partitions []string  // partitionByFields (dotted strings); empty = non-partitioned

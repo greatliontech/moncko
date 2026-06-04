@@ -199,17 +199,24 @@ func nextField(d *Document, i int) int {
 	return i
 }
 
-// compareBinary: length, then subtype, then bytes (mongo memcmp semantics). For BinData subtype 2
-// the inner 4-byte length prefix is part of Data (set by the codec — a §2.4 corner), so a subtype-2
-// value sorts after an equal-payload value of another subtype.
+// compareBinary: length, then subtype, then bytes (mongo memcmp semantics). For BinData subtype 2,
+// mongod's length comparison includes the legacy inner 4-byte length prefix even though the Go driver
+// exposes only the payload bytes.
 func compareBinary(l, r Binary) int {
-	if c := cmp.Compare(len(l.Data), len(r.Data)); c != 0 {
+	if c := cmp.Compare(binaryCompareLen(l), binaryCompareLen(r)); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(l.Subtype, r.Subtype); c != 0 {
 		return c
 	}
 	return bytes.Compare(l.Data, r.Data)
+}
+
+func binaryCompareLen(b Binary) int {
+	if b.Subtype == 0x02 {
+		return len(b.Data) + 4
+	}
+	return len(b.Data)
 }
 
 func stringContent(v Value) string {

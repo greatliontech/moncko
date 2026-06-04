@@ -32,11 +32,18 @@ func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit := intVal(req.Body, "limit")
+	limit, _, err := intArg(req.Body, "limit")
+	if err != nil {
+		return nil, err
+	}
 	if limit < 0 {
 		limit = -limit // for counts, limit and -limit mean the same thing (countParseLimit)
 	}
-	docs = skipLimit(docs, intVal(req.Body, "skip"), limit)
+	skip, _, err := intArg(req.Body, "skip")
+	if err != nil {
+		return nil, err
+	}
+	docs = skipLimit(docs, skip, limit)
 	return bson.D{
 		{Key: "n", Value: countN(len(docs))},
 		{Key: "ok", Value: float64(1)},

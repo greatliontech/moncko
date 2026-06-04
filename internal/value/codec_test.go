@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
 
 // TestCodecRoundTripBytes: a BSON document built by the driver decodes into the value model and
@@ -65,6 +66,28 @@ func TestCodecDecimal128RoundTrip(t *testing.T) {
 	raw2, _ := doc.ToRaw()
 	if !bytes.Equal(raw, raw2) {
 		t.Error("decimal byte round-trip mismatch")
+	}
+}
+
+func TestCodecSubtype2BinaryRoundTrip(t *testing.T) {
+	raw := bson.Raw(bsoncore.BuildDocumentFromElements(nil,
+		bsoncore.AppendBinaryElement(nil, "bin", 0x02, []byte{1, 2, 3}),
+	))
+	doc, err := FromRaw(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := doc.Get("bin")
+	bin, ok := v.(Binary)
+	if !ok || bin.Subtype != 0x02 || !bytes.Equal(bin.Data, []byte{1, 2, 3}) {
+		t.Fatalf("decoded bin = %#v (ok=%v), want subtype 2 payload [1 2 3]", v, ok)
+	}
+	roundTrip, err := doc.ToRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(raw, roundTrip) {
+		t.Errorf("subtype 2 binary byte round-trip mismatch:\n raw=%x\n got=%x", []byte(raw), []byte(roundTrip))
 	}
 }
 

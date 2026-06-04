@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -84,9 +85,10 @@ func fatalOp(t failer, op string, err error) {
 // code. (Folding the error channel in is what M.3b's eval-erroring operators — $divide-by-zero, type
 // mismatches — will need; for M.3 it covers $switch-with-no-matching-branch and the parse errors.)
 type findResult struct {
-	docs   []bson.Raw
-	code   int32
-	failed bool
+	docs                []bson.Raw
+	constructedDocPaths []string
+	code                int32
+	failed              bool
 }
 
 // runFind executes a find and projects it to a findResult: the documents, or the command-error code
@@ -137,12 +139,15 @@ func compareResults(t failer, oracle, moncko findResult) {
 	}
 }
 
-// compareResultsLogical is compareResults with field-order-INSENSITIVE document equality (still
-// value-exact and array-order-sensitive). Update results carry server-constructed fields whose order
-// mongod itself does not guarantee (a documented non-contract, testing.md §5), so a $set/upsert that
-// agrees on every field+value but orders them differently is not a divergence.
-func compareResultsLogical(t failer, oracle, moncko findResult) {
+// compareResultsLogical is compareResults with field-order-INSENSITIVE equality for the result document
+// root and any explicitly named constructed document paths (still value-exact and array-order-sensitive).
+// Update/aggregation results carry server-constructed fields whose order mongod itself does not guarantee
+// (a documented non-contract, testing.md §5), so a $set/upsert that agrees on every field+value but
+// orders them differently is not a divergence. Passthrough embedded documents stay byte/order-checked
+// unless their path is named here.
+func compareResultsLogical(t failer, oracle, moncko findResult, constructedDocPaths ...string) {
 	t.Helper()
+	constructedDocPaths = mergeConstructedDocPaths(constructedDocPaths, oracle.constructedDocPaths, moncko.constructedDocPaths)
 	if oracle.failed != moncko.failed {
 		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
 			oracle.failed, oracle.code, moncko.failed, moncko.code)
@@ -159,144 +164,17 @@ func compareResultsLogical(t failer, oracle, moncko findResult) {
 		return
 	}
 	for i := range oracle.docs {
-		if !docLogicalEqual(oracle.docs[i], moncko.docs[i]) {
+		if !docLogicalEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
 			t.Errorf("doc %d differs (field-order-insensitive):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
 		}
 	}
 }
 
-// docLogicalEqual reports whether two BSON documents are equal ignoring FIELD ORDER (recursively into
-// sub-documents), but value-exact for scalars and array-order-sensitive. BSON permits duplicate field
-// names, so values are matched as a multiset per key (and a byte-identical fast path short-circuits the
-// common untouched-document case).
-func docLogicalEqual(a, b bson.Raw) bool { return docEqualBy(a, b, valLogicalEqual) }
-
-// docApproxEqual is docLogicalEqual with a relative tolerance on double-vs-double scalars (for the
-// irrational results of $stdDevPop/$stdDevSamp and the like, whose last-bit rounding is not
-// contractually reproducible across mongod's execution engines); every non-double value is exact.
-func docApproxEqual(a, b bson.Raw) bool { return docEqualBy(a, b, valApproxEqual) }
-
-// docEqualBy is the shared field-order-insensitive (per-key multiset) document comparison, parameterized
-// by the per-value equality used at the leaves. A byte-identical fast path short-circuits the common
-// untouched-document case.
-func docEqualBy(a, b bson.Raw, valEq func(x, y bson.RawValue) bool) bool {
-	if bytes.Equal(a, b) {
-		return true
-	}
-	ae, errA := a.Elements()
-	be, errB := b.Elements()
-	if errA != nil || errB != nil || len(ae) != len(be) {
-		return false
-	}
-	bm := make(map[string][]bson.RawValue, len(be))
-	for _, e := range be {
-		bm[e.Key()] = append(bm[e.Key()], e.Value())
-	}
-	for _, e := range ae {
-		cands := bm[e.Key()]
-		found := -1
-		for i, bv := range cands {
-			if valEq(e.Value(), bv) {
-				found = i
-				break
-			}
-		}
-		if found < 0 {
-			return false
-		}
-		bm[e.Key()] = append(cands[:found], cands[found+1:]...)
-	}
-	return true
-}
-
-func valLogicalEqual(a, b bson.RawValue) bool {
-	if a.Type != b.Type {
-		return false
-	}
-	switch a.Type {
-	case bson.TypeEmbeddedDocument:
-		ad, _ := a.DocumentOK()
-		bd, _ := b.DocumentOK()
-		return docLogicalEqual(bson.Raw(ad), bson.Raw(bd))
-	case bson.TypeArray:
-		aa, _ := a.ArrayOK()
-		ba, _ := b.ArrayOK()
-		ae, errA := bson.Raw(aa).Elements()
-		be, errB := bson.Raw(ba).Elements()
-		if errA != nil || errB != nil || len(ae) != len(be) {
-			return false
-		}
-		for i := range ae { // arrays are order-sensitive
-			if !valLogicalEqual(ae[i].Value(), be[i].Value()) {
-				return false
-			}
-		}
-		return true
-	case bson.TypeDouble:
-		// A NaN double's bit pattern (sign + payload) is NOT contractual: an aggregation that yields NaN
-		// ($sum/$avg/arithmetic over a NaN or Inf+-Inf input) propagates whichever NaN the accumulation
-		// happens to encounter first, and mongod does not guarantee $group accumulates in the input
-		// order — so two NaN results are logically equal regardless of payload (cf. the $convert NaN
-		// precedent). Finite values, ±0, and ±Inf remain byte-exact.
-		x, y := a.Double(), b.Double()
-		if math.IsNaN(x) && math.IsNaN(y) {
-			return true
-		}
-		return bytes.Equal(a.Value, b.Value)
-	default:
-		return bytes.Equal(a.Value, b.Value) // value-exact for scalars
-	}
-}
-
-// valApproxEqual mirrors valLogicalEqual but compares a double against a double with a relative
-// tolerance (1e-9), so an irrational accumulation result that differs by a few ULPs between moncko and
-// mongod is still equal; NaNs are equal to each other. Every other type is compared exactly, recursing
-// through docApproxEqual / arrays so a tolerance applies at any depth.
-func valApproxEqual(a, b bson.RawValue) bool {
-	if a.Type == bson.TypeDouble && b.Type == bson.TypeDouble {
-		x, y := a.Double(), b.Double()
-		if x == y { // exact, including matching ±Inf and +0/-0 (where the tolerance below would be NaN/Inf)
-			return true
-		}
-		if math.IsNaN(x) && math.IsNaN(y) {
-			return true
-		}
-		if math.IsInf(x, 0) || math.IsInf(y, 0) {
-			return false // a non-matching infinity (incl. +Inf vs -Inf, or Inf vs finite) is a real difference
-		}
-		return math.Abs(x-y) <= 1e-9*(1+math.Max(math.Abs(x), math.Abs(y)))
-	}
-	if a.Type != b.Type {
-		return false
-	}
-	switch a.Type {
-	case bson.TypeEmbeddedDocument:
-		ad, _ := a.DocumentOK()
-		bd, _ := b.DocumentOK()
-		return docApproxEqual(bson.Raw(ad), bson.Raw(bd))
-	case bson.TypeArray:
-		aa, _ := a.ArrayOK()
-		ba, _ := b.ArrayOK()
-		ae, errA := bson.Raw(aa).Elements()
-		be, errB := bson.Raw(ba).Elements()
-		if errA != nil || errB != nil || len(ae) != len(be) {
-			return false
-		}
-		for i := range ae { // arrays are order-sensitive
-			if !valApproxEqual(ae[i].Value(), be[i].Value()) {
-				return false
-			}
-		}
-		return true
-	default:
-		return bytes.Equal(a.Value, b.Value)
-	}
-}
-
 // compareResultsApprox is compareResultsLogical with a relative tolerance on double scalars
 // (docApproxEqual) — for accumulators whose result is irrational ($stdDevPop/$stdDevSamp).
-func compareResultsApprox(t failer, oracle, moncko findResult) {
+func compareResultsApprox(t failer, oracle, moncko findResult, constructedDocPaths ...string) {
 	t.Helper()
+	constructedDocPaths = mergeConstructedDocPaths(constructedDocPaths, oracle.constructedDocPaths, moncko.constructedDocPaths)
 	if oracle.failed != moncko.failed {
 		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
 			oracle.failed, oracle.code, moncko.failed, moncko.code)
@@ -313,8 +191,227 @@ func compareResultsApprox(t failer, oracle, moncko findResult) {
 		return
 	}
 	for i := range oracle.docs {
-		if !docApproxEqual(oracle.docs[i], moncko.docs[i]) {
+		if !docApproxEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
 			t.Errorf("doc %d differs (approx):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		}
+	}
+}
+
+func compareUpdatePostState(t failer, oracle, moncko findResult, originals []bson.Raw, constructedDocPaths []string) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("post-update find success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("post-update find error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if len(oracle.docs) != len(moncko.docs) {
+		t.Errorf("post-update result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+		return
+	}
+	originalByID := rawDocsByID(originals)
+	for i := range oracle.docs {
+		if id, ok := rawIDKey(oracle.docs[i]); ok && bytes.Equal(oracle.docs[i], originalByID[id]) {
+			if !bytes.Equal(oracle.docs[i], moncko.docs[i]) {
+				t.Errorf("untouched post-update doc %d differs byte-for-byte:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+			}
+			continue
+		}
+		if !docLogicalEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
+			t.Errorf("post-update doc %d differs:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		}
+	}
+}
+
+func rawDocsByID(docs []bson.Raw) map[string]bson.Raw {
+	out := make(map[string]bson.Raw, len(docs))
+	for _, doc := range docs {
+		id, ok := rawIDKey(doc)
+		if ok {
+			out[id] = doc
+		}
+	}
+	return out
+}
+
+func rawIDKey(doc bson.Raw) (string, bool) {
+	id := doc.Lookup("_id")
+	if id.Type == 0 {
+		return "", false
+	}
+	return string([]byte{byte(id.Type)}) + string(id.Value), true
+}
+
+func mergeConstructedDocPaths(groups ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, group := range groups {
+		for _, path := range group {
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+func constructedDocPathsFromUpdate(u any) []string {
+	switch u := u.(type) {
+	case bson.D:
+		return constructedDocPathsFromUpdateDoc(u)
+	case bson.A:
+		return constructedDocPathsFromPipeline(u)
+	default:
+		return nil
+	}
+}
+
+func constructedDocPathsFromUpdateDoc(update bson.D) []string {
+	if len(update) == 0 {
+		return nil
+	}
+	if !strings.HasPrefix(update[0].Key, "$") {
+		return nil
+	}
+	var paths []string
+	for _, op := range update {
+		switch op.Key {
+		case "$set", "$setOnInsert":
+			spec, ok := op.Value.(bson.D)
+			if !ok {
+				continue
+			}
+			for _, field := range spec {
+				appendConstructedExprDocPaths(&paths, logicalUpdatePath(field.Key), field.Value)
+			}
+		}
+	}
+	return mergeConstructedDocPaths(paths)
+}
+
+func logicalUpdatePath(path string) string {
+	parts := strings.Split(path, ".")
+	out := ""
+	for _, part := range parts {
+		if part == "$" || part == "$[]" || (strings.HasPrefix(part, "$[") && strings.HasSuffix(part, "]")) {
+			out += "[]"
+			continue
+		}
+		if out == "" {
+			out = part
+			continue
+		}
+		out += "." + part
+	}
+	return out
+}
+
+func constructedDocPathsFromAggregateCommand(cmd bson.D) []string {
+	for _, e := range cmd {
+		if e.Key != "pipeline" {
+			continue
+		}
+		pipeline, ok := e.Value.(bson.A)
+		if !ok {
+			return nil
+		}
+		return constructedDocPathsFromPipeline(pipeline)
+	}
+	return nil
+}
+
+func constructedDocPathsFromPipeline(pipeline bson.A) []string {
+	var paths []string
+	for _, stageAny := range pipeline {
+		stage, ok := stageAny.(bson.D)
+		if !ok || len(stage) != 1 {
+			continue
+		}
+		op := stage[0]
+		switch op.Key {
+		case "$set", "$addFields":
+			spec, ok := op.Value.(bson.D)
+			if !ok {
+				continue
+			}
+			for _, field := range spec {
+				appendConstructedExprDocPaths(&paths, field.Key, field.Value)
+			}
+		case "$project":
+			spec, ok := op.Value.(bson.D)
+			if !ok {
+				continue
+			}
+			for _, field := range spec {
+				if isProjectFlag(field.Value) {
+					continue
+				}
+				appendConstructedExprDocPaths(&paths, field.Key, field.Value)
+			}
+		case "$replaceWith":
+			appendConstructedRootExprDocPaths(&paths, op.Value)
+		case "$replaceRoot":
+			spec, ok := op.Value.(bson.D)
+			if !ok {
+				continue
+			}
+			for _, field := range spec {
+				if field.Key == "newRoot" {
+					appendConstructedRootExprDocPaths(&paths, field.Value)
+				}
+			}
+		}
+	}
+	return mergeConstructedDocPaths(paths)
+}
+
+func isProjectFlag(v any) bool {
+	switch v := v.(type) {
+	case bool:
+		return true
+	case int:
+		return v == 0 || v == 1
+	case int32:
+		return v == 0 || v == 1
+	case int64:
+		return v == 0 || v == 1
+	case float64:
+		return v == 0 || v == 1
+	default:
+		return false
+	}
+}
+
+func appendConstructedRootExprDocPaths(paths *[]string, expr any) {
+	doc, ok := expr.(bson.D)
+	if !ok || len(doc) == 0 || strings.HasPrefix(doc[0].Key, "$") {
+		return
+	}
+	for _, field := range doc {
+		appendConstructedExprDocPaths(paths, field.Key, field.Value)
+	}
+}
+
+func appendConstructedExprDocPaths(paths *[]string, path string, expr any) {
+	switch expr := expr.(type) {
+	case bson.D:
+		if len(expr) == 0 || strings.HasPrefix(expr[0].Key, "$") {
+			return
+		}
+		*paths = append(*paths, path)
+		for _, field := range expr {
+			appendConstructedExprDocPaths(paths, path+"."+field.Key, field.Value)
+		}
+	case bson.A:
+		for _, elem := range expr {
+			appendConstructedExprDocPaths(paths, path+"[]", elem)
 		}
 	}
 }
@@ -847,16 +944,6 @@ func TestDiffEmptyTimestamp(t *testing.T) {
 	}
 }
 
-// insertOutcome is the contract-relevant projection of an insert reply: a command-level failure (ok:0)
-// with its code, or success (ok:1) with the inserted count and the per-statement write-error codes —
-// paralleling deleteOutcome/updateOutcome.
-type insertOutcome struct {
-	failed   bool
-	cmdErr   int32
-	n        int32
-	errCodes []int32
-}
-
 // runInsert sends a raw insert command (so ordered batches and explicit-_id documents the driver
 // helpers won't emit can be exercised) and projects the reply, distinguishing a command-level error
 // (ok:0), per-statement write errors (ok:1 + writeErrors, e.g. duplicate-_id 11000), and success.
@@ -872,10 +959,8 @@ func runInsert(t failer, c *mongo.Client, coll string, docs []bson.Raw, ordered 
 	if err != nil {
 		var we mongo.WriteException
 		if errors.As(err, &we) {
-			out := insertOutcome{}
-			for _, w := range we.WriteErrors {
-				out.errCodes = append(out.errCodes, int32(w.Code))
-			}
+			out := insertOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
 			return out
 		}
 		var ce mongo.CommandError
@@ -885,18 +970,7 @@ func runInsert(t failer, c *mongo.Client, coll string, docs []bson.Raw, ordered 
 		fatalOp(t, "insert", err)
 		return insertOutcome{}
 	}
-	out := insertOutcome{}
-	out.n, _ = res.Lookup("n").Int32OK()
-	if arr, ok := res.Lookup("writeErrors").ArrayOK(); ok {
-		elems, _ := bson.Raw(arr).Elements()
-		for _, e := range elems {
-			doc, _ := e.Value().DocumentOK()
-			if code, ok := bson.Raw(doc).Lookup("code").Int32OK(); ok {
-				out.errCodes = append(out.errCodes, code)
-			}
-		}
-	}
-	return out
+	return insertOutcomeFromRaw(res)
 }
 
 func compareInsertOutcome(t failer, oracle, moncko insertOutcome) {
@@ -958,15 +1032,6 @@ func TestDiffInsertRapid(t *testing.T) {
 	})
 }
 
-// deleteOutcome is the contract-relevant projection of a delete reply: a command-level failure (ok:0)
-// with its code, or success (ok:1) with the deleted count and the per-statement write-error codes.
-type deleteOutcome struct {
-	failed   bool
-	cmdErr   int32
-	n        int32
-	errCodes []int32
-}
-
 // runDelete sends a raw delete command (so limit/filter shapes the driver helpers won't emit can be
 // exercised) and projects the reply. A command-level error (ok:0) is surfaced by the driver; a reply
 // with ok:1 may still carry per-statement writeErrors.
@@ -978,14 +1043,12 @@ func runDelete(t failer, c *mongo.Client, coll string, deletes bson.A, ordered b
 	res, err := c.Database("d").RunCommand(ctx, cmd).Raw()
 	if err != nil {
 		// A reply carrying per-statement writeErrors (ok:1) surfaces as a WriteException; a command-
-		// level failure (ok:0) surfaces as a CommandError. The deleted count on the WriteException path
-		// is verified via the resulting-collection compare, not here.
+		// level failure (ok:0) surfaces as a CommandError. Counts remain part of the reply projection on
+		// both paths.
 		var we mongo.WriteException
 		if errors.As(err, &we) {
-			out := deleteOutcome{}
-			for _, w := range we.WriteErrors {
-				out.errCodes = append(out.errCodes, int32(w.Code))
-			}
+			out := deleteOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
 			return out
 		}
 		var ce mongo.CommandError
@@ -995,20 +1058,7 @@ func runDelete(t failer, c *mongo.Client, coll string, deletes bson.A, ordered b
 		fatalOp(t, "delete", err)
 		return deleteOutcome{}
 	}
-	out := deleteOutcome{}
-	if n, ok := res.Lookup("n").Int32OK(); ok {
-		out.n = n
-	}
-	if arr, ok := res.Lookup("writeErrors").ArrayOK(); ok {
-		elems, _ := bson.Raw(arr).Elements()
-		for _, e := range elems {
-			doc, _ := e.Value().DocumentOK()
-			if code, ok := bson.Raw(doc).Lookup("code").Int32OK(); ok {
-				out.errCodes = append(out.errCodes, code)
-			}
-		}
-	}
-	return out
+	return deleteOutcomeFromRaw(res)
 }
 
 func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
@@ -1464,17 +1514,6 @@ func TestDiffListDatabases(t *testing.T) {
 	t.Run("full", func(t *testing.T) { check(t, false) }) // full form lists the same name set
 }
 
-// updateOutcome is the contract-relevant projection of an update reply: a command-level failure (ok:0)
-// with its code, or success (ok:1) with n/nModified, whether an upsert occurred, and the per-statement
-// write-error codes.
-type updateOutcome struct {
-	failed   bool
-	cmdErr   int32
-	n, nMod  int32
-	upserted bool
-	errCodes []int32
-}
-
 // runUpdate sends a raw update command and projects the reply, distinguishing a command-level error
 // (ok:0), per-statement write errors (ok:1 + writeErrors), and success — paralleling runDelete.
 func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOutcome {
@@ -1484,10 +1523,8 @@ func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOut
 	if err != nil {
 		var we mongo.WriteException
 		if errors.As(err, &we) {
-			out := updateOutcome{}
-			for _, w := range we.WriteErrors {
-				out.errCodes = append(out.errCodes, int32(w.Code))
-			}
+			out := updateOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
 			return out
 		}
 		var ce mongo.CommandError
@@ -1497,20 +1534,7 @@ func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOut
 		fatalOp(t, "update", err)
 		return updateOutcome{}
 	}
-	out := updateOutcome{}
-	out.n, _ = res.Lookup("n").Int32OK()
-	out.nMod, _ = res.Lookup("nModified").Int32OK()
-	_, out.upserted = res.Lookup("upserted").ArrayOK()
-	if arr, ok := res.Lookup("writeErrors").ArrayOK(); ok {
-		elems, _ := bson.Raw(arr).Elements()
-		for _, e := range elems {
-			doc, _ := e.Value().DocumentOK()
-			if code, ok := bson.Raw(doc).Lookup("code").Int32OK(); ok {
-				out.errCodes = append(out.errCodes, code)
-			}
-		}
-	}
-	return out
+	return updateOutcomeFromRaw(res)
 }
 
 func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
@@ -1547,7 +1571,7 @@ func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, fi
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
 	// order (testing.md §5); values and array order are still exact.
-	compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	compareUpdatePostState(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), docs, constructedDocPathsFromUpdate(u))
 }
 
 // --- rapid update generator: the U.1a operator surface ($set/$unset/$min/$max/$rename) and the
@@ -5203,9 +5227,10 @@ func TestDiffUpdateArrayRapid(t *testing.T) {
 // corpus is small, so the whole result fits one batch), or the command-error code on failure.
 func runAggregate(t failer, c *mongo.Client, cmd bson.D) findResult {
 	t.Helper()
+	constructedDocPaths := constructedDocPathsFromAggregateCommand(cmd)
 	res, code, ok := runCmd(t, c, cmd)
 	if !ok {
-		return findResult{failed: true, code: code}
+		return findResult{failed: true, code: code, constructedDocPaths: constructedDocPaths}
 	}
 	cur, _ := res.Lookup("cursor").DocumentOK()
 	fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
@@ -5215,7 +5240,7 @@ func runAggregate(t failer, c *mongo.Client, cmd bson.D) findResult {
 		d, _ := e.Value().DocumentOK()
 		out = append(out, bson.Raw(d))
 	}
-	return findResult{docs: out}
+	return findResult{docs: out, constructedDocPaths: constructedDocPaths}
 }
 
 // genPipeline builds a pipeline over the implemented stage slice ($match/$sort/$limit/$skip/$count),

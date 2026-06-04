@@ -1,6 +1,11 @@
 package command
 
-import "go.mongodb.org/mongo-driver/v2/bson"
+import (
+	"math"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
 
 // nsOf builds the "db.coll" namespace from a command body: the $db field and the command's
 // collection argument (the value of the command-name field, e.g. find: "coll").
@@ -52,17 +57,27 @@ func rawArray(rv bson.RawValue) []bson.Raw {
 	return out
 }
 
-// intVal reads key as an int64, accepting int32/int64/double; missing or non-numeric → 0.
-func intVal(body bson.Raw, key string) int64 {
-	switch rv := body.Lookup(key); rv.Type {
+// intArg reads key as an integral int64 command argument. Missing is not an error; wrong-type,
+// non-integral, and out-of-range values are parse errors rather than silent zero/absent values.
+func intArg(body bson.Raw, key string) (int64, bool, error) {
+	rv, err := body.LookupErr(key)
+	if err != nil {
+		return 0, false, nil
+	}
+	switch rv.Type {
 	case bson.TypeInt32:
-		return int64(rv.Int32())
+		return int64(rv.Int32()), true, nil
 	case bson.TypeInt64:
-		return rv.Int64()
+		return rv.Int64(), true, nil
 	case bson.TypeDouble:
-		return int64(rv.Double())
+		d := rv.Double()
+		const maxInt64PlusOne = 9223372036854775808.0
+		if math.IsNaN(d) || math.IsInf(d, 0) || math.Trunc(d) != d || d < float64(math.MinInt64) || d >= maxInt64PlusOne {
+			return 0, true, mongoerr.Newf(mongoerr.CodeTypeMismatch, "BSON field '%s' must be an integral 64-bit value", key)
+		}
+		return int64(d), true, nil
 	default:
-		return 0
+		return 0, true, mongoerr.Newf(mongoerr.CodeTypeMismatch, "BSON field '%s' must be an integral 64-bit value", key)
 	}
 }
 

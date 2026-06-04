@@ -30,10 +30,10 @@ own responsibility:
 
 `Parse → Optimize` is full parse-time validation; `Eval` reuses the parsed tree. The POC's two-walker
 design (its `internal/expr/expr.go` eval-walker **plus** a separate `validate.go`) collapses: the
-ParseFn is the validator. The POC's own `docs/issues/parse-time-query-validation.md` records this as
-the deepest expr lesson — it validated *lazily, per-document*, so a malformed expression over an
-empty/zero-match collection wrongly returned empty instead of erroring; it then had to retrofit
-`expr.Validate` as a second pass. Our design makes that retrofit structurally impossible.
+ParseFn is the validator. The old POC's parse-time query-validation note records this as the deepest
+expr lesson — it validated *lazily, per-document*, so a malformed expression over an empty/zero-match
+collection wrongly returned empty instead of erroring; it then had to retrofit `expr.Validate` as a
+second pass. Our design makes that retrofit structurally impossible.
 
 ## 3. Node taxonomy
 
@@ -212,4 +212,4 @@ ledger + generator hook (§4).
 - `src/mongo/db/pipeline/expression.h` — base class, registration macros, arity templates.
 - `src/mongo/db/pipeline/expression.cpp` — dispatch, parse-time validation, optimize, field paths.
 - `src/mongo/db/pipeline/variables.{h,cpp}` — `Variables`, `VariablesParseState`, system var Ids.
-- POC pitfall-log: `docs/issues/parse-time-query-validation.md`, `named-error-codes.md` (old repo).
+- POC pitfall-log (old repo): parse-time-query-validation and named-error-codes notes.

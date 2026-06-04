@@ -520,8 +520,8 @@ const (
 
 	// math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig — expression.cpp,
 	// expression_trigonometric.h). Classic codes, verified identical on the SBE aggregate path (probe).
-	// Decimal arguments are loud-unimplemented (docs/issues/decimal-math-ops.md): the decimal128
-	// transcendental/quantize functions mongod uses have no Go/driver equivalent.
+	// Decimal arguments are loud-unimplemented where the decimal128 transcendental/quantize functions
+	// mongod uses have no Go/driver equivalent.
 	CodeMathNonNumeric  Code = 28765 // a single-numeric-arg op given a non-numeric type
 	CodeAbsLongMin      Code = 28680 // can't take $abs of long long min
 	CodeSqrtNegative    Code = 28714 // $sqrt's argument must be >= 0

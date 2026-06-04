@@ -20,8 +20,7 @@ import (
 // AddState/MultiplyState do.
 //
 // Not all decimal ops live here: the transcendental MATH ops are in decimal_math.go, and decimal
-// trigonometric functions stay loud-unimplemented (ericlagergren's trig is 1 ULP off mongod —
-// docs/issues/decimal-math-ops.md).
+// trigonometric functions stay loud-unimplemented because ericlagergren's trig is 1 ULP off mongod.
 
 // ericCtx is the decimal128 arithmetic context (eric.Context128: 34 digits, ties-to-even, GDA).
 var ericCtx = eric.Context128
@@ -64,6 +63,35 @@ func decConst(s string) Decimal {
 func DecimalZero() Decimal { return decimalZero }
 
 func DecimalFromInt64(n int64) Decimal { return fromEric(numToEric(Int64(n))) }
+
+// DecimalFromDouble coerces a double to Decimal128 the way mongod's Decimal128(double,
+// kRoundTo15Digits) does: 15 significant decimal digits, preserving the selected cohort's trailing
+// zeros. NaN uses the canonical Decimal128 NaN payload; mongod's double-NaN payload propagation is a
+// documented non-contractual byte gap.
+func DecimalFromDouble(f float64) Decimal {
+	var s string
+	switch {
+	case math.IsNaN(f):
+		s = "NaN"
+	case math.IsInf(f, 1):
+		s = "Infinity"
+	case math.IsInf(f, -1):
+		s = "-Infinity"
+	case f == 0:
+		s = "0" // mongod's Decimal128(0.0) is the cohort "0", not "0E-14".
+		if math.Signbit(f) {
+			s = "-0"
+		}
+	default:
+		s = strconv.FormatFloat(f, 'e', 14, 64) // 15 significant digits
+	}
+	d, err := bson.ParseDecimal128(s)
+	if err != nil {
+		return decConst("NaN")
+	}
+	h, l := d.GetBytes()
+	return Decimal{H: h, L: l}
+}
 
 // DecimalFromNumeric coerces any numeric value to Decimal128, matching mongod's decimal coercion: int/long
 // exact, double at 15 significant digits, and Decimal128 unchanged.
@@ -109,15 +137,7 @@ func numToEric(v Value) *eric.Big {
 		return new(eric.Big).SetMantScale(int64(x), 0)
 	case Double:
 		f := float64(x)
-		switch {
-		case math.IsNaN(f):
-			return new(eric.Big).SetNaN(false)
-		case math.IsInf(f, 1):
-			return new(eric.Big).SetInf(false)
-		case math.IsInf(f, -1):
-			return new(eric.Big).SetInf(true)
-		}
-		z, _ := new(eric.Big).SetString(strconv.FormatFloat(f, 'g', 15, 64)) // 15 sig digits
+		z, _ := new(eric.Big).SetString(DecimalFromDouble(f).String())
 		return z
 	case Decimal:
 		return decToEric(x)
@@ -225,10 +245,14 @@ type decOperand struct {
 }
 
 func coerceDecimal(v Value) Decimal {
-	if d, ok := v.(Decimal); ok {
-		return d
+	switch x := v.(type) {
+	case Decimal:
+		return x
+	case Double:
+		return DecimalFromDouble(float64(x))
+	default:
+		return fromEric(numToEric(v))
 	}
-	return fromEric(numToEric(v))
 }
 
 func toDecOperand(v Value) decOperand {
@@ -258,17 +282,17 @@ func toDecNum(v Value) decNum {
 	case Int64:
 		return decNum{cls: decFinite, r: new(big.Rat).SetInt64(int64(x))}
 	case Double:
-		f := float64(x)
-		switch {
-		case math.IsNaN(f):
+		d := DecimalFromDouble(float64(x))
+		if d.IsNaN() {
 			return decNum{cls: decNaN}
-		case math.IsInf(f, 1):
+		}
+		switch d.infSign() {
+		case 1:
 			return decNum{cls: decPosInf}
-		case math.IsInf(f, -1):
+		case -1:
 			return decNum{cls: decNegInf}
 		}
-		r, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', 15, 64))
-		return decNum{cls: decFinite, r: r}
+		return decNum{cls: decFinite, r: d.rat()}
 	case Decimal:
 		if x.IsNaN() {
 			return decNum{cls: decNaN}

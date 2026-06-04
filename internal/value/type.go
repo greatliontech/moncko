@@ -31,7 +31,7 @@ const (
 	TypeInt32      Type = 16
 	TypeTimestamp  Type = 17
 	TypeInt64      Type = 18
-	TypeDecimal128 Type = 19 // opted-out (loud-fail at the codec); the tag exists to recognize it
+	TypeDecimal128 Type = 19 // supported decimal128; stored as raw bits in Decimal
 	TypeMaxKey     Type = 127
 
 	// typeMissing is an internal sentinel for the Missing kind — NOT a BSON type, never serialized,

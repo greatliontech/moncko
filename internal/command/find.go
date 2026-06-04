@@ -53,14 +53,26 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 			return nil, err
 		}
 	}
-	docs = skipLimit(docs, intVal(req.Body, "skip"), intVal(req.Body, "limit"))
+	skip, _, err := intArg(req.Body, "skip")
+	if err != nil {
+		return nil, err
+	}
+	limit, _, err := intArg(req.Body, "limit")
+	if err != nil {
+		return nil, err
+	}
+	docs = skipLimit(docs, skip, limit)
 	if proj != nil { // projection applies after sort/skip/limit, to the result documents
 		if docs, err = proj.stage(docs); err != nil {
 			return nil, err
 		}
 	}
 
-	first, rest := splitBatch(docs, batchLimit(req.Body))
+	firstLimit, err := batchLimit(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	first, rest := splitBatch(docs, firstLimit)
 	id := int64(0)
 	if len(rest) > 0 {
 		id = d.cursors.register(ns, rest)
@@ -120,7 +132,10 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mo
 	paths := make([][]string, 0, len(elems))
 	desc := make([]bool, 0, len(elems))
 	for _, e := range elems {
-		dir := intVal(sortSpec, e.Key())
+		dir, _, err := intArg(sortSpec, e.Key())
+		if err != nil {
+			return nil, nil, err
+		}
 		if dir != 1 && dir != -1 {
 			return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
 		}

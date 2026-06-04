@@ -91,8 +91,9 @@ type Timestamp struct{ T, I uint32 }
 func (Timestamp) isValue()   {}
 func (Timestamp) Type() Type { return TypeTimestamp }
 
-// Binary is a BSON binary: a subtype byte plus the payload. Subtype 2 ("BinDataOld") has wire/length
-// quirks handled by the codec (a §2.4 corner).
+// Binary is a BSON binary: a subtype byte plus the payload. Subtype 2 ("BinDataOld") has a legacy
+// inner length prefix on the wire; the driver exposes only the payload, and comparison accounts for
+// the prefix length at the value boundary.
 type Binary struct {
 	Subtype byte
 	Data    []byte

@@ -85,7 +85,11 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	first, rest := splitBatch(rawOut, batchLimit(req.Body))
+	limit, err := batchLimit(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	first, rest := splitBatch(rawOut, limit)
 	id := int64(0)
 	if len(rest) > 0 {
 		id = d.cursors.register(ns, rest)
@@ -100,10 +104,33 @@ type stageFn func([]bson.Raw) ([]bson.Raw, error)
 // document-preserving stages.
 type docStreamOp func([]*value.Document) ([]*value.Document, error)
 
+// pipelineStage is the single parsed representation of an aggregation stage. Aggregate execution uses
+// op; update pipelines additionally reuse docStage for the six SingleDocumentTransformation stages, so
+// those stages are parsed once for validation and execution. rawBoundary records the explicit legacy
+// BSON boundary for stages not yet ported to a native Document executor.
+type pipelineStage struct {
+	name        string
+	op          docStreamOp
+	docStage    docStage
+	rawBoundary bool
+}
+
 // parsePipeline compiles the pipeline array into ordered stage functions. Parse IS validation: a
 // malformed stage, a bad $limit/$skip/$count argument, or an unknown stage all error here, before any
 // document is examined.
 func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]docStreamOp, error) {
+	stages, err := parsePipelineStages(pc, rv)
+	if err != nil {
+		return nil, err
+	}
+	ops := make([]docStreamOp, len(stages))
+	for i, st := range stages {
+		ops[i] = st.op
+	}
+	return ops, nil
+}
+
+func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error) {
 	arr, ok := rv.ArrayOK()
 	if !ok {
 		return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "'pipeline' option must be specified as an array")
@@ -132,7 +159,7 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]docStreamOp, error) {
 	// value.Document, not BSON, because raw/materialized state is observable for duplicate-field
 	// projection behaviour. Stages that still have raw implementations cross that boundary explicitly via
 	// rawStageOp.
-	stages := make([]docStreamOp, 0, len(stageObjs))
+	stages := make([]pipelineStage, 0, len(stageObjs))
 	countDocumentsShape := isCountDocumentsShape(stageObjs)
 	for _, so := range stageObjs {
 		fields, _ := so.Elements()
@@ -141,24 +168,24 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]docStreamOp, error) {
 			if err != nil {
 				return nil, err
 			}
-			stages = append(stages, rawStageOp(st))
+			stages = append(stages, pipelineStage{op: rawStageOp(st), rawBoundary: true})
 			continue
 		}
 		name := fields[0].Key()
 		spec := fields[0].Value()
 		sbeMatch := countDocumentsShape && len(stages) == 0 && name == "$match"
-		if op, ok, err := parseDocStreamOp(pc, name, spec, sbeMatch); ok || err != nil {
+		if st, ok, err := parseDocStreamStage(pc, name, spec, sbeMatch); ok || err != nil {
 			if err != nil {
 				return nil, err
 			}
-			stages = append(stages, op)
+			stages = append(stages, st)
 			continue
 		}
 		st, err := parseStage(pc, so)
 		if err != nil {
 			return nil, err
 		}
-		stages = append(stages, rawStageOp(st))
+		stages = append(stages, pipelineStage{name: name, op: rawStageOp(st), rawBoundary: true})
 	}
 	// Pass 3 (position): a collectionless source ($documents) is only valid as the FIRST stage and a
 	// write stage ($out/$merge) only as the LAST (pipeline.cpp validateCommon, PositionRequirement
@@ -268,7 +295,7 @@ func cloneDocSlice(docs []*value.Document) []*value.Document {
 	return out
 }
 
-func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch bool) (docStreamOp, bool, error) {
+func parseDocStreamStage(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch bool) (pipelineStage, bool, error) {
 	switch name {
 	case "$match":
 		var matcher query.MatchExpr
@@ -279,9 +306,9 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 			matcher, err = query.ParseInScope(subDocOf(spec), pc.vars)
 		}
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			out := docs[:0]
 			for _, doc := range docs {
 				ok, err := matcher.Matches(doc, nil)
@@ -293,13 +320,14 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 				}
 			}
 			return out, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$sort":
 		less, check, err := sortLess(subDocOf(spec))
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			raws := make([]bson.Raw, len(docs))
 			for i, doc := range docs {
 				raw, err := doc.ToRaw()
@@ -321,63 +349,57 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 				out[i] = docs[old]
 			}
 			return out, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$limit":
 		n, ok := pipelineInt(spec)
 		if !ok || n <= 0 {
-			return nil, true, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
+			return pipelineStage{}, true, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			if int64(len(docs)) > n {
 				return docs[:n], nil
 			}
 			return docs, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$skip":
 		n, ok := pipelineInt(spec)
 		if !ok || n < 0 {
-			return nil, true, mongoerr.New(mongoerr.CodeSkipNegative, "Argument to $skip cannot be negative")
+			return pipelineStage{}, true, mongoerr.New(mongoerr.CodeSkipNegative, "Argument to $skip cannot be negative")
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			if int64(len(docs)) > n {
 				return docs[n:], nil
 			}
 			return nil, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$addFields", "$set", "$project", "$unset", "$replaceRoot", "$replaceWith":
 		st, err := parseDocStage(pc, name, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
-			out := make([]*value.Document, 0, len(docs))
-			for _, doc := range docs {
-				res, err := st.apply(doc)
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, res)
-			}
-			return out, nil
-		}, true, nil
+		return pipelineStage{name: name, op: docStageStreamOp(st), docStage: st}, true, nil
 	case "$unwind":
 		u, err := parseUnwind(spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			var out []*value.Document
 			for _, doc := range docs {
 				out = append(out, u.unwind(doc)...)
 			}
 			return out, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$redact":
 		r, err := parseRedactStage(spec, pc.vars)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			out := make([]*value.Document, 0, len(docs))
 			for _, doc := range docs {
 				red, keep, err := r.redactObject(doc, doc)
@@ -389,13 +411,14 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 				}
 			}
 			return out, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$sample":
 		size, err := parseSampleSize(spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return func(docs []*value.Document) ([]*value.Document, error) {
+		op := func(docs []*value.Document) ([]*value.Document, error) {
 			if size == 0 || len(docs) == 0 {
 				return nil, nil
 			}
@@ -405,39 +428,54 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 				out = out[:size]
 			}
 			return out, nil
-		}, true, nil
+		}
+		return pipelineStage{name: name, op: op}, true, nil
 	case "$lookup":
 		l, err := parseLookupExec(pc, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return l.apply, true, nil
+		return pipelineStage{name: name, op: l.apply}, true, nil
 	case "$graphLookup":
 		g, err := parseGraphLookupExec(pc, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return g.apply, true, nil
+		return pipelineStage{name: name, op: g.apply}, true, nil
 	case "$unionWith":
 		u, err := parseUnionWithExec(pc, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return u.apply, true, nil
+		return pipelineStage{name: name, op: u.apply}, true, nil
 	case "$facet":
 		f, err := parseFacetExec(pc, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return f.apply, true, nil
+		return pipelineStage{name: name, op: f.apply}, true, nil
 	case "$densify":
 		st, err := parseDensify(pc, spec)
 		if err != nil {
-			return nil, true, err
+			return pipelineStage{}, true, err
 		}
-		return rawStagePreserveIdenticalOp(st), true, nil
+		return pipelineStage{name: name, op: rawStagePreserveIdenticalOp(st), rawBoundary: true}, true, nil
 	}
-	return nil, false, nil
+	return pipelineStage{}, false, nil
+}
+
+func docStageStreamOp(st docStage) docStreamOp {
+	return func(docs []*value.Document) ([]*value.Document, error) {
+		out := make([]*value.Document, 0, len(docs))
+		for _, doc := range docs {
+			res, err := st.apply(doc)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, res)
+		}
+		return out, nil
+	}
 }
 
 func isCountDocumentsShape(stageObjs []bson.Raw) bool {

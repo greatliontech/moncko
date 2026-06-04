@@ -15,7 +15,7 @@ import (
 // Decimal: the EXACT/correctly-rounded ops $abs/$ceil/$floor/$sqrt go through the ericlagergren backend
 // (value/decimal_math.go) and are byte-exact with mongod. The transcendentals $exp/$ln/$log10/$pow/$log
 // and the trig family are loud-unimplemented for decimal (mathDecimalUnimplemented) — ericlagergren's
-// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding (docs/issues/decimal-math-ops.md).
+// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding.
 
 func mathDecimalUnimplemented(op string) error {
 	return mongoerr.Unimplemented(op + " with a decimal (NumberDecimal) argument")

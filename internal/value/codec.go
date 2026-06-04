@@ -78,9 +78,6 @@ func Decode(rv bson.RawValue) (Value, error) {
 		return decodeArray(bson.Raw(arr))
 	case bson.TypeBinary:
 		st, data, _ := rv.BinaryOK()
-		// TODO(binary-subtype2): for subtype 2 the driver strips the inner 4-byte length prefix, so
-		// our Data is the payload only; mongo's compared length includes the prefix (+4). The value
-		// differential will surface this; fix by reconstructing the prefix into Data on decode.
 		return Binary{Subtype: st, Data: data}, nil
 	case bson.TypeUndefined:
 		return Undefined{}, nil

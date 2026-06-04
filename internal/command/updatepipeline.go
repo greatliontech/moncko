@@ -24,7 +24,8 @@ var allowedUpdatePipelineStages = map[string]bool{
 // stage order, just as mongod's Pipeline::parse runs before the allow-check — and only then is the
 // allow-check applied (mongod's PipelineExecutor validation loop): every stage must be one of the six
 // SingleDocumentTransformation stages, else the first violation is InvalidOptions (72) "<stage> is not
-// allowed to be used within an update". An empty pipeline compiles to the identity (a noop update).
+// allowed to be used within an update". The update executor reuses the aggregate parser's compiled
+// docStage payloads rather than reparsing allowed stages. An empty pipeline compiles to the identity.
 //
 // (Unrecognized stage names are also caught earlier, at command parse, by liteParseUpdatePipeline,
 // which fails the whole command — mongod's LiteParsedPipeline. By the time this runs per statement the
@@ -37,32 +38,24 @@ func (d *Dispatcher) buildUpdatePipeline(db string, spec bson.RawValue) (update.
 func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars) (update.PipelineApplier, error) {
 	spc := *pc
 	spc.vars = vars
-	// parsePipeline is the canonical validator: it runs the full mongod parse (lite-parse stage names →
-	// UnknownStage, full content parse in stage order, position checks) so every content error and its
-	// ORDERING is faithful and outranks the allow-check below (mongod's Pipeline::parse runs before the
-	// PipelineExecutor allow-check). Its compiled stageFns are not used — the update pipeline re-binds the
-	// allowed stages as Document-level executors (chainUpdateStage) so stages pass value.Documents, not
-	// BSON, between them, preserving the tombstone slots mongod's agg Document keeps (a field removed by
-	// one stage and re-added by a later one stays in its original position — a BSON round-trip would drop
-	// the slot and re-append it, reordering the document and falsely counting it as modified).
-	if _, err := parsePipeline(&spc, spec); err != nil {
+	// parsePipelineStages is the canonical validator and binder: it runs the full mongod parse (lite-parse
+	// stage names → UnknownStage, full content parse in stage order, position checks) so every content
+	// error and its ORDERING is faithful and outranks the allow-check below. For the six update-allowed
+	// stages it also carries the exact Document-level executor aggregate would run, preserving tombstone
+	// slots between stages.
+	parsed, err := parsePipelineStages(&spc, spec)
+	if err != nil {
 		return nil, err
 	}
-	arr, _ := spec.ArrayOK() // spec is an array (Parse dispatches here only for one) and parsed cleanly above
-	elems, _ := bson.Raw(arr).Elements()
-	stages := make([]docStage, 0, len(elems))
-	for _, e := range elems {
-		sd, _ := e.Value().DocumentOK()
-		fields, _ := bson.Raw(sd).Elements() // exactly one field — parsePipeline enforced StageOneField
-		name := fields[0].Key()
-		if !allowedUpdatePipelineStages[name] {
-			return nil, mongoerr.Newf(mongoerr.CodeInvalidOptions, "%s is not allowed to be used within an update", name)
+	stages := make([]docStage, 0, len(parsed))
+	for _, st := range parsed {
+		if !allowedUpdatePipelineStages[st.name] {
+			return nil, mongoerr.Newf(mongoerr.CodeInvalidOptions, "%s is not allowed to be used within an update", st.name)
 		}
-		st, err := chainUpdateStage(&spc, name, fields[0].Value()) // re-parse cannot fail: parsePipeline validated it
-		if err != nil {
-			return nil, err
+		if st.docStage == nil {
+			return nil, mongoerr.Internal("update pipeline stage missing document executor: " + st.name)
 		}
-		stages = append(stages, st)
+		stages = append(stages, st.docStage)
 	}
 	return &updatePipelineApplier{stages: stages}, nil
 }
@@ -71,22 +64,6 @@ func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars
 // ($addFields/$set/$project/$unset) and replaceRootStage ($replaceRoot/$replaceWith) implement it.
 type docStage interface {
 	apply(*value.Document) (*value.Document, error)
-}
-
-// chainUpdateStage binds one allowed stage to its Document-level executor. The name is already known to
-// be one of the six allowed stages (the caller's allow-check), and the spec already parsed cleanly under
-// parsePipeline, so this dispatch mirrors parseStage's reshape arms and cannot introduce a new error.
-func chainUpdateStage(pc *pipeCtx, name string, spec bson.RawValue) (docStage, error) {
-	switch name {
-	case "$addFields", "$set":
-		return parseAddFields(subDocOf(spec), pc.vars)
-	case "$project":
-		return parseProject(subDocOf(spec), false, pc.vars)
-	case "$unset":
-		return parseUnset(spec)
-	default: // "$replaceRoot", "$replaceWith"
-		return parseReplaceRoot(name, spec, pc.vars)
-	}
 }
 
 // liteParseUpdatePipeline recognizes the stage names of a pipeline-style update at COMMAND-parse time,

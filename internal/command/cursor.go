@@ -88,18 +88,27 @@ func splitBatch(docs []bson.Raw, limit int) (batch, rest []bson.Raw) {
 }
 
 // batchLimit returns the requested first-batch document count: the command's batchSize, else 101.
-func batchLimit(body bson.Raw) int {
-	if bs := intVal(body, "batchSize"); bs > 0 {
-		return int(bs)
+func batchLimit(body bson.Raw) (int, error) {
+	if bs, ok, err := intArg(body, "batchSize"); err != nil {
+		return 0, err
+	} else if ok && bs > 0 {
+		return int(bs), nil
 	}
-	return defaultBatchSize
+	return defaultBatchSize, nil
 }
 
 // getMore returns the next batch for a cursor: {cursor: {nextBatch, id, ns}, ok}. An unknown or
 // exhausted id is CursorNotFound (43).
 func (d *Dispatcher) getMore(req *wire.Request) (bson.D, error) {
-	id := intVal(req.Body, req.Command) // the getMore field carries the cursor id
-	batch, ns, alive, found := d.cursors.take(id, int(intVal(req.Body, "batchSize")))
+	id, _, err := intArg(req.Body, req.Command) // the getMore field carries the cursor id
+	if err != nil {
+		return nil, err
+	}
+	limit, _, err := intArg(req.Body, "batchSize")
+	if err != nil {
+		return nil, err
+	}
+	batch, ns, alive, found := d.cursors.take(id, int(limit))
 	if !found {
 		return nil, mongoerr.CursorNotFound(id)
 	}

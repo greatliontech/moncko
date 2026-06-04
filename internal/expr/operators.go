@@ -228,7 +228,7 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$sqrt":
 		return parseSingleNumeric("$sqrt", sqrtNumeric, decSqrtFn)(rv, pc)
 	// $exp/$ln/$log10 (and $log/$pow): decimal is loud-unimplemented (nil decFn) — ericlagergren's
-	// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding (docs/issues/decimal-math-ops.md).
+	// decimal transcendentals are 1 ULP off mongod's Intel-BID rounding.
 	case "$exp":
 		return parseSingleNumeric("$exp", expNumeric, nil)(rv, pc)
 	case "$ln":
@@ -244,7 +244,7 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	case "$trunc":
 		return parseRoundTrunc("$trunc", false, rv, pc)
 	// Trig + degree/radian conversions: int/long/double only; decimal is loud-unimplemented (nil decFn)
-	// — ericlagergren's decimal trig is 1 ULP off mongod (docs/issues/decimal-math-ops.md).
+	// — ericlagergren's decimal trig is 1 ULP off mongod.
 	case "$sin":
 		return parseSingleNumeric("$sin", trigBounded("$sin", math.Sin, math.Inf(-1), math.Inf(1), false), nil)(rv, pc)
 	case "$cos":
@@ -979,7 +979,7 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 // unimplementedExprOps is every aggregation-expression operator the v8.0 source registers that M.3
 // does not yet implement (names without the '$'). Recognized → loud Unimplemented, so an unknown name
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
-// $_internal* are excluded. Arithmetic ($add/$subtract/$multiply/$divide/$mod) is here pending M.3b.
+// $_internal* are excluded.
 var unimplementedExprOps = map[string]bool{
 	"dateFromString": true,
 	"function":       true,

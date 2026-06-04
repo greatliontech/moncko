@@ -162,4 +162,5 @@ proves the duplication.
 - `src/mongo/db/pipeline/pipeline.{h,cpp}` — `Pipeline`, `SourceContainer`, `optimizePipeline`, `stitch`, `validateCommon`.
 - `src/mongo/db/pipeline/document_source_*.{h,cpp}` — the individual stages.
 - `src/mongo/db/pipeline/accumulator*.{h,cpp}`, `window_function/` — accumulator & window-function registries.
-- POC pitfall-log (old repo): `docs/issues/agg-missing-field-tombstone.md`, `parse-time-query-validation.md` (#3 coalescing misdiagnosis).
+- POC pitfall-log (old repo): agg-missing-field-tombstone and parse-time-query-validation notes (#3
+  coalescing misdiagnosis).

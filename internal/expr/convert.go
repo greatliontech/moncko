@@ -21,8 +21,9 @@ import (
 //
 // The whole matrix is implemented except the single string→date cell, which shares $dateFromString's
 // free-form timelib parser and stays loud-unimplemented (115, distinct from mongod's ConversionFailure
-// 241) — never a silent wrong result (docs/issues/datefromstring.md). double→decimal's NaN payload is a
-// documented non-contractual difference (docs/issues/decimal-update-bytes.md).
+// 241) — never a silent wrong result. double→decimal's finite cohort is shared with decimal arithmetic;
+// only a double NaN's decimal payload bytes remain non-contractual because mongod propagates payload bits
+// the Go driver does not expose.
 
 // targetTypeMissing represents a 'to' of "missing" (mongod's EOO target): it has no conversion cell, so
 // any conversion to it is a ConversionFailure — matching mongod.
@@ -331,35 +332,10 @@ func decimalToDouble(v value.Value) (value.Value, error) {
 	return value.Double(f), nil
 }
 
-// doubleToDecimal is coerceToDecimal(double) = Decimal128(double): the double rounded to 15 significant
-// decimal digits (mongod's 15-digit cohort), preserving trailing zeros. FormatFloat 'e' with precision
-// 14 yields 15 significant digits (round ties-to-even, matching), which ParseDecimal128 keeps in cohort.
-// (A NaN double yields the canonical decimal NaN; mongod propagates the double's NaN payload into the
-// decimal, a non-contractual difference tracked in docs/issues/decimal-update-bytes.md.)
+// doubleToDecimal is coerceToDecimal(double) = Decimal128(double); the value package owns the shared
+// 15-significant-digit cohort selection used by both $convert and decimal arithmetic.
 func doubleToDecimal(v value.Value) (value.Value, error) {
-	d := float64(v.(value.Double))
-	var s string
-	switch {
-	case math.IsNaN(d):
-		s = "NaN"
-	case math.IsInf(d, 1):
-		s = "Infinity"
-	case math.IsInf(d, -1):
-		s = "-Infinity"
-	case d == 0:
-		s = "0" // mongod's Decimal128(0.0) is the cohort "0", not the 15-digit "0E-14"
-		if math.Signbit(d) {
-			s = "-0"
-		}
-	default:
-		s = strconv.FormatFloat(d, 'e', 14, 64)
-	}
-	dec, err := bson.ParseDecimal128(s)
-	if err != nil {
-		return nil, convFail("Failed to convert double to decimal: %s", s)
-	}
-	h, l := dec.GetBytes()
-	return value.Decimal{H: h, L: l}, nil
+	return value.DecimalFromDouble(float64(v.(value.Double))), nil
 }
 
 // --- the conversion table ---

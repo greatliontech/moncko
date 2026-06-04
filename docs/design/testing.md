@@ -111,12 +111,14 @@ side (the POC's `conformance-reset-symmetric-drop` hazard); mind container resou
 ## 8. Live vs recorded, and the build-tag gate
 
 - **Live** (testcontainers, digest-pinned) — the **source of truth**; can (re)record the corpus.
-- **Recorded corpus** — keyed by the **image digest**; stores `(input, mongo-observation)` pairs; a
-  **hermetic replay** re-runs moncko over those exact inputs and compares to the recorded mongo answer.
-  Regenerated on a digest bump or an explicit `-record` run.
+- **Recorded corpus** (design target; not landed in the current tree) — keyed by the **image digest**;
+  stores `(input, mongo-observation)` pairs; a **hermetic replay** re-runs moncko over those exact
+  inputs and compares to the recorded mongo answer. Regenerated on a digest bump or an explicit
+  `-record` run.
 - **Build-tag** (`//go:build conformance`): the tag turns on the live oracle. Default `go test ./...`
-  is **hermetic, no Docker, no skips** — unit + the **no-oracle property tests** (value total-order
-  axioms, `Decode∘ToRaw` round-trip — need no oracle) + the corpus replay.
+  is **hermetic, no Docker, no skips** — today that means unit + the **no-oracle property tests**
+  (value total-order axioms, `Decode∘ToRaw` round-trip — need no oracle). Once the recorded corpus
+  lands, its replay joins this default hermetic set.
 
 ## 9. Coverage discipline & the methodology rule
 
@@ -167,4 +169,5 @@ timestamp/error-text/server-field-order), no less (no loosening that hides a rea
 - `mongo-driver/v2` — `options.Client().SetDialer`/`ContextDialer`, `CommandError`/`WriteError` (code extraction).
 - `pgregory.net/rapid` — property generators + state machines (shrinking).
 - testcontainers-go — `mongo:8.0` pinned by digest.
-- POC pitfall-log (old repo, re-derive not port): `docs/specs/conformance.md` (contract-relevant projection, conformance-vs-lib-choice methodology), `docs/issues/conformance-reset-symmetric-drop.md` (symmetric reset).
+- POC pitfall-log (old repo, re-derive not port): conformance spec (contract-relevant projection,
+  conformance-vs-lib-choice methodology) and conformance-reset symmetric-drop note (symmetric reset).

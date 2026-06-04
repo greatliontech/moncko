@@ -146,6 +146,28 @@ func TestIdenticalDecimal(t *testing.T) {
 	}
 }
 
+func TestDecimalFromDoubleCohort(t *testing.T) {
+	cases := []struct {
+		name string
+		in   float64
+		want string
+	}{
+		{"preserves 15 digit cohort", 1.2, "1.20000000000000"},
+		{"zero cohort", 0, "0"},
+		{"negative zero cohort", math.Copysign(0, -1), "-0"},
+		{"infinity", math.Inf(1), "Infinity"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := DecimalFromNumeric(Double(c.in))
+			want := decLit(c.want).(Decimal)
+			if got != want {
+				t.Fatalf("DecimalFromNumeric(Double(%v)) = %s (%#v), want %s (%#v)", c.in, got.String(), got, c.want, want)
+			}
+		})
+	}
+}
+
 func TestDecimalAccumulatorTotals(t *testing.T) {
 	cases := []struct {
 		name string

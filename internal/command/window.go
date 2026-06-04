@@ -66,6 +66,37 @@ type windowOutput struct {
 	unitMillis   int64 // $integral/$derivative time-unit scale in ms (0 = no unit)
 }
 
+func checkedWindowOutput(o windowOutput) (windowOutput, error) {
+	if err := o.validatePayload(); err != nil {
+		return windowOutput{}, err
+	}
+	return o, nil
+}
+
+func (o windowOutput) validatePayload() error {
+	requireInput := false
+	switch o.op {
+	case wopSum, wopAvg, wopMin, wopMax, wopPush, wopFirst, wopLast, wopShift,
+		wopStdDevPop, wopStdDevSamp, wopCovPop, wopCovSamp, wopLocf, wopLinearFill,
+		wopAddToSet, wopPercentile, wopMedian, wopExpMovingAvg, wopIntegral, wopDerivative:
+		requireInput = true
+	}
+	if requireInput && o.input == nil {
+		return mongoerr.Internal("window output missing input payload")
+	}
+	if o.op == wopNAcc {
+		if o.nacc == nil || o.nacc.name == "" {
+			return mongoerr.Internal("window N/top-bottom output missing accumulator payload")
+		}
+	} else if o.nacc != nil {
+		return mongoerr.Internal("window output has unexpected accumulator payload")
+	}
+	if (o.op == wopPercentile || o.op == wopMedian) && len(o.pcts) == 0 {
+		return mongoerr.Internal("window percentile output missing percentile payload")
+	}
+	return nil
+}
+
 type windowOpKind int
 
 const (
@@ -369,7 +400,7 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo, vars *expr.
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
 		}
 	}
-	return windowOutput{op: kind, input: input, bounds: bounds}, nil
+	return checkedWindowOutput(windowOutput{op: kind, input: input, bounds: bounds})
 }
 
 // parseShift parses a $shift output statement {$shift: {output: <expr>, by: <int>, default?: <const>}}
@@ -404,7 +435,7 @@ func parseShift(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOu
 	if !si.present {
 		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'$shift' requires a sortBy")
 	}
-	return out, nil
+	return checkedWindowOutput(out)
 }
 
 // parseShiftArgs parses the {output, by, default?} body of $shift (window_function_shift.cpp
@@ -475,7 +506,7 @@ func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, si sor
 	if !si.present || !si.single {
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeWindowRankSortBy, "%s must be specified with a top level sortBy expression with exactly one element", opName)
 	}
-	return windowOutput{op: kind}, nil
+	return checkedWindowOutput(windowOutput{op: kind})
 }
 
 // parseLocf parses a $locf output statement {$locf: <expr>} (window_function_expression.h
@@ -506,7 +537,7 @@ func parseLocf(elems []bson.RawElement, vars *expr.Vars) (windowOutput, error) {
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "Window function found an unknown argument: %s", key)
 		}
 	}
-	return windowOutput{op: wopLocf, input: input, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
+	return checkedWindowOutput(windowOutput{op: wopLocf, input: input, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}})
 }
 
 // parseLinearFill parses a $linearFill output statement {$linearFill: <expr>}
@@ -540,7 +571,7 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (win
 	if !si.present || !si.single {
 		return windowOutput{}, mongoerr.New(mongoerr.CodeWindowLinearFillSortBy, "$linearFill must be specified with a top level sortBy expression with exactly one element")
 	}
-	return windowOutput{op: wopLinearFill, input: input, bounds: defaultDocBounds()}, nil
+	return checkedWindowOutput(windowOutput{op: wopLinearFill, input: input, bounds: defaultDocBounds()})
 }
 
 // parseExpMovingAvg parses a $expMovingAvg output statement {$expMovingAvg: {input, N|alpha}}
@@ -616,7 +647,7 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (w
 	default:
 		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Got unrecognized field in $expMovingAvg")
 	}
-	return windowOutput{op: wopExpMovingAvg, input: input, alpha: alpha, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}}, nil
+	return checkedWindowOutput(windowOutput{op: wopExpMovingAvg, input: input, alpha: alpha, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}})
 }
 
 // parseUnitWindow parses a $integral or $derivative output statement {$op: {input, unit?}[, window]}
@@ -693,7 +724,7 @@ func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, 
 	if !haveWindow {
 		bounds = defaultDocBounds() // $integral defaults to [unbounded, unbounded]
 	}
-	return windowOutput{op: kind, input: input, unitMillis: unitMillis, bounds: bounds}, nil
+	return checkedWindowOutput(windowOutput{op: kind, input: input, unitMillis: unitMillis, bounds: bounds})
 }
 
 // parseWindowUnit parses the $integral/$derivative 'unit' string into its typical millisecond span
@@ -762,7 +793,7 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo, 
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, key)
 		}
 	}
-	return windowOutput{op: wopNAcc, bounds: bounds, nacc: &ga}, nil
+	return checkedWindowOutput(windowOutput{op: wopNAcc, bounds: bounds, nacc: &ga})
 }
 
 // parseWindowPercentile parses a $percentile {input, p, method} or $median {input, method} window
@@ -804,7 +835,7 @@ func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.
 			return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s got unexpected argument: %s", opName, key)
 		}
 	}
-	return windowOutput{op: kind, input: ga.arg, pcts: ga.pcts, bounds: bounds}, nil
+	return checkedWindowOutput(windowOutput{op: kind, input: ga.arg, pcts: ga.pcts, bounds: bounds})
 }
 
 // validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes

@@ -3,11 +3,12 @@
 // command-level shape and codes; the engine below stays pure value/Document.
 //
 // Every recognized command is a method on *Dispatcher with the handlerFunc signature, wired into the
-// `commands` dispatch table. An implemented command runs; an unimplemented one's method returns the
-// loud CommandNotSupported (it is fully defined, just not yet implemented — implementing it means
-// filling in its method body). A name absent from the table is not a real MongoDB command →
-// CommandNotFound. Never a silent {ok:1}. Per-command argument validation is intrinsic to each
-// command parsing its own arguments (architecture §3), not a separate up-front pass.
+// `commands` table through a strict or lenient command wrapper. An implemented command runs; an
+// unimplemented one's method returns the loud CommandNotSupported (it is fully defined, just not yet
+// implemented — implementing it means filling in its method body and, if strict, its field set). A name
+// absent from the table is not a real MongoDB command → CommandNotFound. Never a silent {ok:1}.
+// Strict wrappers make the top-level IDL envelope the first step of the command handler; detailed
+// argument semantics remain owned by the command parser.
 package command
 
 import (
@@ -55,75 +56,100 @@ func New(clock func() time.Time, st *store.Store) *Dispatcher {
 // with this signature.
 type handlerFunc func(*Dispatcher, *wire.Request) (bson.D, error)
 
-// commands is the dispatch table: each recognized command (lower-cased wire name) → its handler
-// method. A name absent here is not a real MongoDB command (CommandNotFound). Implemented handlers
-// are in this file; the rest are in unimplemented.go and return CommandNotSupported until they
-// graduate to a real implementation. This table is also the eventual scope-ledger source.
+func strictCommand(h handlerFunc, fields fieldSet) handlerFunc {
+	return func(d *Dispatcher, req *wire.Request) (bson.D, error) {
+		if err := validateFields(req, fields); err != nil {
+			return nil, err
+		}
+		return h(d, req)
+	}
+}
+
+func lenientCommand(h handlerFunc) handlerFunc { return h }
+
+// commands is the dispatch table: each recognized command (lower-cased wire name) → its handler method
+// with the relevant validation envelope. A name absent here is not a real MongoDB command (CommandNotFound).
+// Implemented handlers are in this file; the rest are in unimplemented.go and return
+// CommandNotSupported until they graduate to a real implementation. This table is also the eventual
+// scope-ledger source.
 var commands = map[string]handlerFunc{
 	// handshake / diagnostic — implemented
-	"hello":       (*Dispatcher).hello,
-	"ismaster":    (*Dispatcher).hello, // legacy alias of hello
-	"ping":        (*Dispatcher).ping,
-	"endsessions": (*Dispatcher).endSessions,
-	"buildinfo":   (*Dispatcher).buildInfo,
+	"hello":       lenientCommand((*Dispatcher).hello), // strict:false: unknown handshake fields are tolerated
+	"ismaster":    lenientCommand((*Dispatcher).hello), // legacy alias of hello; strict:false
+	"ping":        strictCommand((*Dispatcher).ping, newFieldSet()),
+	"endsessions": strictCommand((*Dispatcher).endSessions, newFieldSet("endSessions")),
+	"buildinfo":   lenientCommand((*Dispatcher).buildInfo), // no IDL
 
 	// reads + cursors
-	"find":            (*Dispatcher).find,
-	"getmore":         (*Dispatcher).getMore,
-	"killcursors":     (*Dispatcher).killCursors,
-	"count":           (*Dispatcher).count,
-	"distinct":        (*Dispatcher).distinct,
-	"aggregate":       (*Dispatcher).aggregate,
-	"listcollections": (*Dispatcher).listCollections,
-	"listindexes":     (*Dispatcher).listIndexes,
+	"find": strictCommand((*Dispatcher).find, newFieldSet("filter", "projection", "sort", "hint", "querySettings", "collation", "skip",
+		"limit", "batchSize", "singleBatch", "allowDiskUse", "min", "max", "returnKey", "showRecordId",
+		"$queryOptions", "tailable", "oplogReplay", "noCursorTimeout", "awaitData", "allowPartialResults",
+		"let", "term", "readOnce", "allowSpeculativeMajorityRead", "$_requestResumeToken", "$_resumeAfter",
+		"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
+		"mirrored", "sampleId", "includeQueryStatsMetrics")),
+	"getmore":         strictCommand((*Dispatcher).getMore, newFieldSet("collection", "batchSize", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")),
+	"killcursors":     strictCommand((*Dispatcher).killCursors, newFieldSet("cursors")),
+	"count":           strictCommand((*Dispatcher).count, newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId")),
+	"distinct":        strictCommand((*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
+	"aggregate":       strictCommand((*Dispatcher).aggregate, newFieldSet("pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation", "readConcern", "collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions", "collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken", "useNewUpsert", "includeQueryStatsMetrics")),
+	"listcollections": strictCommand((*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops")),
+	"listindexes":     strictCommand((*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
 
 	// writes
-	"insert":        (*Dispatcher).insert,
-	"update":        (*Dispatcher).update,
-	"delete":        (*Dispatcher).delete,
-	"findandmodify": (*Dispatcher).findAndModify,
-	"bulkwrite":     (*Dispatcher).bulkWrite,
+	"insert": strictCommand((*Dispatcher).insert, newFieldSet("documents", "bypassDocumentValidation", "ordered", "stmtIds",
+		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
+	"update": strictCommand((*Dispatcher).update, newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
+		"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
+	"delete": strictCommand((*Dispatcher).delete, newFieldSet("deletes", "bypassDocumentValidation", "ordered", "stmtIds",
+		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
+	"findandmodify": strictCommand((*Dispatcher).findAndModify, newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
+		"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
+		"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID")),
+	"bulkwrite": lenientCommand((*Dispatcher).bulkWrite),
 
 	// DDL
-	"create":           (*Dispatcher).create,
-	"drop":             (*Dispatcher).drop,
-	"dropdatabase":     (*Dispatcher).dropDatabase,
-	"createindexes":    (*Dispatcher).createIndexes,
-	"dropindexes":      (*Dispatcher).dropIndexes,
-	"renamecollection": (*Dispatcher).renameCollection,
-	"collmod":          (*Dispatcher).collMod,
-	"converttocapped":  (*Dispatcher).convertToCapped,
-	"reindex":          (*Dispatcher).reIndex,
-	"compact":          (*Dispatcher).compact,
+	"create": strictCommand((*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
+		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
+		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
+		"expireAfterSeconds", "encryptedFields", "temp", "flags")),
+	"drop":             strictCommand((*Dispatcher).drop, newFieldSet("collectionUUID")),
+	"dropdatabase":     strictCommand((*Dispatcher).dropDatabase, newFieldSet()),
+	"createindexes":    strictCommand((*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
+	"dropindexes":      strictCommand((*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
+	"renamecollection": strictCommand((*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID")),
+	"collmod":          lenientCommand((*Dispatcher).collMod),
+	"converttocapped":  lenientCommand((*Dispatcher).convertToCapped),
+	"reindex":          lenientCommand((*Dispatcher).reIndex),
+	"compact":          lenientCommand((*Dispatcher).compact),
 
 	// diagnostic / admin
-	"serverstatus":     (*Dispatcher).serverStatus,
-	"hostinfo":         (*Dispatcher).hostInfo,
-	"connectionstatus": (*Dispatcher).connectionStatus,
-	"listdatabases":    (*Dispatcher).listDatabases,
-	"dbstats":          (*Dispatcher).dbStats,
-	"collstats":        (*Dispatcher).collStats,
-	"datasize":         (*Dispatcher).dataSize,
-	"explain":          (*Dispatcher).explain,
-	"getparameter":     (*Dispatcher).getParameter,
-	"getlog":           (*Dispatcher).getLog,
-	"whatsmyuri":       (*Dispatcher).whatsMyURI,
-	"listcommands":     (*Dispatcher).listCommands,
-	"validate":         (*Dispatcher).validate,
+	"serverstatus":     lenientCommand((*Dispatcher).serverStatus),
+	"hostinfo":         lenientCommand((*Dispatcher).hostInfo),
+	"connectionstatus": lenientCommand((*Dispatcher).connectionStatus),
+	"listdatabases":    strictCommand((*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter")),
+	"dbstats":          lenientCommand((*Dispatcher).dbStats),
+	"collstats":        lenientCommand((*Dispatcher).collStats),
+	"datasize":         lenientCommand((*Dispatcher).dataSize),
+	"explain":          lenientCommand((*Dispatcher).explain),
+	"getparameter":     lenientCommand((*Dispatcher).getParameter),
+	"getlog":           lenientCommand((*Dispatcher).getLog),
+	"whatsmyuri":       lenientCommand((*Dispatcher).whatsMyURI),
+	"listcommands":     lenientCommand((*Dispatcher).listCommands),
+	"validate":         lenientCommand((*Dispatcher).validate),
 
 	// sessions
-	"killsessions":    (*Dispatcher).killSessions,
-	"killallsessions": (*Dispatcher).killAllSessions,
-	"refreshsessions": (*Dispatcher).refreshSessions,
+	"killsessions":    lenientCommand((*Dispatcher).killSessions),
+	"killallsessions": lenientCommand((*Dispatcher).killAllSessions),
+	"refreshsessions": lenientCommand((*Dispatcher).refreshSessions),
 
 	// external-engine (JavaScript runtime / Atlas search). NOTE: the exact standalone behaviour of
 	// the Atlas search-index commands (recognized-unsupported vs CommandNotFound on a non-Atlas
 	// server) is to be confirmed against the oracle when the differential runs.
-	"mapreduce":           (*Dispatcher).mapReduce,
-	"createsearchindexes": (*Dispatcher).createSearchIndexes,
-	"dropsearchindex":     (*Dispatcher).dropSearchIndex,
-	"updatesearchindex":   (*Dispatcher).updateSearchIndex,
-	"listsearchindexes":   (*Dispatcher).listSearchIndexes,
+	"mapreduce":           lenientCommand((*Dispatcher).mapReduce),
+	"createsearchindexes": lenientCommand((*Dispatcher).createSearchIndexes),
+	"dropsearchindex":     lenientCommand((*Dispatcher).dropSearchIndex),
+	"updatesearchindex":   lenientCommand((*Dispatcher).updateSearchIndex),
+	"listsearchindexes":   lenientCommand((*Dispatcher).listSearchIndexes),
 }
 
 // Handle is the wire.HandlerFunc: it renders one request to a reply document. Command failures are
@@ -148,14 +174,11 @@ func (d *Dispatcher) Handle(req *wire.Request) (bson.Raw, error) {
 }
 
 func (d *Dispatcher) dispatch(req *wire.Request) (bson.D, error) {
-	h, ok := commands[strings.ToLower(req.Command)]
+	handler, ok := commands[strings.ToLower(req.Command)]
 	if !ok {
 		return nil, mongoerr.CommandNotFound(req.Command)
 	}
-	if err := validateFields(req); err != nil {
-		return nil, err
-	}
-	return h(d, req)
+	return handler(d, req)
 }
 
 // --- implemented handlers ---
