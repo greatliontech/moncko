@@ -9,7 +9,6 @@ import (
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"pgregory.net/rapid"
 )
 
@@ -261,36 +260,34 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)
 		}
-		insertBoth(t, b, coll, docs)
-
-		cmd := bD(bE("findAndModify", coll))
-		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
-			cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
-			cmd = append(cmd, bE("update", genUpdate(t)), bE("upsert", true))
-		} else {
-			cmd = append(cmd, bE("query", genFilter(t, 3)))
-			if rapid.Bool().Draw(t, "remove") {
-				cmd = append(cmd, bE("remove", true))
+		withSeededColl(t, b, coll, docs, func() {
+			cmd := bD(bE("findAndModify", coll))
+			if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+				cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
+				cmd = append(cmd, bE("update", genUpdate(t)), bE("upsert", true))
 			} else {
-				cmd = append(cmd, bE("update", genUpdate(t)))
+				cmd = append(cmd, bE("query", genFilter(t, 3)))
+				if rapid.Bool().Draw(t, "remove") {
+					cmd = append(cmd, bE("remove", true))
+				} else {
+					cmd = append(cmd, bE("update", genUpdate(t)))
+				}
 			}
-		}
-		if rapid.Bool().Draw(t, "sort") {
-			cmd = append(cmd, bE("sort", famSort(t)))
-		}
-		if rapid.Bool().Draw(t, "new") {
-			cmd = append(cmd, bE("new", true))
-		}
-		compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+			if rapid.Bool().Draw(t, "sort") {
+				cmd = append(cmd, bE("sort", famSort(t)))
+			}
+			if rapid.Bool().Draw(t, "new") {
+				cmd = append(cmd, bE("new", true))
+			}
+			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
+			compareMutationPostState(t, "post-findAndModify", runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), docs, constructedDocPathsFromFindAndModify(cmd))
+		})
 	})
 }
 
@@ -306,31 +303,29 @@ func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genReshapeDoc(t, i)
 		}
-		insertBoth(t, b, coll, docs)
-
-		cmd := bD(bE("findAndModify", coll))
-		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
-			cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
-			cmd = append(cmd, bE("update", genUpdatePipeline(t)), bE("upsert", true))
-		} else {
-			cmd = append(cmd, bE("query", genFilter(t, 3)), bE("update", genUpdatePipeline(t)))
-		}
-		if rapid.Bool().Draw(t, "sort") {
-			cmd = append(cmd, bE("sort", famSort(t)))
-		}
-		if rapid.Bool().Draw(t, "new") {
-			cmd = append(cmd, bE("new", true))
-		}
-		compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-		compareResultsLogical(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+		withSeededColl(t, b, coll, docs, func() {
+			cmd := bD(bE("findAndModify", coll))
+			if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+				cmd = append(cmd, bE("query", bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid"))))) // _id-pinned upsert → deterministic _id
+				cmd = append(cmd, bE("update", genUpdatePipeline(t)), bE("upsert", true))
+			} else {
+				cmd = append(cmd, bE("query", genFilter(t, 3)), bE("update", genUpdatePipeline(t)))
+			}
+			if rapid.Bool().Draw(t, "sort") {
+				cmd = append(cmd, bE("sort", famSort(t)))
+			}
+			if rapid.Bool().Draw(t, "new") {
+				cmd = append(cmd, bE("new", true))
+			}
+			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
+			compareMutationPostState(t, "post-findAndModify", runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), docs, constructedDocPathsFromFindAndModify(cmd))
+		})
 	})
 }
 

@@ -108,6 +108,12 @@ func runFind(t failer, c *mongo.Client, coll string, filter bson.D, opts ...opti
 	return findResult{}
 }
 
+func runFindAllByID(t failer, c *mongo.Client, coll string) findResult {
+	t.Helper()
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	return runFind(t, c, coll, bD(), byID)
+}
+
 // compareResults asserts the two outcomes are differentially equal: same success-vs-failure, then
 // byte-identical documents in order (the cursor envelope is excluded — only the documents are
 // compared) or an identical error code. A divergence here is a real moncko↔mongo difference.
@@ -194,32 +200,36 @@ func compareResultsApprox(t failer, oracle, moncko findResult, constructedDocPat
 }
 
 func compareUpdatePostState(t failer, oracle, moncko findResult, originals []bson.Raw, constructedDocPaths []string) {
+	compareMutationPostState(t, "post-update", oracle, moncko, originals, constructedDocPaths)
+}
+
+func compareMutationPostState(t failer, label string, oracle, moncko findResult, originals []bson.Raw, constructedDocPaths []string) {
 	t.Helper()
 	if oracle.failed != moncko.failed {
-		t.Errorf("post-update find success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+		t.Errorf("%s find success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)", label,
 			oracle.failed, oracle.code, moncko.failed, moncko.code)
 		return
 	}
 	if oracle.failed {
 		if oracle.code != moncko.code {
-			t.Errorf("post-update find error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+			t.Errorf("%s find error code differs: oracle=%d moncko=%d", label, oracle.code, moncko.code)
 		}
 		return
 	}
 	if len(oracle.docs) != len(moncko.docs) {
-		t.Errorf("post-update result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+		t.Errorf("%s result length differs: oracle=%d moncko=%d", label, len(oracle.docs), len(moncko.docs))
 		return
 	}
 	originalByID := rawDocsByID(originals)
 	for i := range oracle.docs {
 		if id, ok := rawIDKey(oracle.docs[i]); ok && bytes.Equal(oracle.docs[i], originalByID[id]) {
 			if !bytes.Equal(oracle.docs[i], moncko.docs[i]) {
-				t.Errorf("untouched post-update doc %d differs byte-for-byte:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+				t.Errorf("untouched %s doc %d differs byte-for-byte:\n oracle: %s\n moncko: %s", label, i, oracle.docs[i].String(), moncko.docs[i].String())
 			}
 			continue
 		}
 		if !docLogicalEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
-			t.Errorf("post-update doc %d differs:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+			t.Errorf("%s doc %d differs:\n oracle: %s\n moncko: %s", label, i, oracle.docs[i].String(), moncko.docs[i].String())
 		}
 	}
 }
@@ -267,6 +277,15 @@ func constructedDocPathsFromUpdate(u any) []string {
 	default:
 		return nil
 	}
+}
+
+func constructedDocPathsFromFindAndModify(cmd bson.D) []string {
+	for _, e := range cmd {
+		if e.Key == "update" {
+			return constructedDocPathsFromUpdate(e.Value)
+		}
+	}
+	return nil
 }
 
 func constructedDocPathsFromUpdateDoc(update bson.D) []string {
@@ -435,6 +454,13 @@ func seedBoth(t failer, b *backends, docs []bson.Raw) string {
 	coll := freshColl()
 	insertBoth(t, b, coll, docs)
 	return coll
+}
+
+func withSeededColl(t failer, b *backends, coll string, docs []bson.Raw, run func()) {
+	t.Helper()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	run()
 }
 
 // clearColl empties coll on both backends (deleteMany{}), keeping the collection itself. It lets a

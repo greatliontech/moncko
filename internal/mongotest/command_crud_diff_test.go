@@ -78,7 +78,6 @@ func TestDiffInsertRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
@@ -91,17 +90,13 @@ func TestDiffInsertRapid(t *testing.T) {
 					d.Set(f, genInsertableValue(t, 2))
 				}
 			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
+			docs[i] = mustRawDoc(d)
 		}
 		ordered := rapid.Bool().Draw(t, "ordered")
 		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
 		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
 		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
-		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll))
 	})
 }
 
@@ -161,11 +156,10 @@ func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
 // ($nosuchop -> write-error) and the limit validation (limit != 0/1 -> command error) ride the delete path.
 func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, deletes bson.A) {
 	t.Helper()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, docs)
-	compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	withSeededColl(t, b, coll, docs, func() {
+		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
+		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll))
+	})
 }
 
 // TestDiffDeleteRapid: random delete statements (a generated filter; limit 0/1 plus the occasional
@@ -637,12 +631,11 @@ func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
 // resulting collection match.
 func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, u any, multi, upsert bool) {
 	t.Helper()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, docs)
-	updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
-	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
-	// order (testing.md §5); values and array order are still exact.
-	compareUpdatePostState(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), docs, constructedDocPathsFromUpdate(u))
+	withSeededColl(t, b, coll, docs, func() {
+		updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
+		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
+		// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
+		// order (testing.md §5); values and array order are still exact.
+		compareUpdatePostState(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), docs, constructedDocPathsFromUpdate(u))
+	})
 }
