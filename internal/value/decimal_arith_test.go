@@ -83,6 +83,54 @@ func TestDecimalArithSpecials(t *testing.T) {
 	}
 }
 
+func TestDecimalModCohort(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b Value
+		want string
+	}{
+		{"trailing zeros from dividend", decLit("1.50"), decLit("1"), "0.50"},
+		{"trailing zeros from divisor", Int32(5), decLit("2.00"), "1.00"},
+		{"large quotient remains exact", decLit("1E+34"), decLit("1"), "0"},
+		{"negative remainder keeps scale", decLit("-7.50"), decLit("2"), "-1.50"},
+		{"negative zero keeps dividend sign", decLit("-1.00"), decLit("1"), "-0.00"},
+		{"infinite divisor returns coerced dividend", Int64(5), decLit("Infinity"), "5"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, zero := ModNumeric(c.a, c.b)
+			d, ok := got.(Decimal)
+			if zero || !ok || d.String() != c.want {
+				t.Errorf("ModNumeric(%v,%v) = %#v zero=%v, want decimal %s", c.a, c.b, got, zero, c.want)
+			}
+		})
+	}
+}
+
+func TestDecimalModNaNPayload(t *testing.T) {
+	quietPayload := Decimal{H: 0x7c00000000000000, L: 0x1}
+	signalingPayload := Decimal{H: 0x7e00000000000000, L: 0x2}
+	cases := []struct {
+		name string
+		a, b Value
+		want Decimal
+	}{
+		{"left quiet payload", quietPayload, decLit("1"), quietPayload},
+		{"left signaling payload", signalingPayload, decLit("1"), quietDecimalNaN(signalingPayload)},
+		{"right quiet payload", decLit("1"), quietPayload, quietPayload},
+		{"right signaling payload", decLit("1"), signalingPayload, quietDecimalNaN(signalingPayload)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, zero := ModNumeric(c.a, c.b)
+			d, ok := got.(Decimal)
+			if zero || !ok || d != c.want {
+				t.Errorf("ModNumeric(%v,%v) = %#v zero=%v, want %#v", c.a, c.b, got, zero, c.want)
+			}
+		})
+	}
+}
+
 func TestIdenticalDecimal(t *testing.T) {
 	if !Identical(decLit("1.0"), decLit("1")) {
 		t.Errorf("decimal cohorts with the same numeric value should be identical")

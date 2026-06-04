@@ -1,4 +1,4 @@
-# Residual decimal128 byte gaps ($mod cohort, double→decimal coercion)
+# Residual decimal128 byte gaps (double→decimal coercion)
 
 Lands: when the remaining decimal byte gaps below are closed
 
@@ -20,15 +20,19 @@ by value/cohort-insensitive compare, and NaN not identical to itself. `TestDiffU
 byte-verifies decimal/int/long `$inc`/`$mul` results and `nModified` against the oracle while still
 excluding the double→decimal coercion gap below.
 
+## Resolved: `$mod` cohort
+
+`decBinMod` remains on `math/big` for the quotient/remainder value because ericlagergren's `Context.Rem`
+is the GDA remainder, which signals `DivisionImpossible`→NaN when the integer quotient exceeds 34 digits
+(for example, `1e34 mod 1`), while mongod's `bid128_fmod` is exact at any magnitude. The encoder now
+matches the vendored Intel BID source: finite remainders are rendered at
+`min(exponent(lhsDecimal), exponent(rhsDecimal))` with the dividend sign, and an infinite divisor returns
+the already decimal-coerced dividend. `TestDiffDecimalArithBytesRapid` byte-verifies `$mod` with the
+other decimal arithmetic operators for decimal/int/long operands.
+
 ## Remaining gaps
 
-1. **`$mod` cohort.** `decBinMod` stays on `math/big` (ericlagergren's `Context.Rem` is the GDA
-   remainder, which signals `DivisionImpossible`→NaN when the integer quotient exceeds 34 digits, e.g.
-   `1e34 mod 1`, whereas mongod's `bid128_fmod` is exact at any magnitude). The remainder is
-   value-exact but encoded via `decFromRat`'s normalized 34-digit cohort, which does not match mongod's
-   fmod cohort. (To close: derive fmod's preferred exponent and re-quantize, like division.)
-
-2. **double→decimal coercion.** A double operand mixed into an expression/update decimal op is coerced
+1. **double→decimal coercion.** A double operand mixed into an expression/update decimal op is coerced
    at 15 significant digits; `$group`'s decimal combine uses `DoubleDoubleSummation::getDecimal()` at 34
    digits. Finite `$group` cases are byte-exact, but mongod's Intel BID assigns a **non-contractual NaN
    payload** (`…0800000000000000`) when converting a double-derived NaN (an explicit double NaN, or
@@ -39,6 +43,6 @@ excluding the double→decimal coercion gap below.
 
 ## References
 
-- `internal/value/decimal_arith.go` (ericlagergren `+−×÷`; `decBinMod`/`decFromRat` on math/big).
+- `internal/value/decimal_arith.go` (ericlagergren `+−×÷`; exact `decBinMod` value plus `bid128_fmod` cohort encoder).
 - `internal/value/codec.go` (`Identical` — SafeNum identity, including Decimal128).
 - mongo v8.0 `src/mongo/platform/decimal128.cpp` (Intel BID; preferred-exponent + fmod).

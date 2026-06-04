@@ -157,24 +157,30 @@ func decBinDiv(a, b Value) (Value, bool) {
 // decBinMod stays on math/big: ericlagergren's Context.Rem is the GDA "remainder", which signals
 // DivisionImpossible (→ NaN) when the integer quotient exceeds the 34-digit precision (e.g. 1e34 mod 1),
 // whereas mongod's bid128_fmod returns the true remainder at any magnitude. An exact rational quotient
-// truncated toward zero matches fmod at any magnitude. (The remainder is value-exact; its byte cohort
-// is the existing decimal-update-bytes deferral — unlike +,-,*,/ which are byte-exact via ericlagergren.)
+// truncated toward zero matches fmod at any magnitude; bid128_fmod encodes finite remainders at
+// min(exponent(lhs), exponent(rhs)) with the dividend sign, so render that cohort directly.
 func decBinMod(a, b Value) (Value, bool) {
-	na, nb := toDecNum(a), toDecNum(b)
-	if nb.cls == decFinite && nb.r.Sign() == 0 {
+	na, nb := toDecOperand(a), toDecOperand(b)
+	if nb.num.cls == decFinite && nb.num.r.Sign() == 0 {
 		return nil, true // modulo by a finite zero is a command error
 	}
-	if na.cls == decNaN || nb.cls == decNaN || na.cls != decFinite {
-		return decValue(decNum{cls: decNaN}), false // NaN propagates; fmod(±Inf, y) = NaN
+	if na.num.cls == decNaN {
+		return quietDecimalNaN(na.dec), false
 	}
-	if nb.cls != decFinite { // fmod(x, ±Inf) = x
-		return decValue(na), false
+	if nb.num.cls == decNaN {
+		return quietDecimalNaN(nb.dec), false
+	}
+	if na.num.cls != decFinite {
+		return decValue(decNum{cls: decNaN}), false // fmod(±Inf, y) = NaN
+	}
+	if nb.num.cls != decFinite { // fmod(x, ±Inf) = x after decimal coercion
+		return na.dec, false
 	}
 	// trunc(a/b) toward zero, remainder = a - b·q (carries the dividend's sign), like fmod.
-	q := new(big.Int).Quo(new(big.Int).Mul(na.r.Num(), nb.r.Denom()),
-		new(big.Int).Mul(na.r.Denom(), nb.r.Num()))
-	rem := new(big.Rat).Sub(na.r, new(big.Rat).Mul(nb.r, new(big.Rat).SetInt(q)))
-	return decValue(decNum{cls: decFinite, r: rem}), false
+	q := new(big.Int).Quo(new(big.Int).Mul(na.num.r.Num(), nb.num.r.Denom()),
+		new(big.Int).Mul(na.num.r.Denom(), nb.num.r.Num()))
+	rem := new(big.Rat).Sub(na.num.r, new(big.Rat).Mul(nb.num.r, new(big.Rat).SetInt(q)))
+	return decFromRatExp(rem, min(na.exp, nb.exp), decimalNegative(na.dec)), false
 }
 
 // --- math/big decimal machinery (retained for $mod's exact-at-any-magnitude remainder) ---
@@ -192,6 +198,37 @@ const (
 type decNum struct {
 	cls decClass
 	r   *big.Rat // valid iff cls == decFinite
+}
+
+type decOperand struct {
+	num decNum
+	dec Decimal
+	exp int // valid iff num.cls == decFinite
+}
+
+func coerceDecimal(v Value) Decimal {
+	if d, ok := v.(Decimal); ok {
+		return d
+	}
+	return fromEric(numToEric(v))
+}
+
+func toDecOperand(v Value) decOperand {
+	d := coerceDecimal(v)
+	if d.IsNaN() {
+		return decOperand{num: decNum{cls: decNaN}, dec: d}
+	}
+	switch d.infSign() {
+	case 1:
+		return decOperand{num: decNum{cls: decPosInf}, dec: d}
+	case -1:
+		return decOperand{num: decNum{cls: decNegInf}, dec: d}
+	}
+	_, exp, err := d.d128().BigInt()
+	if err != nil {
+		panic("value: finite Decimal128 BigInt failed: " + err.Error())
+	}
+	return decOperand{num: decNum{cls: decFinite, r: d.rat()}, dec: d, exp: exp}
 }
 
 // toDecNum converts any numeric Value to a decNum. A double is coerced at 15 significant digits
@@ -242,6 +279,16 @@ func decValue(n decNum) Value {
 	default:
 		return decFromRat(n.r)
 	}
+}
+
+func decimalNegative(d Decimal) bool {
+	s := d.String()
+	return len(s) > 0 && s[0] == '-'
+}
+
+func quietDecimalNaN(d Decimal) Decimal {
+	const quietMask64 uint64 = 0xfdffffffffffffff
+	return Decimal{H: d.H & quietMask64, L: d.L}
 }
 
 var bigTen = big.NewInt(10)
@@ -306,6 +353,33 @@ func decFromRat(r *big.Rat) Value {
 	out, err := bson.ParseDecimal128(s + "E" + strconv.Itoa(exp))
 	if err != nil {
 		panic("value: decFromRat encode: " + err.Error())
+	}
+	h, l := out.GetBytes()
+	return Decimal{H: h, L: l}
+}
+
+func decFromRatExp(r *big.Rat, exp int, negZero bool) Decimal {
+	neg := r.Sign() < 0 || (r.Sign() == 0 && negZero)
+	n := new(big.Int).Abs(r.Num())
+	d := new(big.Int).Set(r.Denom())
+	if exp < 0 {
+		n.Mul(n, pow10(-exp))
+	} else if exp > 0 {
+		d.Mul(d, pow10(exp))
+	}
+	q := new(big.Int)
+	rem := new(big.Int)
+	q.QuoRem(n, d, rem)
+	if rem.Sign() != 0 || numDigits(q) > 34 {
+		panic("value: fmod remainder does not fit the derived Decimal128 cohort")
+	}
+	s := q.String()
+	if neg {
+		s = "-" + s
+	}
+	out, err := bson.ParseDecimal128(s + "E" + strconv.Itoa(exp))
+	if err != nil {
+		panic("value: decFromRatExp encode: " + err.Error())
 	}
 	h, l := out.GetBytes()
 	return Decimal{H: h, L: l}

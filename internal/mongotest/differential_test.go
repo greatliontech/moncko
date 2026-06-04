@@ -2876,12 +2876,12 @@ func genDecArithNum(t *rapid.T) value.Value {
 	}
 }
 
-// TestDiffDecimalArithBytesRapid: a $project computing $add/$subtract/$multiply/$divide where at least
+// TestDiffDecimalArithBytesRapid: a $project computing $add/$subtract/$multiply/$divide/$mod where at least
 // one operand is a decimal must produce a BYTE-IDENTICAL decimal result on moncko and the oracle — the
 // IEEE cohort (coefficient AND exponent), not just the value. This is the decimal-update-bytes win from
-// the ericlagergren backend (which preserves mongod's Intel-BID result cohort for +,-,*,/). $mod is
-// excluded (its remainder is value-exact via math/big but its cohort is not yet matched). A leading
-// $sort fixes the stream so a divide-by-zero error code is deterministic.
+// the ericlagergren backend (which preserves mongod's Intel-BID result cohort for +,-,*,/) plus the
+// source-grounded bid128_fmod cohort encoder for $mod. A leading $sort fixes the stream so a divide/mod
+// by zero error code is deterministic.
 func TestDiffDecimalArithBytesRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -2903,7 +2903,7 @@ func TestDiffDecimalArithBytesRapid(t *testing.T) {
 			docs[i] = raw
 		}
 		insertBoth(t, b, coll, docs)
-		op := rapid.SampledFrom([]string{"$add", "$subtract", "$multiply", "$divide"}).Draw(t, "dop")
+		op := rapid.SampledFrom([]string{"$add", "$subtract", "$multiply", "$divide", "$mod"}).Draw(t, "dop")
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
 			bD(bE("$project", bD(bE("r", bD(bE(op, bson.A{"$a", "$b"})))))),
