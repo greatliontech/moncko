@@ -1656,6 +1656,68 @@ func genInArray(t *rapid.T) bson.A {
 	return a
 }
 
+// genElemMatchBody draws a $elemMatch argument: object form (a sub-predicate on an element field x/y,
+// exercising document descent) or value form (operators applied to the element directly).
+func genElemMatchBody(t *rapid.T) bson.D {
+	if rapid.Bool().Draw(t, "emobj") {
+		f := rapid.SampledFrom([]string{"x", "y"}).Draw(t, "emfield")
+		if rapid.Bool().Draw(t, "emeq") {
+			return bD(bE(f, genConst(t)))
+		}
+		op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq", "$ne"}).Draw(t, "emsubop")
+		return bD(bE(f, bD(bE(op, genConst(t)))))
+	}
+	return genElemValueBody(t)
+}
+
+// genAllArray draws a $all argument array, spanning the three faithful shapes (expression_parser.cpp:
+// 1508): the $elemMatch-keyed mode (every element {$elemMatch:…}); the value/regex mode (constants,
+// regex literals, bare {k:v} objects → equality); and two invalid shapes for error-code parity — a
+// $elemMatch element mixed with a non-$elemMatch one ("$all/$elemMatch has to be consistent"), and a
+// $-operator object element ("no $ expressions in $all").
+func genAllArray(t *rapid.T) bson.A {
+	switch rapid.IntRange(0, 4).Draw(t, "allmode") {
+	case 0:
+		n := rapid.IntRange(1, 2).Draw(t, "allemn")
+		a := make(bson.A, n)
+		for i := range a {
+			a[i] = bD(bE("$elemMatch", genElemMatchBody(t)))
+		}
+		return a
+	case 1:
+		// inconsistent: a leading $elemMatch element followed by a non-$elemMatch one.
+		return bson.A{bD(bE("$elemMatch", genElemMatchBody(t))), genConst(t)}
+	case 2:
+		// a path-accepting-keyword object element → "no $ expressions in $all".
+		switch rapid.IntRange(0, 2).Draw(t, "allbad") {
+		case 0:
+			op := rapid.SampledFrom([]string{"$gt", "$lt", "$eq", "$gte", "$lte"}).Draw(t, "allbadcmp")
+			return bson.A{bD(bE(op, genConst(t)))}
+		case 1:
+			return bson.A{bD(bE("$in", genConstArray(t)))}
+		default:
+			// $elemMatch NOT first (a leading scalar selects value/regex mode), so it is read as a
+			// forbidden operator object, not as $elemMatch mode.
+			return bson.A{genConst(t), bD(bE("$elemMatch", genElemMatchBody(t)))}
+		}
+	default:
+		// value/regex mode: constants, regex literals, and bare {k:v} objects (equality).
+		n := rapid.IntRange(0, 3).Draw(t, "allvn")
+		a := make(bson.A, n)
+		for i := range a {
+			switch rapid.IntRange(0, 3).Draw(t, "allelem") {
+			case 0:
+				a[i] = genRegexLiteral(t)
+			case 1:
+				a[i] = bD(bE(rapid.SampledFrom([]string{"x", "y"}).Draw(t, "allbk"), genConst(t)))
+			default:
+				a[i] = genConst(t)
+			}
+		}
+		return a
+	}
+}
+
 // genElemValueBody builds a $elemMatch value-form body — operators applied directly to each array
 // element. Spans comparisons plus the per-element forms $exists and $not (object body, multi-op body,
 // and regex literal), occasionally ANDing a comparison with one of them (distinct keys) to exercise
@@ -1716,19 +1778,9 @@ func genFieldPredicate(t *rapid.T) any {
 	case 7:
 		return bD(bE("$mod", bson.A{rapid.IntRange(1, 5).Draw(t, "modd"), rapid.IntRange(0, 4).Draw(t, "modr")}))
 	case 8:
-		return bD(bE("$all", genConstArray(t)))
+		return bD(bE("$all", genAllArray(t)))
 	case 9:
-		if rapid.Bool().Draw(t, "emobj") {
-			// object form: a sub-predicate on an element field (x/y) — exercises $elemMatch's document
-			// descent (vs the value form below, which applies operators to the element directly).
-			f := rapid.SampledFrom([]string{"x", "y"}).Draw(t, "emfield")
-			if rapid.Bool().Draw(t, "emeq") {
-				return bD(bE("$elemMatch", bD(bE(f, genConst(t)))))
-			}
-			op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq", "$ne"}).Draw(t, "emsubop")
-			return bD(bE("$elemMatch", bD(bE(f, bD(bE(op, genConst(t)))))))
-		}
-		return bD(bE("$elemMatch", genElemValueBody(t)))
+		return bD(bE("$elemMatch", genElemMatchBody(t)))
 	case 10:
 		if rapid.Bool().Draw(t, "notregex") {
 			return bD(bE("$not", genRegexLiteral(t))) // {$not: /re/} — negate the regex match

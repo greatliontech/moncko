@@ -278,19 +278,27 @@ func compileRE2(pattern, options string) (*regexp.Regexp, error) {
 	return nil, mongoerr.Newf(mongoerr.CodeBadValue, "moncko: regex compile failed: %v", err)
 }
 
-// --- $all (plain values; $elemMatch/regex elements are not yet supported) ---
+// --- $all (the AND of its element predicates: equality / regex / $elemMatch) ---
 
+// allNode is mongo's representation of $all: an AND of one conjunct per array element, each a leaf
+// predicate over the same path (expression_parser.cpp:1508 builds an AndMatchExpression). An empty
+// list ({$all:[]}) matches nothing (mongo: AlwaysFalseMatchExpression).
 type allNode struct {
-	pathLeaf
-	values []value.Value
+	conjuncts []MatchExpr
 }
 
+func (*allNode) isMatchExpr() {}
+
 func (a *allNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
-	if len(a.values) == 0 {
+	if len(a.conjuncts) == 0 {
 		return false, nil // {$all: []} matches nothing
 	}
-	for _, want := range a.values {
-		if !a.matchPath(doc, func(e value.Value) bool { return compareMatch(opEQ, e, want) }, rec) {
+	for _, c := range a.conjuncts {
+		ok, err := c.Matches(doc, rec)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
 			if rec != nil { // a failed conjunct resets the positional offset (as in $and)
 				rec.reset()
 			}
@@ -298,6 +306,20 @@ func (a *allNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// allForbiddenKeywords is mongo's path-accepting-keyword table (expression_parser.cpp:2293, the
+// user-facing subset): in $all's non-$elemMatch mode, an object element whose FIRST field is one of
+// these is the "no $ expressions in $all" error. $not is deliberately absent — mongo routes it outside
+// that table (parseSubField), so a {$not:…} object element is matched as a literal equality, not
+// rejected.
+var allForbiddenKeywords = map[string]bool{
+	"$all": true, "$bitsAllClear": true, "$bitsAllSet": true, "$bitsAnyClear": true,
+	"$bitsAnySet": true, "$elemMatch": true, "$eq": true, "$exists": true,
+	"$geoIntersects": true, "$geoNear": true, "$geoWithin": true, "$gt": true, "$gte": true,
+	"$in": true, "$lt": true, "$lte": true, "$mod": true, "$ne": true, "$near": true,
+	"$nearSphere": true, "$nin": true, "$options": true, "$regex": true, "$size": true,
+	"$type": true, "$within": true,
 }
 
 func parseAll(path string, rv bson.RawValue) (MatchExpr, error) {
@@ -309,18 +331,77 @@ func parseAll(path string, rv bson.RawValue) (MatchExpr, error) {
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $all array")
 	}
-	vals := make([]value.Value, 0, len(elems))
-	for _, e := range elems {
-		if e.Value().Type == bson.TypeEmbeddedDocument || e.Value().Type == bson.TypeRegex {
-			return nil, mongoerr.Unimplemented("$all with $elemMatch or regex elements")
+
+	// $elemMatch mode is keyed off the FIRST element being {$elemMatch: …}; every element must then be
+	// {$elemMatch: …}, else "$all/$elemMatch has to be consistent" (expression_parser.cpp:1521).
+	if len(elems) > 0 && firstFieldIs(elems[0].Value(), "$elemMatch") {
+		conjuncts := make([]MatchExpr, 0, len(elems))
+		for _, e := range elems {
+			sub, ok := e.Value().DocumentOK()
+			if !ok {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "$all/$elemMatch has to be consistent")
+			}
+			first, err := bson.Raw(sub).IndexErr(0)
+			if err != nil || first.Key() != "$elemMatch" {
+				return nil, mongoerr.New(mongoerr.CodeBadValue, "$all/$elemMatch has to be consistent")
+			}
+			em, err := parseElemMatch(path, first.Value())
+			if err != nil {
+				return nil, err
+			}
+			conjuncts = append(conjuncts, em)
 		}
-		v, err := decodeVal(e.Value())
-		if err != nil {
-			return nil, err
-		}
-		vals = append(vals, v)
+		return &allNode{conjuncts: conjuncts}, nil
 	}
-	return &allNode{pathLeaf: leaf(path), values: vals}, nil
+
+	// Value/regex mode: a regex literal → a regex predicate; an object whose first field is a
+	// path-accepting keyword → "no $ expressions in $all"; anything else (scalar or bare {k:v}) →
+	// equality (expression_parser.cpp:1555).
+	conjuncts := make([]MatchExpr, 0, len(elems))
+	for _, e := range elems {
+		switch {
+		case e.Value().Type == bson.TypeRegex:
+			rn, err := parseRegex(path, e.Value(), bson.RawValue{})
+			if err != nil {
+				return nil, err
+			}
+			conjuncts = append(conjuncts, rn)
+		case isForbiddenAllObject(e.Value()):
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "no $ expressions in $all")
+		default:
+			v, err := decodeVal(e.Value())
+			if err != nil {
+				return nil, err
+			}
+			conjuncts = append(conjuncts, &comparison{pathLeaf: leaf(path), op: opEQ, rhs: v})
+		}
+	}
+	return &allNode{conjuncts: conjuncts}, nil
+}
+
+// firstFieldIs reports whether rv is an embedded document whose first field has the given key.
+func firstFieldIs(rv bson.RawValue, key string) bool {
+	d, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	first, err := bson.Raw(d).IndexErr(0)
+	return err == nil && first.Key() == key
+}
+
+// isForbiddenAllObject reports whether a $all value/regex-mode element is an object whose first field
+// is a path-accepting keyword — the "no $ expressions in $all" error (expression_parser.cpp:1562). An
+// empty object {} (no first field) and a bare {k:v} are not forbidden — they are equality operands.
+func isForbiddenAllObject(rv bson.RawValue) bool {
+	d, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	first, err := bson.Raw(d).IndexErr(0)
+	if err != nil {
+		return false
+	}
+	return allForbiddenKeywords[first.Key()]
 }
 
 // --- $elemMatch (object form: a sub-filter on array elements; value form: predicates on elements) ---
