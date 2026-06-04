@@ -1628,6 +1628,19 @@ func genConstArray(t *rapid.T) bson.A {
 	return a
 }
 
+// matcherRegexPatterns: RE2-valid patterns biased to hit the corpus strings (genStr = [a-zA-Z0-9 ]).
+// Kept valid-only so the matcher differential stays on the match channel (invalid-regex error-code
+// parity is exercised separately).
+var matcherRegexPatterns = []string{"^a", "b", "[0-9]", "x.*", "5", "a.c", "[a-z]+", "", ".*", "z$"}
+
+// genRegexLiteral draws a BSON regex literal (the /pat/opts form) for the $in/$all/$not paths.
+func genRegexLiteral(t *rapid.T) bson.Regex {
+	return bson.Regex{
+		Pattern: rapid.SampledFrom(matcherRegexPatterns).Draw(t, "relit"),
+		Options: rapid.SampledFrom([]string{"", "i", "m", "s"}).Draw(t, "relitopts"),
+	}
+}
+
 // genFieldPredicate generates the right-hand side of a {field: …} clause: an equality value or one of
 // the path/array operators.
 func genFieldPredicate(t *rapid.T) any {
@@ -1664,6 +1677,9 @@ func genFieldPredicate(t *rapid.T) any {
 		}
 		return bD(bE("$elemMatch", bD(bE(rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte"}).Draw(t, "emop"), genConst(t)))))
 	case 10:
+		if rapid.Bool().Draw(t, "notregex") {
+			return bD(bE("$not", genRegexLiteral(t))) // {$not: /re/} — negate the regex match
+		}
 		return bD(bE("$not", bD(bE(rapid.SampledFrom([]string{"$gt", "$lt", "$eq", "$in"}).Draw(t, "notop"), genConst(t)))))
 	case 11:
 		re := bD(bE("$regex", rapid.SampledFrom([]any{"^a", "b", "[0-9]", "x.*", "5"}).Draw(t, "re")))

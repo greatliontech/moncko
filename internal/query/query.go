@@ -281,10 +281,16 @@ func truthy(rv bson.RawValue) bool {
 	}
 }
 
-// $not wraps an operator document (or a regex — a stub) and negates its whole-document match.
+// $not wraps an operator document (or a regex) and negates its whole-document match. A regex argument
+// negates the regex match (mongo: parseNot wraps a RegexMatchExpression in a NotMatchExpression,
+// expression_parser.cpp:1638).
 func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
 	if rv.Type == bson.TypeRegex {
-		return nil, mongoerr.Unimplemented("$not with a regex")
+		rn, err := parseRegex(path, rv, bson.RawValue{})
+		if err != nil {
+			return nil, err
+		}
+		return &notNode{child: rn}, nil
 	}
 	sub, ok := rv.DocumentOK()
 	if !ok {
