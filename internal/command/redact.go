@@ -17,17 +17,19 @@ import (
 //
 // mongod registers $$DESCEND/$$PRUNE/$$KEEP in $redact's VariablesParseState (not globally); moncko's
 // faithful collapse is an expr.Vars cell declaring those three names bound to the sentinels, so they
-// validate at parse only inside the redact expression. An expression returning anything else is 17053.
-func parseRedact(spec bson.RawValue) (stageFn, error) {
-	r, err := parseRedactStage(spec)
+// validate at parse only inside the redact expression. When $redact runs inside a correlated $lookup
+// sub-pipeline, that sentinel cell is a child of the outer lookup cell, matching mongod's nested variable
+// scope. An expression returning anything else is 17053.
+func parseRedact(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	r, err := parseRedactStage(spec, pc.vars)
 	if err != nil {
 		return nil, err
 	}
 	return r.stage, nil
 }
 
-func parseRedactStage(spec bson.RawValue) (*redactStage, error) {
-	cell := expr.NewVars([]string{"DESCEND", "PRUNE", "KEEP"})
+func parseRedactStage(spec bson.RawValue, outer *expr.Vars) (*redactStage, error) {
+	cell := expr.NewNestedVars(outer, []string{"DESCEND", "PRUNE", "KEEP"})
 	cell.Bind([]value.Value{value.Str("descend"), value.Str("prune"), value.Str("keep")})
 	e, err := expr.ParseWith(spec, cell)
 	if err != nil {

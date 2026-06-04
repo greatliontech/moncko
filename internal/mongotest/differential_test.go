@@ -9670,6 +9670,173 @@ func TestDiffLookupPipelineRapid(t *testing.T) {
 	})
 }
 
+func TestDiffLookupCorrelatedNestedAndDesugaredStages(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	extra := freshColl()
+	graph := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	defer dropColl(b, extra)
+	defer dropColl(b, graph)
+	rawDocs := func(docs ...bson.D) []bson.Raw {
+		t.Helper()
+		out := make([]bson.Raw, len(docs))
+		for i, doc := range docs {
+			raw, err := bson.Marshal(doc)
+			if err != nil {
+				t.Fatalf("marshal test doc: %v", err)
+			}
+			out[i] = bson.Raw(raw)
+		}
+		return out
+	}
+	insertBoth(t, b, main, rawDocs(
+		bD(bE("_id", int32(1)), bE("a", int32(1)), bE("ok", true)),
+		bD(bE("_id", int32(2)), bE("a", int32(6)), bE("ok", false)),
+	))
+	insertBoth(t, b, foreign, rawDocs(
+		bD(bE("_id", int32(10)), bE("b", int32(1)), bE("y", nil)),
+		bD(bE("_id", int32(11)), bE("b", int32(6)), bE("y", int32(2))),
+	))
+	insertBoth(t, b, extra, rawDocs(
+		bD(bE("_id", int32(20)), bE("main", int32(1)), bE("foreign", int32(1))),
+		bD(bE("_id", int32(21)), bE("main", int32(6)), bE("foreign", int32(6))),
+		bD(bE("_id", int32(22)), bE("main", int32(1)), bE("foreign", int32(6))),
+	))
+	insertBoth(t, b, graph, rawDocs(
+		bD(bE("_id", int32(30)), bE("v", int32(1)), bE("ok", true)),
+		bD(bE("_id", int32(31)), bE("v", int32(6)), bE("ok", false)),
+	))
+	sortID := bD(bE("$sort", bD(bE("_id", int32(1)))))
+	cases := []struct {
+		name     string
+		pipeline bson.A
+	}{
+		{
+			name: "bucket",
+			pipeline: bson.A{
+				bD(bE("$bucket", bD(
+					bE("groupBy", "$$v"),
+					bE("boundaries", bson.A{int32(0), int32(5), int32(10)}),
+					bE("output", bD(bE("total", bD(bE("$sum", "$$v"))), bE("n", bD(bE("$sum", int32(1)))))),
+				))),
+			},
+		},
+		{
+			name: "bucketAuto",
+			pipeline: bson.A{
+				bD(bE("$bucketAuto", bD(
+					bE("groupBy", "$$v"),
+					bE("buckets", int32(1)),
+					bE("output", bD(bE("total", bD(bE("$sum", "$$v"))), bE("vals", bD(bE("$push", "$b"))))),
+				))),
+			},
+		},
+		{
+			name: "sortByCount",
+			pipeline: bson.A{
+				bD(bE("$sortByCount", "$$v")),
+			},
+		},
+		{
+			name: "setWindowFields",
+			pipeline: bson.A{
+				bD(bE("$setWindowFields", bD(
+					bE("sortBy", bD(bE("_id", int32(1)))),
+					bE("partitionBy", "$$v"),
+					bE("output", bD(
+						bE("sumV", bD(bE("$sum", "$$v"), bE("window", bD(bE("documents", bson.A{"unbounded", "current"}))))),
+						bE("shifted", bD(bE("$shift", bD(bE("output", "$$v"), bE("by", int32(0)))))),
+					)),
+				))),
+				bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1)), bE("sumV", int32(1)), bE("shifted", int32(1))))),
+				sortID,
+			},
+		},
+		{
+			name: "fill",
+			pipeline: bson.A{
+				bD(bE("$fill", bD(
+					bE("sortBy", bD(bE("_id", int32(1)))),
+					bE("partitionBy", "$$v"),
+					bE("output", bD(bE("y", bD(bE("method", "locf"))), bE("z", bD(bE("value", "$$v"))))),
+				))),
+				bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1)), bE("y", int32(1)), bE("z", int32(1))))),
+				sortID,
+			},
+		},
+		{
+			name: "redact",
+			pipeline: bson.A{
+				bD(bE("$redact", bD(bE("$cond", bson.A{bD(bE("$eq", bson.A{"$$v", int32(1)})), "$$KEEP", "$$PRUNE"})))),
+				sortID,
+			},
+		},
+		{
+			name: "unionWith-documents",
+			pipeline: bson.A{
+				bD(bE("$unionWith", bD(bE("pipeline", bson.A{bD(bE("$documents", bson.A{bD(bE("_id", int32(900)), bE("b", "$$v"))}))})))),
+				sortID,
+			},
+		},
+		{
+			name: "facet",
+			pipeline: bson.A{
+				bD(bE("$facet", bD(
+					bE("hits", bson.A{bD(bE("$match", bD(bE("$expr", bD(bE("$eq", bson.A{"$b", "$$v"})))))), bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1))))), sortID}),
+					bE("grouped", bson.A{bD(bE("$group", bD(bE("_id", "$$v"), bE("n", bD(bE("$sum", int32(1)))))))}),
+				))),
+			},
+		},
+		{
+			name: "nestedLookup",
+			pipeline: bson.A{
+				bD(bE("$lookup", bD(
+					bE("from", extra),
+					bE("let", bD(bE("outerCopy", "$$v"), bE("v", "$b"))),
+					bE("pipeline", bson.A{
+						bD(bE("$match", bD(bE("$expr", bD(bE("$and", bson.A{bD(bE("$eq", bson.A{"$main", "$$outerCopy"})), bD(bE("$eq", bson.A{"$foreign", "$$v"}))})))))),
+						bD(bE("$project", bD(bE("_id", int32(1)), bE("main", int32(1)), bE("foreign", int32(1))))),
+						sortID,
+					}),
+					bE("as", "nested"),
+				))),
+				bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1)), bE("nested", int32(1))))),
+				sortID,
+			},
+		},
+		{
+			name: "graphLookup",
+			pipeline: bson.A{
+				bD(bE("$graphLookup", bD(
+					bE("from", graph),
+					bE("startWith", "$$v"),
+					bE("connectFromField", "link"),
+					bE("connectToField", "v"),
+					bE("restrictSearchWithMatch", bD(bE("$expr", bD(bE("$eq", bson.A{"$ok", "$$ok"}))))),
+					bE("as", "g"),
+				))),
+				bD(bE("$project", bD(bE("_id", int32(1)), bE("b", int32(1)), bE("g", int32(1))))),
+				sortID,
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			lookup := bD(bE("$lookup", bD(
+				bE("from", foreign),
+				bE("let", bD(bE("v", "$a"), bE("ok", "$ok"))),
+				bE("pipeline", c.pipeline),
+				bE("as", "joined"),
+			)))
+			cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{sortID, lookup, sortID}), bE("cursor", bD()))
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
+}
+
 // --- $graphLookup differential. Per input document, a breadth-first transitive closure over a foreign
 // "graph" collection: startWith ("$start") seeds the frontier, each round matches foreign docs whose
 // connectToField "v" is in the frontier, and their connectFromField "link" (possibly an array →

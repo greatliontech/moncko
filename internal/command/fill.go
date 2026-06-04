@@ -184,7 +184,7 @@ func parseFill(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			swfDoc = bsoncore.AppendDocumentElement(swfDoc, "partitionBy", fillPartitionByFieldsObj(partitionByFields))
 		}
 		swfDoc, _ = bsoncore.AppendDocumentEnd(swfDoc, swfIdx)
-		st, err := parseSetWindowFields(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: swfDoc})
+		st, err := parseSetWindowFields(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: swfDoc}, pc.vars)
 		if err != nil {
 			return nil, err
 		}

@@ -45,6 +45,7 @@ type windowExec struct {
 	sortCheck     func([]bson.Raw) *mongoerr.CommandError // parallel-array pre-check (nil if no sortBy)
 	sortFieldExpr expr.Expr                               // "$<first sortBy field>" — the rank-function input (nil if no sortBy)
 	outputs       []windowOutput
+	vars          *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
 }
 
 // windowOutput is one compiled output field: a (possibly dotted) target path, the window operator, its
@@ -184,20 +185,20 @@ func isStdDev(k windowOpKind) bool {
 // (SetWindowFieldsSpec): an optional partitionBy expression, an optional sortBy object, and a required
 // output object of window-function statements. Parse is validation — a bad spec, an unknown window
 // operator, an invalid window bound, or a conflicting output path all error here.
-func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
+func parseSetWindowFields(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
 		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "the $setWindowFields stage specification must be an object, found %s", spec.Type.String())
 	}
 	elems, _ := bson.Raw(doc).Elements()
-	w := &windowExec{}
+	w := &windowExec{vars: vars}
 	var sortRaw bson.Raw
 	var outputRV bson.RawValue
 	haveOutput := false
 	for _, e := range elems {
 		switch e.Key() {
 		case "partitionBy":
-			pb, err := expr.Parse(e.Value())
+			pb, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return nil, err
 			}
@@ -260,7 +261,7 @@ func parseSetWindowFields(spec bson.RawValue) (stageFn, error) {
 			}
 		}
 		seen = append(seen, comps)
-		o, err := parseWindowFunction(oe.Key(), oe.Value(), si)
+		o, err := parseWindowFunction(oe.Key(), oe.Value(), si, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -283,7 +284,7 @@ type sortInfo struct {
 // (WindowFunctionStatement::parse + window_function::Expression::parse). The operator is the first
 // $-prefixed field; an unknown operator is 9, a recognized-but-unimplemented one is the loud 115, and
 // the remaining fields are the operator argument, an optional 'window' bound, or an unknown-argument (9).
-func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutput, error) {
+func parseWindowFunction(name string, rv bson.RawValue, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	doc, ok := rv.DocumentOK()
 	if !ok {
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "The field '%s' must be an object", name)
@@ -311,28 +312,28 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 		return windowOutput{}, mongoerr.Unimplemented("$setWindowFields window operator " + opName)
 	}
 	if kind == wopShift {
-		return parseShift(elems, si)
+		return parseShift(elems, si, vars)
 	}
 	if isRankOp(kind) {
 		return parseRank(kind, opName, elems, si)
 	}
 	if kind == wopNAcc {
-		return parseWindowNAcc(name, opName, elems, si)
+		return parseWindowNAcc(name, opName, elems, si, vars)
 	}
 	if kind == wopLocf {
-		return parseLocf(elems)
+		return parseLocf(elems, vars)
 	}
 	if kind == wopLinearFill {
-		return parseLinearFill(elems, si)
+		return parseLinearFill(elems, si, vars)
 	}
 	if kind == wopPercentile || kind == wopMedian {
-		return parseWindowPercentile(name, opName, kind, elems, si)
+		return parseWindowPercentile(name, opName, kind, elems, si, vars)
 	}
 	if kind == wopExpMovingAvg {
-		return parseExpMovingAvg(elems, si)
+		return parseExpMovingAvg(elems, si, vars)
 	}
 	if kind == wopIntegral || kind == wopDerivative {
-		return parseUnitWindow(opName, kind, elems, si)
+		return parseUnitWindow(opName, kind, elems, si, vars)
 	}
 
 	bounds := defaultDocBounds()
@@ -342,7 +343,7 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 		key := e.Key()
 		switch {
 		case key == "window":
-			b, err := parseWindowBounds(e.Value(), si)
+			b, err := parseWindowBounds(e.Value(), si, vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -359,7 +360,7 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 				}
 				continue // $count's input is the implicit constant 1
 			}
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -374,7 +375,7 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo) (windowOutp
 // parseShift parses a $shift output statement {$shift: {output: <expr>, by: <int>, default?: <const>}}
 // (window_function_shift.cpp). $shift rejects a 'window' field, requires a sortBy, and its 'default'
 // must be a constant; it is a positional access (documents:[by, by]) rather than a windowed accumulator.
-func parseShift(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseShift(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	haveFunc := false
 	var out windowOutput
 	out.op = wopShift
@@ -393,7 +394,7 @@ func parseShift(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
 			if !ok {
 				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Argument to $shift must be an object")
 			}
-			if err := parseShiftArgs(bson.Raw(sub), &out); err != nil {
+			if err := parseShiftArgs(bson.Raw(sub), &out, vars); err != nil {
 				return windowOutput{}, err
 			}
 		default:
@@ -409,13 +410,13 @@ func parseShift(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
 // parseShiftArgs parses the {output, by, default?} body of $shift (window_function_shift.cpp
 // parseShiftArgs): 'output' is the required expression, 'by' a required integer offset, 'default' an
 // optional constant (default null).
-func parseShiftArgs(sub bson.Raw, out *windowOutput) error {
+func parseShiftArgs(sub bson.Raw, out *windowOutput, vars *expr.Vars) error {
 	elems, _ := sub.Elements()
 	haveOutput, haveBy := false, false
 	for _, e := range elems {
 		switch e.Key() {
 		case "output":
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return err
 			}
@@ -427,7 +428,7 @@ func parseShiftArgs(sub bson.Raw, out *windowOutput) error {
 			}
 			out.shiftBy, haveBy = int(n), true
 		case "default":
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return err
 			}
@@ -483,7 +484,7 @@ func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, si sor
 // input value: it rejects a 'window' field (FailedToParse), takes a single expression input, and
 // requires no sortBy (unlike the rank functions / $shift / $linearFill, the parse never calls
 // validateSortBy). The bounds are fixed [unbounded, current] regardless of input order.
-func parseLocf(elems []bson.RawElement) (windowOutput, error) {
+func parseLocf(elems []bson.RawElement, vars *expr.Vars) (windowOutput, error) {
 	var input expr.Expr
 	haveFunc := false
 	for _, e := range elems {
@@ -496,7 +497,7 @@ func parseLocf(elems []bson.RawElement) (windowOutput, error) {
 				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
 			}
 			haveFunc = true
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -514,7 +515,7 @@ func parseLocf(elems []bson.RawElement) (windowOutput, error) {
 // (605001) — it interpolates the fill value against that sortBy value. The window bounds are the default
 // [unbounded, unbounded]; the executor scans the whole partition (window_function_exec_linear_fill.cpp),
 // so they are immaterial and the op is computed directly (computeOutput) rather than over a span.
-func parseLinearFill(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseLinearFill(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	var input expr.Expr
 	haveFunc := false
 	for _, e := range elems {
@@ -527,7 +528,7 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo) (windowOutput, error)
 				return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify two functions in window function spec")
 			}
 			haveFunc = true
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -551,7 +552,7 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo) (windowOutput, error)
 // float64 — mongod computes the recurrence in Decimal128 and rounds the result to double, so a float64
 // EMA differs only in the low bits (compared with a relative tolerance), and a decimal input (which would
 // keep mongod's result in Decimal128) is deferred at runtime.
-func parseExpMovingAvg(elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	notObj := mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg must have exactly one argument that is an object")
 	if len(elems) != 1 {
 		return windowOutput{}, notObj
@@ -580,7 +581,7 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo) (windowOutput, erro
 	if !si.present {
 		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg requires an explicit 'sortBy'")
 	}
-	input, err := expr.Parse(inputRV)
+	input, err := expr.ParseWith(inputRV, vars)
 	if err != nil {
 		return windowOutput{}, err
 	}
@@ -623,7 +624,7 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo) (windowOutput, erro
 // explicit window bounds (its default [unbounded, unbounded] would be a surprising slope); $integral
 // defaults to [unbounded, unbounded]. The 'unit' scales a Date sortBy's millisecond differences into the
 // result's units (stored as unitMillis; 0 = no unit).
-func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	if !si.present {
 		return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s requires a sortBy", opName)
 	}
@@ -641,7 +642,7 @@ func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, 
 				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "There can be only one 'window' field for %s", opName)
 			}
 			haveWindow = true
-			b, err := parseWindowBounds(e.Value(), si)
+			b, err := parseWindowBounds(e.Value(), si, vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -663,7 +664,7 @@ func parseUnitWindow(opName string, kind windowOpKind, elems []bson.RawElement, 
 	for _, e := range argElems {
 		switch e.Key() {
 		case "input":
-			ex, err := expr.Parse(e.Value())
+			ex, err := expr.ParseWith(e.Value(), vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -727,7 +728,7 @@ func parseWindowUnit(rv bson.RawValue) (int64, error) {
 // $group parsers are reused — and because the window path skips $group's structural array-unary check
 // (accumulation_statement.cpp 40237), an array <spec> falls through to the object-expected codes
 // (5787900/5788001), exactly as mongod's window parse does.
-func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	ak := accKinds[opName]
 	bounds := defaultDocBounds()
 	var ga groupAcc
@@ -736,7 +737,7 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo) 
 		key := e.Key()
 		switch {
 		case key == "window":
-			b, err := parseWindowBounds(e.Value(), si)
+			b, err := parseWindowBounds(e.Value(), si, vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -748,9 +749,9 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo) 
 			haveFunc = true
 			var err error
 			if isNAcc(ak) {
-				ga, err = parseNAcc(name, ak, opName, e.Value(), nil)
+				ga, err = parseNAcc(name, ak, opName, e.Value(), vars)
 			} else {
-				ga, err = parseTopBottom(name, ak, opName, e.Value(), nil)
+				ga, err = parseTopBottom(name, ak, opName, e.Value(), vars)
 			}
 			if err != nil {
 				return windowOutput{}, err
@@ -770,7 +771,7 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo) 
 // generic window parse, only the operator's OWN name is the function: a sibling function name is an
 // "unexpected argument" (FailedToParse), not "two functions". The window bound is optional ($percentile
 // and $median are removable — buildRemovable exists — so a bounded window is valid).
-func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
+func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	ak := accPercentile
 	if kind == wopMedian {
 		ak = accMedian
@@ -786,13 +787,13 @@ func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.
 				return windowOutput{}, mongoerr.Newf(mongoerr.CodeFailedToParse, "saw multiple specifications for '%sexpression ", opName)
 			}
 			haveFunc = true
-			g, err := parsePercentileMedian(name, ak, opName, e.Value(), nil)
+			g, err := parsePercentileMedian(name, ak, opName, e.Value(), vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
 			ga = g
 		case key == "window":
-			b, err := parseWindowBounds(e.Value(), si)
+			b, err := parseWindowBounds(e.Value(), si, vars)
 			if err != nil {
 				return windowOutput{}, err
 			}
@@ -856,7 +857,7 @@ func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]
 	ga := o.nacc
 	n := 1 // $top/$bottom take an implicit n=1
 	if ga.nExpr != nil {
-		nv, err := ga.nExpr.Eval(&expr.EvalCtx{Root: value.NewDocument()})
+		nv, err := ga.nExpr.Eval((&expr.EvalCtx{Root: value.NewDocument()}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}
@@ -874,7 +875,7 @@ func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]
 		acc := ga.makeWindowAcc(n)
 		insts := []accumulator{acc}
 		for k := a; k <= b; k++ {
-			if err := feedAccs(accs, insts, &expr.EvalCtx{Root: part[k].doc}); err != nil {
+			if err := feedAccs(accs, insts, (&expr.EvalCtx{Root: part[k].doc}).WithVars(w.vars)); err != nil {
 				return nil, err
 			}
 		}
@@ -890,7 +891,7 @@ func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]
 // parseWindowBounds parses a window function's 'window' argument into document-based or range-based
 // bounds (window_bounds.cpp WindowBounds::parse). Range-based bounds are by sortBy value; the time form
 // {range: [...], unit: ...} computes its boundaries with calendar dateAdd over a Date sortBy.
-func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
+func parseWindowBounds(rv bson.RawValue, si sortInfo, vars *expr.Vars) (docWindowBounds, error) {
 	argObj, ok := rv.DocumentOK()
 	if !ok {
 		return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field must be an object")
@@ -921,7 +922,7 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 		return defaultDocBounds(), nil
 	}
 	if haveRange {
-		return parseRangeBounds(rangeRV, unitRV, haveUnit, len(elems), si)
+		return parseRangeBounds(rangeRV, unitRV, haveUnit, len(elems), si, vars)
 	}
 	// document-based bounds
 	if len(elems) != 1 {
@@ -931,11 +932,11 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 	if err != nil {
 		return docWindowBounds{}, err
 	}
-	lower, err := parseDocBound(lo)
+	lower, err := parseDocBound(lo, vars)
 	if err != nil {
 		return docWindowBounds{}, err
 	}
-	upper, err := parseDocBound(hi)
+	upper, err := parseDocBound(hi, vars)
 	if err != nil {
 		return docWindowBounds{}, err
 	}
@@ -955,7 +956,7 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo) (docWindowBounds, error) {
 // years — parseTimeUnit, unlike $integral/$derivative's week-or-smaller restriction), and its boundaries
 // are computed with calendar dateAdd over a Date sortBy at runtime. Both require a single ascending sortBy
 // field (5339902/8947401).
-func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int, si sortInfo) (docWindowBounds, error) {
+func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int, si sortInfo, vars *expr.Vars) (docWindowBounds, error) {
 	lo, hi, err := unpackBoundPair(rangeRV)
 	if err != nil {
 		return docWindowBounds{}, err
@@ -969,10 +970,10 @@ func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int,
 		if unitRV.Type != bson.TypeString {
 			return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'unit' must be a string")
 		}
-		if lower, err = parseRangeBoundInt(lo); err != nil {
+		if lower, err = parseRangeBoundInt(lo, vars); err != nil {
 			return docWindowBounds{}, err
 		}
-		if upper, err = parseRangeBoundInt(hi); err != nil {
+		if upper, err = parseRangeBoundInt(hi, vars); err != nil {
 			return docWindowBounds{}, err
 		}
 		if err := checkRangeBoundsForward(lower, upper); err != nil {
@@ -987,10 +988,10 @@ func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int,
 		if nFields != 1 {
 			return docWindowBounds{}, mongoerr.New(mongoerr.CodeFailedToParse, "'window' field that specifies range cannot have other fields besides 'unit'")
 		}
-		if lower, err = parseRangeBound(lo); err != nil {
+		if lower, err = parseRangeBound(lo, vars); err != nil {
 			return docWindowBounds{}, err
 		}
-		if upper, err = parseRangeBound(hi); err != nil {
+		if upper, err = parseRangeBound(hi, vars); err != nil {
 			return docWindowBounds{}, err
 		}
 		if err := checkRangeBoundsForward(lower, upper); err != nil {
@@ -1008,7 +1009,7 @@ func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int,
 
 // parseRangeBoundInt parses one time-range bound: the string 'unbounded'/'current', or a constant INTEGER
 // offset (window_bounds.cpp parseBound + parseInt — with a unit, fractional offsets are rejected).
-func parseRangeBoundInt(rv bson.RawValue) (winBound, error) {
+func parseRangeBoundInt(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
 		switch rv.StringValue() {
 		case "unbounded":
@@ -1019,7 +1020,7 @@ func parseRangeBoundInt(rv bson.RawValue) (winBound, error) {
 			return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "Window bounds must be 'unbounded', 'current', or a number.")
 		}
 	}
-	e, err := expr.Parse(rv)
+	e, err := expr.ParseWith(rv, vars)
 	if err != nil {
 		return winBound{}, err
 	}
@@ -1037,7 +1038,7 @@ func parseRangeBoundInt(rv bson.RawValue) (winBound, error) {
 // parseRangeBound parses one range bound: the string 'unbounded'/'current', or a constant number
 // (window_bounds.cpp parseBound + the range parseNumber). Unlike documents bounds, a range bound need
 // not be an integer.
-func parseRangeBound(rv bson.RawValue) (winBound, error) {
+func parseRangeBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
 		switch rv.StringValue() {
 		case "unbounded":
@@ -1048,7 +1049,7 @@ func parseRangeBound(rv bson.RawValue) (winBound, error) {
 			return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "Window bounds must be 'unbounded', 'current', or a number.")
 		}
 	}
-	e, err := expr.Parse(rv)
+	e, err := expr.ParseWith(rv, vars)
 	if err != nil {
 		return winBound{}, err
 	}
@@ -1100,7 +1101,7 @@ func unpackBoundPair(rv bson.RawValue) (bson.RawValue, bson.RawValue, error) {
 
 // parseDocBound parses one document-based bound: the string 'unbounded'/'current', or a constant
 // integer expression (window_bounds.cpp parseBound + the document-based parseInt).
-func parseDocBound(rv bson.RawValue) (winBound, error) {
+func parseDocBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
 		switch rv.StringValue() {
 		case "unbounded":
@@ -1111,7 +1112,7 @@ func parseDocBound(rv bson.RawValue) (winBound, error) {
 			return winBound{}, mongoerr.New(mongoerr.CodeFailedToParse, "Window bounds must be 'unbounded', 'current', or a number.")
 		}
 	}
-	e, err := expr.Parse(rv)
+	e, err := expr.ParseWith(rv, vars)
 	if err != nil {
 		return winBound{}, err
 	}
@@ -1165,7 +1166,7 @@ func (w *windowExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		}
 		e := &windowEntry{raw: raw, doc: d, orig: i, key: value.Null{}}
 		if w.partitionBy != nil {
-			kv, err := w.partitionBy.Eval(&expr.EvalCtx{Root: d})
+			kv, err := w.partitionBy.Eval((&expr.EvalCtx{Root: d}).WithVars(w.vars))
 			if err != nil {
 				return nil, err
 			}
@@ -1262,7 +1263,7 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 		}
 	} else {
 		for j, e := range part {
-			v, err := o.input.Eval(&expr.EvalCtx{Root: e.doc})
+			v, err := o.input.Eval((&expr.EvalCtx{Root: e.doc}).WithVars(w.vars))
 			if err != nil {
 				return nil, err
 			}
@@ -1344,7 +1345,7 @@ func (w *windowExec) windowSpans(bounds docWindowBounds, part []*windowEntry) ([
 	}
 	sv := make([]value.Value, m)
 	for j := 0; j < m; j++ {
-		v, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		v, err := w.sortFieldExpr.Eval((&expr.EvalCtx{Root: part[j].doc}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}
@@ -1442,7 +1443,7 @@ func (w *windowExec) windowRank(op windowOpKind, part []*windowEntry) ([]value.V
 	var lastInput value.Value
 	haveLast := false
 	for j := 0; j < m; j++ {
-		sv, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		sv, err := w.sortFieldExpr.Eval((&expr.EvalCtx{Root: part[j].doc}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}
@@ -1559,7 +1560,7 @@ func windowExpMovingAvg(in []value.Value, alpha float64) ([]value.Value, error) 
 func (w *windowExec) sortByValues(part []*windowEntry) ([]value.Value, error) {
 	xv := make([]value.Value, len(part))
 	for j := range part {
-		x, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		x, err := w.sortFieldExpr.Eval((&expr.EvalCtx{Root: part[j].doc}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}
@@ -1853,11 +1854,11 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 	fill := make([]value.Value, m)
 	sortv := make([]value.Value, m)
 	for j := 0; j < m; j++ {
-		fv, err := o.input.Eval(&expr.EvalCtx{Root: part[j].doc})
+		fv, err := o.input.Eval((&expr.EvalCtx{Root: part[j].doc}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}
-		sv, err := w.sortFieldExpr.Eval(&expr.EvalCtx{Root: part[j].doc})
+		sv, err := w.sortFieldExpr.Eval((&expr.EvalCtx{Root: part[j].doc}).WithVars(w.vars))
 		if err != nil {
 			return nil, err
 		}

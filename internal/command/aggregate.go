@@ -20,9 +20,8 @@ import (
 // sub-pipeline stage ($unionWith, $lookup, $facet) can read another collection and run a nested
 // pipeline. It is threaded through parsePipeline/parseStage so nesting composes. vars is the
 // correlated-variable cell of an enclosing $lookup sub-pipeline (nil at the top level and in
-// non-correlated sub-pipelines); when non-nil, the expression-bearing stages thread it so $$var
-// resolves to the per-input-document binding, and the stages that would otherwise evaluate $$var
-// without it loud-fail (see parseStage's correlatedUnsupported guard).
+// non-correlated sub-pipelines); expression-bearing stages thread it so $$var resolves to the
+// per-input-document binding, including nested sub-pipelines and desugared stages.
 type pipeCtx struct {
 	store *store.Store
 	db    string
@@ -374,10 +373,7 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 			return out, nil
 		}, true, nil
 	case "$redact":
-		if pc.vars != nil {
-			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-		}
-		r, err := parseRedactStage(spec)
+		r, err := parseRedactStage(spec, pc.vars)
 		if err != nil {
 			return nil, true, err
 		}
@@ -411,36 +407,24 @@ func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch boo
 			return out, nil
 		}, true, nil
 	case "$lookup":
-		if pc.vars != nil {
-			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-		}
 		l, err := parseLookupExec(pc, spec)
 		if err != nil {
 			return nil, true, err
 		}
 		return l.apply, true, nil
 	case "$graphLookup":
-		if pc.vars != nil {
-			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-		}
 		g, err := parseGraphLookupExec(pc, spec)
 		if err != nil {
 			return nil, true, err
 		}
 		return g.apply, true, nil
 	case "$unionWith":
-		if pc.vars != nil {
-			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-		}
 		u, err := parseUnionWithExec(pc, spec)
 		if err != nil {
 			return nil, true, err
 		}
 		return u.apply, true, nil
 	case "$facet":
-		if pc.vars != nil {
-			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-		}
 		f, err := parseFacetExec(pc, spec)
 		if err != nil {
 			return nil, true, err
@@ -560,22 +544,6 @@ var implementedStages = map[string]bool{
 	"$fill": true, "$densify": true,
 }
 
-// correlatedUnsupported are the stages whose CORRELATED variant (referencing an enclosing $lookup
-// sub-pipeline's $$let-vars) moncko does not yet implement: the nested-sub-pipeline stages
-// ($unionWith/$facet/$lookup), whose correlation requires nested variable scopes, and the
-// desugaring/accumulator stages ($bucket/$bucketAuto/$fill) whose bespoke desugar is not variable-threaded
-// ($fill desugars to a non-var-threaded $setWindowFields, so a $$var in its partitionBy/value would
-// silently resolve to Missing).
-// Inside a correlated sub-pipeline (pc.vars != nil) they loud-fail (115) rather than evaluate $$var
-// as Missing — docs/issues/lookup-correlated-stages.md. At the top level (pc.vars == nil) they run
-// normally. The threaded expression stages ($match/$project/$addFields/$set/$replaceRoot/
-// $replaceWith/$group) are absent here; the no-expression stages ($sort/$limit/$skip/$count/$unset/
-// $unwind) cannot reference $$var and so never diverge.
-var correlatedUnsupported = map[string]bool{
-	"$unionWith": true, "$facet": true, "$lookup": true, "$graphLookup": true, "$bucket": true, "$bucketAuto": true,
-	"$redact": true, "$fill": true,
-}
-
 // facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
 // FacetRequirement::kNotAllowed) — output stages, initial sources, and $facet itself (no nesting). A
 // sub-pipeline containing one is 40600. (Of the stages moncko implements, only $facet is disallowed;
@@ -598,14 +566,6 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 	}
 	name := fields[0].Key()
 	spec := fields[0].Value()
-	// Inside a correlated $lookup sub-pipeline (pc.vars != nil), a stage that evaluates $$var but is
-	// not threaded for it would resolve $$var to Missing and diverge silently. moncko threads the
-	// straightforward expression stages ($match/$project/$addFields/$set/$replaceRoot/$replaceWith/
-	// $group) and loud-fails (115) the nested-sub-pipeline / desugaring stages, whose correlated
-	// variants are deferred (docs/issues/lookup-correlated-stages.md) — never a silent divergence.
-	if pc.vars != nil && correlatedUnsupported[name] {
-		return nil, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
-	}
 	if pc.subContainer != "" && writeStages[name] { // $out/$merge are disallowed inside a $lookup/$unionWith sub-pipeline
 		if pc.subContainer == "$unionWith" {
 			return nil, mongoerr.Newf(mongoerr.CodeUnionStageNotAllow, "%s is not allowed within a $unionWith pipeline", name)
@@ -723,23 +683,23 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 	case "$graphLookup":
 		return parseGraphLookup(pc, spec)
 	case "$sortByCount":
-		return parseSortByCount(spec)
+		return parseSortByCount(spec, pc.vars)
 	case "$sample":
 		return parseSample(spec)
 	case "$redact":
-		return parseRedact(spec)
+		return parseRedact(pc, spec)
 	case "$documents":
-		return parseDocuments(spec)
+		return parseDocuments(spec, pc.vars)
 	case "$out":
 		return parseOut(pc, spec)
 	case "$merge":
 		return parseMerge(pc, spec)
 	case "$bucket":
-		return parseBucket(spec)
+		return parseBucket(spec, pc.vars)
 	case "$bucketAuto":
-		return parseBucketAuto(spec)
+		return parseBucketAuto(spec, pc.vars)
 	case "$setWindowFields":
-		return parseSetWindowFields(spec)
+		return parseSetWindowFields(spec, pc.vars)
 	case "$fill":
 		return parseFill(pc, spec)
 	case "$densify":
@@ -805,7 +765,7 @@ func parseUnionWithExec(pc *pipeCtx, spec bson.RawValue) (*unionWithExec, error)
 	}
 	var subStages []docStreamOp
 	if havePipeline {
-		ss, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, subContainer: "$unionWith"}, subRV)
+		ss, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: pc.vars, subContainer: "$unionWith"}, subRV)
 		if err != nil {
 			return nil, err
 		}
@@ -985,8 +945,7 @@ func validateFacetName(name string) error {
 //     by the equi-join (mongod prepends the {$eq|$in} $match to the sub-pipeline). The 'let' names
 //     are mongod's mutable Variables re-set per input document (resolveLetVariables); moncko's
 //     expr.Vars cell is the faithful single-threaded collapse. Expression-bearing sub-pipeline stages
-//     thread the cell; the un-threaded ones loud-fail (parseStage's correlatedUnsupported guard,
-//     docs/issues/lookup-correlated-stages.md), never silently dropping $$var.
+//     thread the cell through nested pipelines and desugared stages, never silently dropping $$var.
 //
 // Validation (all FailedToParse): an unknown argument, a non-string from/as/localField/foreignField,
 // or a non-object let; 'as' required; with a pipeline, localField/foreignField are both-or-neither;
@@ -1076,6 +1035,7 @@ type lookupExec struct {
 	localPath    []string
 	foreignField string
 	as           string
+	letVars      *expr.Vars
 	cell         *expr.Vars
 	letExprs     []expr.Expr
 	subStages    []docStreamOp
@@ -1084,14 +1044,14 @@ type lookupExec struct {
 
 // lookupPipeline compiles and executes the correlated sub-pipeline form. The 'let' expressions are
 // parsed once against the OUTER scope (pc.vars, nil at top level — resolveLetVariables uses the outer
-// Variables); a cell is created only when there is ≥1 variable (an empty/absent 'let' leaves the
-// sub-pipeline non-correlated, so it parses with full stage support). The sub-pipeline compiles once
-// with the cell in pc.vars. At run, per input document: evaluate the 'let' expressions, Bind the cell,
-// optionally pre-filter 'from' by the equi-join (combined form), run the sub-pipeline, and collect the
-// output into 'as'.
+// Variables); a child cell is created when this lookup declares variables, and the sub-pipeline parses
+// against that child cell or the inherited outer cell. At run, per input document: evaluate the 'let'
+// expressions against the current outer bindings, Bind the child cell, optionally pre-filter 'from' by
+// the equi-join (combined form), run the sub-pipeline, and collect the output into 'as'.
 func parseLookupPipelineExec(pc *pipeCtx, foreignNs, as string, letRV bson.RawValue, haveLet bool, pipelineRV bson.RawValue, localField, foreignField string, combined bool) (*lookupExec, error) {
 	var cell *expr.Vars
 	var letExprs []expr.Expr
+	subVars := pc.vars
 	if haveLet {
 		letElems, _ := bson.Raw(letRV.Document()).Elements()
 		names := make([]string, 0, len(letElems))
@@ -1107,10 +1067,11 @@ func parseLookupPipelineExec(pc *pipeCtx, foreignNs, as string, letRV bson.RawVa
 			letExprs = append(letExprs, ex)
 		}
 		if len(names) > 0 {
-			cell = expr.NewVars(names)
+			cell = expr.NewNestedVars(pc.vars, names)
+			subVars = cell
 		}
 	}
-	subStages, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: cell, subContainer: "$lookup"}, pipelineRV)
+	subStages, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: subVars, subContainer: "$lookup"}, pipelineRV)
 	if err != nil {
 		return nil, err
 	}
@@ -1120,6 +1081,7 @@ func parseLookupPipelineExec(pc *pipeCtx, foreignNs, as string, letRV bson.RawVa
 		localPath:    strings.Split(localField, "."),
 		foreignField: foreignField,
 		as:           as,
+		letVars:      pc.vars,
 		cell:         cell,
 		letExprs:     letExprs,
 		subStages:    subStages,
@@ -1199,7 +1161,7 @@ func (l *lookupExec) applyPipeline(docs []*value.Document, foreign []bson.Raw) (
 	for _, inDoc := range docs {
 		if l.cell != nil { // resolve 'let' against this input document, bind for the sub-pipeline run
 			vals := make([]value.Value, len(l.letExprs))
-			inCtx := &expr.EvalCtx{Root: inDoc}
+			inCtx := (&expr.EvalCtx{Root: inDoc}).WithVars(l.letVars)
 			for i, le := range l.letExprs {
 				v, eerr := le.Eval(inCtx)
 				if eerr != nil {
@@ -1310,7 +1272,7 @@ func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExp
 // {$group: {_id: <arg>, count: {$sum: 1}}} then {$sort: {count: -1}}. The argument must be a $-prefixed
 // path string (40148) or an expression object whose first field is $-prefixed (40147); any other type
 // is 40149. The {count:-1} sort leaves tied counts in an unspecified order (as in mongod).
-func parseSortByCount(spec bson.RawValue) (stageFn, error) {
+func parseSortByCount(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	switch spec.Type {
 	case bson.TypeEmbeddedDocument:
 		d, _ := spec.DocumentOK()
@@ -1339,7 +1301,7 @@ func parseSortByCount(spec bson.RawValue) (stageFn, error) {
 	if err != nil {
 		return nil, mongoerr.Internal("encode $sortByCount group: " + err.Error())
 	}
-	g, err := parseGroup(groupRaw, nil) // $sortByCount is not correlated
+	g, err := parseGroup(groupRaw, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -1442,13 +1404,13 @@ func sampleSize(rv bson.RawValue) (int64, bool) {
 // against a single empty document; a non-array result rides $unwind's strict 5858203, and a non-object
 // element rides $replaceRoot's 40228. $documents is independent of any collection and must be the first
 // stage (40602 elsewhere — enforced in parsePipeline / validateCollectionless).
-func parseDocuments(spec bson.RawValue) (stageFn, error) {
-	e, err := expr.Parse(spec)
+func parseDocuments(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
+	e, err := expr.ParseWith(spec, vars)
 	if err != nil {
 		return nil, err
 	}
 	return func(_ []bson.Raw) ([]bson.Raw, error) {
-		v, eerr := e.Eval(&expr.EvalCtx{Root: value.NewDocument()})
+		v, eerr := e.Eval((&expr.EvalCtx{Root: value.NewDocument()}).WithVars(vars))
 		if eerr != nil {
 			return nil, eerr
 		}
@@ -1531,7 +1493,7 @@ func validateCollectionless(collectionless bool, pipelineRV bson.RawValue) *mong
 // same-canonical-type (40193) ascending (40194) values; default a constant (40195) outside the range
 // (40199); output an object (40196); groupBy+boundaries are required (40198); an unknown option is
 // 40197; the spec must be an object (40201).
-func parseBucket(spec bson.RawValue) (stageFn, error) {
+func parseBucket(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
 		return nil, mongoerr.Newf(mongoerr.CodeBucketSpecObject, "Argument to $bucket stage must be an object, but found type: %s.", spec.Type.String())
@@ -1637,7 +1599,7 @@ func parseBucket(spec bson.RawValue) (stageFn, error) {
 	if err != nil {
 		return nil, mongoerr.Internal("encode $bucket group: " + err.Error())
 	}
-	g, err := parseGroup(groupRaw, nil) // $bucket loud-fails inside a correlated sub-pipeline (no vars here)
+	g, err := parseGroup(groupRaw, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -1695,7 +1657,7 @@ func bucketID(raw bson.Raw) value.Value {
 // (40242) number (40241); output an object (40244); groupBy+buckets required (40246); unknown option
 // 40245; spec an object (40240). The 'granularity' option (preferred-number rounding) is
 // loud-unimplemented (docs/issues/bucketauto-granularity.md).
-func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
+func parseBucketAuto(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
 		return nil, mongoerr.Newf(mongoerr.CodeBucketAutoSpecObject, "The argument to $bucketAuto must be an object, but found type: %s", spec.Type.String())
@@ -1712,7 +1674,7 @@ func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
 			if !((rv.Type == bson.TypeString && strings.HasPrefix(rv.StringValue(), "$")) || isOperatorDoc(rv)) {
 				return nil, mongoerr.Newf(mongoerr.CodeBucketAutoGroupByType, "The $bucketAuto 'groupBy' field must be defined as a $-prefixed path or an expression object, but found: %s", rv.String())
 			}
-			g, err := expr.Parse(rv)
+			g, err := expr.ParseWith(rv, vars)
 			if err != nil {
 				return nil, err
 			}
@@ -1733,7 +1695,7 @@ func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
 			}
 			oelems, _ := bson.Raw(od).Elements()
 			for _, oe := range oelems {
-				a, err := parseAccStatement(oe.Key(), oe.Value(), nil) // $bucketAuto loud-fails inside a correlated sub-pipeline
+				a, err := parseAccStatement(oe.Key(), oe.Value(), vars)
 				if err != nil {
 					return nil, err
 				}
@@ -1769,7 +1731,7 @@ func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
 			if derr != nil {
 				return nil, mongoerr.Internal("decode $bucketAuto input: " + derr.Error())
 			}
-			k, kerr := groupBy.Eval(&expr.EvalCtx{Root: d})
+			k, kerr := groupBy.Eval((&expr.EvalCtx{Root: d}).WithVars(vars))
 			if kerr != nil {
 				return nil, kerr
 			}
@@ -1806,7 +1768,7 @@ func parseBucketAuto(spec bson.RawValue) (stageFn, error) {
 			for j := i; j < end; j++ {
 				bdocs[j-i] = pairs[j].doc
 			}
-			res, aerr := runBucketAccs(accs, bdocs)
+			res, aerr := runBucketAccs(accs, bdocs, vars)
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -1860,8 +1822,8 @@ func defaultCountAcc() (groupAcc, error) {
 // runBucketAccs accumulates one $bucketAuto bucket's documents through the output accumulators (no
 // group key — the N/top-bottom 'n'/sortBy are constants, evaluated against an empty key) and returns
 // the result fields. A missing accumulator result outputs null (makeDocument's rule).
-func runBucketAccs(accs []groupAcc, docs []*value.Document) (*value.Document, error) {
-	keyCtx := &expr.EvalCtx{Root: value.NewDocument()}
+func runBucketAccs(accs []groupAcc, docs []*value.Document, vars *expr.Vars) (*value.Document, error) {
+	keyCtx := (&expr.EvalCtx{Root: value.NewDocument()}).WithVars(vars)
 	insts := make([]accumulator, len(accs))
 	for i, a := range accs {
 		ac, err := a.makeAcc(keyCtx)
@@ -1871,7 +1833,7 @@ func runBucketAccs(accs []groupAcc, docs []*value.Document) (*value.Document, er
 		insts[i] = ac
 	}
 	for _, d := range docs {
-		if err := feedAccs(accs, insts, &expr.EvalCtx{Root: d}); err != nil {
+		if err := feedAccs(accs, insts, (&expr.EvalCtx{Root: d}).WithVars(vars)); err != nil {
 			return nil, err
 		}
 	}

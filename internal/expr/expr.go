@@ -87,30 +87,34 @@ func (p *parseCtx) withVar(name string) *parseCtx {
 // WithVars during one sequential sub-pipeline run is sound (the faithful collapse — no finer
 // concurrency than mongod's per-document re-set).
 type Vars struct {
-	order []string        // declared names, in declaration order
-	names map[string]bool // same set, for parse-time $$name validation
-	cur   *scope          // current per-input-document bindings (nil until Bind)
+	parent *Vars           // enclosing correlated/nested scope; nil at the top level
+	order  []string        // declared names, in declaration order
+	names  map[string]bool // same set, for parse-time $$name validation
+	vals   []value.Value   // current per-input-document bindings (nil until Bind)
 }
 
 // NewVars declares the correlated variable names (a $lookup 'let' block's names, already validated
 // via ValidateVarName), in declaration order.
 func NewVars(names []string) *Vars {
+	return NewNestedVars(nil, names)
+}
+
+// NewNestedVars declares a scope whose variables shadow names from parent while still leaving all parent
+// bindings visible to parsing and evaluation. This models nested $lookup scopes and $redact's local
+// sentinels over an enclosing correlated $lookup scope.
+func NewNestedVars(parent *Vars, names []string) *Vars {
 	set := make(map[string]bool, len(names))
 	for _, n := range names {
 		set[n] = true
 	}
-	return &Vars{order: append([]string(nil), names...), names: set}
+	return &Vars{parent: parent, order: append([]string(nil), names...), names: set}
 }
 
 // Bind sets the current values of the declared variables (vals aligned with the NewVars order), read
 // by WithVars during the sub-pipeline run for one input document. It rebuilds the scope chain, so a
 // later Bind fully replaces the previous document's bindings.
 func (v *Vars) Bind(vals []value.Value) {
-	var sc *scope
-	for i, n := range v.order {
-		sc = &scope{name: n, val: vals[i], parent: sc}
-	}
-	v.cur = sc
+	v.vals = append(v.vals[:0], vals...)
 }
 
 // Parse compiles a BSON expression value into an Expr and constant-folds it, so a constant type error
@@ -123,9 +127,7 @@ func Parse(rv bson.RawValue) (Expr, error) { return ParseWith(rv, nil) }
 func ParseWith(rv bson.RawValue, v *Vars) (Expr, error) {
 	pc := &parseCtx{vars: map[string]bool{}}
 	if v != nil {
-		for n := range v.names {
-			pc.vars[n] = true
-		}
+		v.addNames(pc.vars)
 	}
 	e, err := parseOperand(rv, pc)
 	if err != nil {
@@ -142,8 +144,31 @@ func (c *EvalCtx) WithVars(v *Vars) *EvalCtx {
 		return c
 	}
 	nc := *c
-	nc.vars = v.cur
+	nc.vars = v.scope()
 	return &nc
+}
+
+func (v *Vars) addNames(out map[string]bool) {
+	if v.parent != nil {
+		v.parent.addNames(out)
+	}
+	for n := range v.names {
+		out[n] = true
+	}
+}
+
+func (v *Vars) scope() *scope {
+	var sc *scope
+	if v.parent != nil {
+		sc = v.parent.scope()
+	}
+	for i, n := range v.order {
+		if i >= len(v.vals) {
+			break
+		}
+		sc = &scope{name: n, val: v.vals[i], parent: sc}
+	}
+	return sc
 }
 
 // ValidateVarName exposes validateVarName (variableValidation::validateNameForUserWrite) for the

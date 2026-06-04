@@ -29,8 +29,8 @@ import (
 // nonnegative (40101), integral (40102); connectFromField/connectToField/as/depthField strings
 // (40103); restrictSearchWithMatch an object (40185); unknown argument (40104); the required set
 // from/as/startWith/connectFromField/connectToField (40105). A matched foreign document missing _id is
-// 40271. The correlated variant (inside a $lookup sub-pipeline) loud-fails via parseStage's
-// correlatedUnsupported guard (docs/issues/lookup-correlated-stages.md), so pc.vars is nil here.
+// 40271. When nested inside a correlated $lookup sub-pipeline, startWith and restrictSearchWithMatch see
+// the enclosing lookup variables via pc.vars.
 func parseGraphLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	g, err := parseGraphLookupExec(pc, spec)
 	if err != nil {
@@ -109,7 +109,7 @@ func parseGraphLookupExec(pc *pipeCtx, spec bson.RawValue) (*graphLookupExec, er
 	}
 	var restrict query.MatchExpr
 	if haveRestrict {
-		restrict, err = query.Parse(bson.Raw(restrictRV.Document()))
+		restrict, err = query.ParseInScope(bson.Raw(restrictRV.Document()), pc.vars)
 		if err != nil {
 			return nil, err
 		}
