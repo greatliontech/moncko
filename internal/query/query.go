@@ -243,9 +243,17 @@ func inParser(negate bool) pathParser {
 			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $in array")
 		}
 		vals := make([]value.Value, 0, len(elems))
+		var regexes []*regexNode
 		for _, e := range elems {
 			if e.Value().Type == bson.TypeRegex {
-				return nil, mongoerr.Unimplemented("$regex inside $in")
+				// A regex literal in the $in list contributes a regex predicate, not an equality
+				// (mongo: parseInExpression collects RegexMatchExpressions, expression_parser.cpp:773).
+				rn, err := parseRegex(path, e.Value(), bson.RawValue{})
+				if err != nil {
+					return nil, err
+				}
+				regexes = append(regexes, rn.(*regexNode))
+				continue
 			}
 			v, err := decodeVal(e.Value())
 			if err != nil {
@@ -253,7 +261,7 @@ func inParser(negate bool) pathParser {
 			}
 			vals = append(vals, v)
 		}
-		return &inNode{pathLeaf: leaf(path), values: vals, negate: negate}, nil
+		return &inNode{pathLeaf: leaf(path), values: vals, regexes: regexes, negate: negate}, nil
 	}
 }
 

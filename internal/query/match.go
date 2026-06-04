@@ -230,13 +230,21 @@ func isNaN(v value.Value) bool {
 
 type inNode struct {
 	pathLeaf
-	values []value.Value
-	negate bool // $nin
+	values  []value.Value
+	regexes []*regexNode // $in/$nin may list regex literals (mongo: InMatchExpression::_regexes)
+	negate  bool         // $nin
 }
 
 func (n *inNode) matchesElem(e value.Value) bool {
 	for _, v := range n.values {
 		if compareMatch(opEQ, e, v) {
+			return true
+		}
+	}
+	// An element also matches if it matches any listed regex (mongo: InMatchExpression::
+	// matchesSingleElement ORs _equalities with _regexes, expression_leaf.cpp:493).
+	for _, r := range n.regexes {
+		if r.matchesElem(e) {
 			return true
 		}
 	}

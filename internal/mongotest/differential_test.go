@@ -1641,6 +1641,21 @@ func genRegexLiteral(t *rapid.T) bson.Regex {
 	}
 }
 
+// genInArray draws an $in/$nin list whose elements are constants and (occasionally) regex literals —
+// a regex element matches string elements by pattern (mongo: InMatchExpression::_regexes).
+func genInArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 3).Draw(t, "ninarr")
+	a := make(bson.A, n)
+	for i := range a {
+		if rapid.IntRange(0, 2).Draw(t, "inregex") == 0 {
+			a[i] = genRegexLiteral(t)
+		} else {
+			a[i] = genConst(t)
+		}
+	}
+	return a
+}
+
 // genFieldPredicate generates the right-hand side of a {field: …} clause: an equality value or one of
 // the path/array operators.
 func genFieldPredicate(t *rapid.T) any {
@@ -1651,9 +1666,9 @@ func genFieldPredicate(t *rapid.T) any {
 		op := rapid.SampledFrom([]string{"$eq", "$ne", "$gt", "$gte", "$lt", "$lte"}).Draw(t, "cmpop")
 		return bD(bE(op, genConst(t)))
 	case 2:
-		return bD(bE("$in", genConstArray(t)))
+		return bD(bE("$in", genInArray(t)))
 	case 3:
-		return bD(bE("$nin", genConstArray(t)))
+		return bD(bE("$nin", genInArray(t)))
 	case 4:
 		return bD(bE("$exists", rapid.Bool().Draw(t, "exists")))
 	case 5:
