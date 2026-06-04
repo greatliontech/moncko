@@ -365,45 +365,208 @@ func densifySetNested(doc *value.Document, path []string, val value.Value) {
 	doc.Set(path[0], sub)
 }
 
-// densifyPartGroup is one partition: its key value, the densify values of its real docs (for coincidence
-// dedup), and a representative key document (for generated-doc includeFields).
-type densifyPartGroup struct {
-	key     value.Value
-	keyDoc  *value.Document // partition key as a document (nil for the non-partitioned single partition)
-	realVal []value.Value
+// densifyDecrement returns v − one step (DensifyValue::decrement): numeric ExpressionSubtract, else a
+// dateAdd of −step units to the Date v (UTC).
+func (ex *densifyExec) densifyDecrement(v value.Value) (value.Value, error) {
+	if ex.unit == "" {
+		return value.SubtractNumeric(v, ex.step), nil
+	}
+	dt, ok := v.(value.Datetime)
+	if !ok {
+		return nil, mongoerr.Internal("densify: non-date grid value in date mode")
+	}
+	stepLong, _ := value.Integral64(ex.step)
+	ms, err := expr.DateAddMillis(int64(dt), ex.unit, -stepLong)
+	if err != nil {
+		return nil, err
+	}
+	return value.Datetime(ms), nil
 }
 
-// stage runs the explicit-numeric densification: every real doc passes through unchanged; per partition,
-// the grid lo, lo+step, … < hi is generated, suppressing any grid point coincident with a real doc.
+// densifyPart is one partition's running state: its key value (for equality lookup), the key document for
+// generated-doc includeFields (nil = non-partitioned, no extra fields), and the last stored DensifyValue.
+type densifyPart struct {
+	key    value.Value
+	keyDoc *value.Document
+	val    value.Value
+}
+
+// stage runs $densify as a faithful materialized port of mongod's $_internalDensify streaming state
+// machine (document_source_densify.cpp doGetNext): it sorts the input by the desugar's sort pattern, then
+// walks it maintaining a per-partition "last value" table, emitting each input document plus the grid
+// documents generated to fill the gaps before it (checkFirstDocAgainstRangeStart / handleNeedGen), and
+// finally generates each partition's remaining grid (handleSourceExhausted). The table-advancement — not
+// an explicit coincidence dedup — is what suppresses a generated point at an on-step real doc, which is why
+// this reproduces mongod's quirks (e.g. the partitioned-'full' duplicate) exactly. The grid increments via
+// densifyIncrement (numeric AddNumeric / date dateAdd), byte-identical to mongod's DensifyValue::increment.
 func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
+	sorted := append([]bson.Raw(nil), docs...)
+	sort.SliceStable(sorted, func(i, j int) bool { return ex.sortLess(sorted[i], sorted[j]) })
+
 	out := make([]bson.Raw, 0, len(docs))
-	var groups []*densifyPartGroup // discovered partitions (non-partitioned: a single implicit group)
-	getGroup := func(key value.Value, keyDoc *value.Document) *densifyPartGroup {
-		for _, g := range groups {
-			if value.Compare(g.key, key) == 0 {
-				return g
+	var parts []*densifyPart
+	generated := 0
+
+	findPart := func(key value.Value) *densifyPart {
+		for _, p := range parts {
+			if value.Compare(p.key, key) == 0 {
+				return p
 			}
 		}
-		g := &densifyPartGroup{key: key, keyDoc: keyDoc}
-		groups = append(groups, g)
-		return g
+		return nil
 	}
-	if ex.partExpr == nil {
-		groups = append(groups, &densifyPartGroup{key: value.Bool(true)}) // implicit single partition
+	setPart := func(key value.Value, keyDoc *value.Document, val value.Value) {
+		if p := findPart(key); p != nil {
+			p.val = val
+			return
+		}
+		parts = append(parts, &densifyPart{key: key, keyDoc: keyDoc, val: val})
+	}
+	emitGen := func(keyDoc *value.Document, v value.Value) error {
+		if generated++; generated > densifyMaxDocs {
+			return mongoerr.Newf(mongoerr.CodeDensifyTooManyDocs,
+				"Generated %d documents in $densify, which is over the limit of %d.", generated, densifyMaxDocs)
+		}
+		gd := value.NewDocument()
+		if keyDoc != nil {
+			gd = keyDoc.Clone()
+		}
+		densifySetNested(gd, ex.field, v)
+		raw, err := gd.ToRaw()
+		if err != nil {
+			return mongoerr.Internal("encode densify doc: " + err.Error())
+		}
+		out = append(out, raw)
+		return nil
+	}
+	// genRange emits the grid from `from` while < to (or ≤ to if maxInclusive), returning the last emitted
+	// value (DocGenerator over [from, to)).
+	genRange := func(keyDoc *value.Document, from, to value.Value, maxInclusive bool) (value.Value, bool, error) {
+		var last value.Value
+		haveLast := false
+		for cur := from; ; {
+			cmp := value.Compare(cur, to)
+			if cmp > 0 || (cmp == 0 && !maxInclusive) {
+				break
+			}
+			if err := emitGen(keyDoc, cur); err != nil {
+				return nil, false, err
+			}
+			last, haveLast = cur, true
+			next, err := ex.densifyIncrement(cur)
+			if err != nil {
+				return nil, false, err
+			}
+			cur = next
+		}
+		return last, haveLast, nil
 	}
 
-	for _, raw := range docs {
-		out = append(out, raw) // every input document passes through unchanged
+	// initializeState: explicit carries [rangeStart, rangeEnd]; non-partitioned explicit seeds the implicit
+	// partition at decrement(rangeStart) so the collection itself is densified.
+	isFull := ex.boundsKind == densifyFull
+	var rangeStart, rangeEnd value.Value
+	if ex.boundsKind == densifyExplicit {
+		rangeStart, rangeEnd = ex.lo, ex.hi
+		if ex.partExpr == nil {
+			ds, err := ex.densifyDecrement(rangeStart)
+			if err != nil {
+				return nil, err
+			}
+			setPart(value.Bool(true), nil, ds)
+		}
+	}
+	var gMin, gMax value.Value // full mode: global min/max (first/last non-nullish in the field-sorted stream)
+
+	// handleNeedGen: generate the grid from lastSeen+step up to densifyVal (or rangeEnd) exclusive, then emit
+	// the current document; advance the partition's stored value past the generated grid (and onto densifyVal
+	// if it is itself on-step).
+	handleNeedGen := func(keyDoc *value.Document, key, lastSeen, densifyVal value.Value, raw bson.Raw) error {
+		nextGen, err := ex.densifyIncrement(lastSeen)
+		if err != nil {
+			return err
+		}
+		if value.Compare(densifyVal, nextGen) <= 0 || (rangeEnd != nil && value.Compare(nextGen, rangeEnd) >= 0) {
+			if value.Compare(densifyVal, nextGen) == 0 {
+				setPart(key, keyDoc, densifyVal)
+			}
+			out = append(out, raw)
+			return nil
+		}
+		maxRange := densifyVal
+		if rangeEnd != nil && value.Compare(rangeEnd, densifyVal) <= 0 {
+			maxRange = rangeEnd
+		}
+		setPart(key, keyDoc, nextGen)
+		last, haveLast, err := genRange(keyDoc, nextGen, maxRange, false)
+		if err != nil {
+			return err
+		}
+		if haveLast {
+			setPart(key, keyDoc, last)
+			ng, err := ex.densifyIncrement(last)
+			if err != nil {
+				return err
+			}
+			if value.Compare(densifyVal, ng) == 0 {
+				setPart(key, keyDoc, densifyVal)
+			}
+		}
+		out = append(out, raw)
+		return nil
+	}
+
+	// checkFirst: a partition's first relevant document — densify from rangeStart (explicit) or the global
+	// min (full) if this document is above it, else just record and pass through.
+	checkFirst := func(keyDoc *value.Document, key, densifyVal value.Value, raw bson.Raw) error {
+		if rangeStart != nil && value.Compare(densifyVal, rangeStart) > 0 {
+			setPart(key, keyDoc, rangeStart)
+			ds, err := ex.densifyDecrement(rangeStart)
+			if err != nil {
+				return err
+			}
+			return handleNeedGen(keyDoc, key, ds, densifyVal, raw)
+		}
+		if isFull {
+			ngMin, err := ex.densifyIncrement(gMin)
+			if err != nil {
+				return err
+			}
+			if value.Compare(densifyVal, gMin) > 0 && value.Compare(densifyVal, ngMin) > 0 {
+				dgm, err := ex.densifyDecrement(gMin)
+				if err != nil {
+					return err
+				}
+				return handleNeedGen(keyDoc, key, dgm, densifyVal, raw)
+			} else if value.Compare(densifyVal, gMin) > 0 {
+				dgm, err := ex.densifyDecrement(gMin)
+				if err != nil {
+					return err
+				}
+				setPart(key, keyDoc, dgm)
+				out = append(out, raw)
+				return nil
+			}
+		}
+		setPart(key, keyDoc, densifyVal)
+		out = append(out, raw)
+		return nil
+	}
+
+	consumedFirst := false
+	for _, raw := range sorted {
 		d, derr := value.FromRaw(raw)
 		if derr != nil {
 			return nil, mongoerr.Internal("decode densify input: " + derr.Error())
 		}
 		fv := densifyGetField(d, ex.field)
 		if densifyNullish(fv) {
-			continue // nullish densify field → pass through, not densified
+			out = append(out, raw) // nullish densify field → pass through, not densified
+			consumedFirst = true
+			continue
 		}
-		// getFromValue (5733201): must be numeric or a date; assertDensifyType (6053600): the type must match
-		// the step's unit-mode (numeric ⇔ no unit, date ⇔ unit).
+		// getFromValue (5733201): numeric or date; assertDensifyType (6053600): the type must match the step's
+		// unit-mode (numeric ⇔ no unit, date ⇔ unit).
 		if ex.unit == "" {
 			if !value.IsNumeric(fv) {
 				if fv.Type() == value.TypeDate {
@@ -419,105 +582,90 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 				return nil, mongoerr.New(mongoerr.CodeDensifyFieldType, "Densify field type must be numeric or a date")
 			}
 		}
-		var g *densifyPartGroup
-		if ex.partExpr == nil {
-			g = groups[0]
-		} else {
-			key, kerr := ex.partExpr.Eval(&expr.EvalCtx{Root: d})
+		if ex.boundsKind != densifyExplicit && densifyDecimal(fv) {
+			// partition/full anchor the grid at a real value; a decimal anchor diverges by a ULP (decimal-math-ops.md).
+			return nil, mongoerr.Unimplemented("$densify 'partition'/'full' bounds with a decimal densify value")
+		}
+		key := value.Value(value.Bool(true))
+		var keyDoc *value.Document
+		if ex.partExpr != nil {
+			kv, kerr := ex.partExpr.Eval(&expr.EvalCtx{Root: d})
 			if kerr != nil {
 				return nil, kerr
 			}
-			keyDoc, _ := key.(*value.Document)
-			g = getGroup(key, keyDoc)
+			key = kv
+			keyDoc, _ = kv.(*value.Document)
 		}
-		g.realVal = append(g.realVal, fv)
-	}
-
-	// Full mode anchors EVERY partition's grid at the global [min, max] (max inclusive); the global min/max
-	// are the smallest/largest real densify values across all partitions (the first/last in the field-sorted
-	// stream). Computed once here.
-	var gMin, gMax value.Value
-	if ex.boundsKind == densifyFull {
-		for _, g := range groups {
-			for _, v := range g.realVal {
-				if gMin == nil || value.Compare(v, gMin) < 0 {
-					gMin = v
-				}
-				if gMax == nil || value.Compare(v, gMax) > 0 {
-					gMax = v
-				}
-			}
-		}
-		if gMin != nil && densifyNonInteger(gMin) { // see the parse-time deferral
-			return nil, mongoerr.Unimplemented("$densify 'full' bounds over a non-integer (double/decimal) global min")
-		}
-	}
-
-	generated := 0
-	for _, g := range groups {
-		// Per-mode grid bounds: explicit uses the fixed [lo, hi); partition uses the partition's own
-		// [min, max) — min/max by ValueComparator over its real values (min is always a real doc, so the grid
-		// point at min is suppressed by the coincidence dedup, matching mongod generating from min+step);
-		// full uses the global [min, max] for every partition, with the upper bound INCLUSIVE.
-		var glo, ghi value.Value
-		maxInclusive := false
-		switch ex.boundsKind {
-		case densifyExplicit:
-			glo, ghi = ex.lo, ex.hi
-		case densifyPartition:
-			if len(g.realVal) == 0 {
-				continue // a partition is discovered only from real values; none → nothing to densify
-			}
-			glo, ghi = g.realVal[0], g.realVal[0]
-			for _, v := range g.realVal[1:] {
-				if value.Compare(v, glo) < 0 {
-					glo = v
-				}
-				if value.Compare(v, ghi) > 0 {
-					ghi = v
-				}
-			}
-			if densifyDecimal(glo) { // a decimal grid anchor would diverge by a ULP (decimal-math-ops.md)
-				return nil, mongoerr.Unimplemented("$densify 'partition' bounds with a decimal densify value")
-			}
-		case densifyFull:
+		if isFull {
+			gMax = fv
 			if gMin == nil {
-				continue // empty input → no global bounds → nothing to generate
+				gMin = fv
 			}
-			glo, ghi, maxInclusive = gMin, gMax, true
 		}
-		// Grid glo, glo+step, … up to ghi (exclusive, or inclusive for full), by repeated increment (numeric
-		// AddNumeric or calendar/fixed dateAdd — densifyIncrement).
-		for cur := glo; ; {
-			cmp := value.Compare(cur, ghi)
-			if cmp > 0 || (cmp == 0 && !maxInclusive) {
-				break
+		switch {
+		case !consumedFirst:
+			consumedFirst = true
+			if err := checkFirst(keyDoc, key, fv, raw); err != nil {
+				return nil, err
 			}
-			if !densifyHasReal(g.realVal, cur) {
-				if generated++; generated > densifyMaxDocs {
-					return nil, mongoerr.Newf(mongoerr.CodeDensifyTooManyDocs,
-						"Generated %d documents in $densify, which is over the limit of %d.", generated, densifyMaxDocs)
-				}
-				genDoc := value.NewDocument()
-				if g.keyDoc != nil {
-					genDoc = g.keyDoc.Clone()
-				}
-				densifySetNested(genDoc, ex.field, cur)
-				gr, gerr := genDoc.ToRaw()
-				if gerr != nil {
-					return nil, mongoerr.Internal("encode densify doc: " + gerr.Error())
-				}
-				out = append(out, gr)
+		case findPart(key) != nil:
+			p := findPart(key)
+			lastPartitionVal := p.val
+			if rangeEnd != nil && value.Compare(lastPartitionVal, rangeEnd) >= 0 {
+				out = append(out, raw) // partition already densified to the end of the range
+				continue
 			}
-			next, ierr := ex.densifyIncrement(cur)
-			if ierr != nil {
-				return nil, ierr
+			if rangeStart != nil && value.Compare(rangeStart, lastPartitionVal) > 0 {
+				ds, err := ex.densifyDecrement(rangeStart)
+				if err != nil {
+					return nil, err
+				}
+				lastPartitionVal = ds
 			}
-			cur = next
+			if value.Compare(lastPartitionVal, fv) > 0 {
+				out = append(out, raw) // document is below the densification range
+				continue
+			}
+			if err := handleNeedGen(keyDoc, key, lastPartitionVal, fv, raw); err != nil {
+				return nil, err
+			}
+		default:
+			if err := checkFirst(keyDoc, key, fv, raw); err != nil {
+				return nil, err
+			}
 		}
 	}
 
-	sort.SliceStable(out, func(i, j int) bool { return ex.sortLess(out[i], out[j]) })
+	// handleSourceExhausted: finish each partition's grid up to the relevant max (full: global max, inclusive;
+	// explicit: rangeEnd, exclusive; partition: nothing). minOverride forces the chain to start at the bound
+	// when the partition was never advanced into the range.
+	var finishMax, minOverride value.Value
+	finishInclusive := false
+	switch {
+	case isFull:
+		finishMax, minOverride, finishInclusive = gMax, gMin, true
+	case rangeEnd != nil:
+		finishMax, minOverride = rangeEnd, rangeStart
+	}
+	if finishMax != nil {
+		for _, p := range parts {
+			valToGenerate, err := ex.densifyIncrement(p.val)
+			if err != nil {
+				return nil, err
+			}
+			if minOverride != nil && value.Compare(minOverride, p.val) > 0 {
+				valToGenerate = minOverride
+			}
+			cmp := value.Compare(valToGenerate, finishMax)
+			if cmp > 0 || (cmp == 0 && !finishInclusive) {
+				continue // partition is done
+			}
+			if _, _, err := genRange(p.keyDoc, valToGenerate, finishMax, finishInclusive); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	return out, nil
 }
 
@@ -525,22 +673,12 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 // Intel-BID arithmetic via ericlagergren — decimal-math-ops.md).
 func densifyDecimal(v value.Value) bool { return v.Type() == value.TypeDecimal128 }
 
-// densifyNonInteger reports whether v is double- or decimal-TYPED — the deferred grid-anchor types for the
-// explicit and 'full' modes (whose anchor goes through a decrement/increment whose first value is
-// path-dependent for non-integers); integer types make incr(decr(x)) == x.
+// densifyNonInteger reports whether v is double- or decimal-TYPED — the deferred explicit/'full' grid-anchor
+// types whose decrement/increment first value is path-dependent for non-integers (integers make
+// incr(decr(x)) == x).
 func densifyNonInteger(v value.Value) bool {
 	t := v.Type()
 	return t == value.TypeDouble || t == value.TypeDecimal128
-}
-
-// densifyHasReal reports whether any real densify value coincides with grid value g (ValueComparator).
-func densifyHasReal(reals []value.Value, g value.Value) bool {
-	for _, r := range reals {
-		if value.Compare(r, g) == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // densifyNullish reports whether v is missing, null, or undefined (Value::nullish — the densify
