@@ -1,8 +1,7 @@
 # $setWindowFields — decimal sums (residual deferral)
 
-Lands: "when window $sum/$avg over decimal (or mixed) is exercised" — the decimal gap, which resolves
-with `docs/issues/group-sum-double-summation.md`. Every v8.0 window operator and window form is now
-implemented; this issue's only open deferral is decimal `$sum`/`$avg`.
+Lands: when window decimal `$sum`/`$avg` is implemented. Every v8.0 window operator and window form is
+now implemented; this issue's only open deferral is decimal `$sum`/`$avg` in the window executor.
 
 ## Context
 

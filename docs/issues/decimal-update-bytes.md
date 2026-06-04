@@ -28,11 +28,14 @@ excluding the double→decimal coercion gap below.
    value-exact but encoded via `decFromRat`'s normalized 34-digit cohort, which does not match mongod's
    fmod cohort. (To close: derive fmod's preferred exponent and re-quantize, like division.)
 
-2. **double→decimal coercion.** A double operand mixed into a decimal op is coerced at 15 significant
-   digits; mongod's Intel BID assigns a **non-contractual NaN payload** (`…0800000000000000`) when
-   converting a double NaN, and a specific 15-digit cohort. So double⊕decimal results are not
-   byte-compared (their VALUE is covered by `TestDiffArithmeticRapid`); the byte tests use decimal/int
-   operands only.
+2. **double→decimal coercion.** A double operand mixed into an expression/update decimal op is coerced
+   at 15 significant digits; `$group`'s decimal combine uses `DoubleDoubleSummation::getDecimal()` at 34
+   digits. Finite `$group` cases are byte-exact, but mongod's Intel BID assigns a **non-contractual NaN
+   payload** (`…0800000000000000`) when converting a double-derived NaN (an explicit double NaN, or
+   `DoubleDoubleSummation`'s `_special` becoming NaN after `+Inf`/`-Inf` cancellation). So double⊕decimal
+   expression/update results and mixed decimal + double-derived-NaN `$group` results are not
+   byte-compared (their VALUE is covered by non-byte differentials); the byte tests use decimal/int/long
+   operands or finite / one-sided infinite doubles only.
 
 ## References
 

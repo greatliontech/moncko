@@ -668,11 +668,10 @@ func newAccumulator(k accumKind) accumulator {
 	}
 }
 
-// sumAcc sums the numeric inputs (non-numeric ignored); an empty sum is Int32(0). The non-decimal
-// total uses mongo's DoubleDoubleSummation (value.SumNonDecimalDD) so int/long/double sums are
-// byte-exact with the oracle — int/long recovered exactly, double compensated. A group containing any
-// decimal input falls back to value.AddNumeric (value-exact per-step decimal128 add); byte-exact
-// decimal/mixed summation is still deferred (docs/issues/group-sum-double-summation.md).
+// sumAcc sums the numeric inputs (non-numeric ignored); an empty sum is Int32(0). The non-decimal total
+// uses mongo's DoubleDoubleSummation (value.SumNonDecimalDD) so int/long/double sums are byte-exact with
+// the oracle. A group containing any decimal follows AccumulatorSum's split state: decimal inputs in a
+// Decimal128 total, non-decimals in DoubleDoubleSummation, then decimalTotal + nonDecimalTotal.getDecimal.
 type sumAcc struct{ nums []value.Value }
 
 func (a *sumAcc) add(v value.Value) error {
@@ -683,14 +682,15 @@ func (a *sumAcc) add(v value.Value) error {
 }
 func (a *sumAcc) result() value.Value {
 	if anyDecimal(a.nums) {
-		return value.AddNumeric(a.nums) // decimal/mixed: deferred (group-sum-double-summation.md)
+		return value.SumDecimalDD(a.nums)
 	}
 	return value.SumNonDecimalDD(a.nums)
 }
 
 // avgAcc averages the numeric inputs (non-numeric ignored); an empty group is null. For non-decimal
 // inputs the result is a double = DoubleDoubleSummation total / count (mongo's
-// nonDecimalTotal.getDouble()/count). A group containing any decimal stays on the deferred decimal path.
+// nonDecimalTotal.getDouble()/count). A group containing any decimal uses the same split decimal/non-
+// decimal state as sumAcc, then divides the Decimal128 total by the count.
 type avgAcc struct {
 	nums  []value.Value
 	count int64
@@ -708,7 +708,7 @@ func (a *avgAcc) result() value.Value {
 		return value.Null{}
 	}
 	if anyDecimal(a.nums) {
-		return value.Double(numToFloat(value.AddNumeric(a.nums)) / float64(a.count)) // decimal: deferred
+		return value.AvgDecimalDD(a.nums, a.count)
 	}
 	var dd value.DoubleDoubleSum
 	for _, v := range a.nums {

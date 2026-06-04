@@ -1,6 +1,10 @@
 package value
 
-import "math"
+import (
+	"math"
+
+	eric "github.com/ericlagergren/decimal"
+)
 
 // summation.go — DoubleDoubleSum is a faithful port of mongod's DoubleDoubleSummation
 // (util/summation.{h,cpp}): an error-free-transformation ("2Sum"/Neumaier) compensated sum that keeps a
@@ -80,6 +84,33 @@ func (d *DoubleDoubleSum) GetDouble() float64 {
 	return d.sum
 }
 
+// GetDecimal returns mongod's DoubleDoubleSummation::getDecimal: convert the nearest double and the
+// compensation addend separately to Decimal128 at 34 digits, then decimal-add them. Non-finite sums use
+// the simple running sum (`special`) just like GetDouble.
+func (d *DoubleDoubleSum) GetDecimal() Decimal {
+	if !math.IsInf(d.sum, 0) && !math.IsNaN(d.sum) {
+		z := ericFromFloat64(d.sum)
+		ericCtx.Add(z, z, ericFromFloat64(d.addend))
+		return fromEric(z)
+	}
+	return fromEric(ericFromFloat64(d.special))
+}
+
+func ericFromFloat64(f float64) *eric.Big {
+	switch {
+	case math.IsNaN(f):
+		return new(eric.Big).SetNaN(false)
+	case math.IsInf(f, 1):
+		return new(eric.Big).SetInf(false)
+	case math.IsInf(f, -1):
+		return new(eric.Big).SetInf(true)
+	default:
+		z := new(eric.Big)
+		ericCtx.Set(z, new(eric.Big).SetFloat64(f)) // Decimal128(double, kRoundTo34Digits)
+		return z
+	}
+}
+
 // maxLongAsDouble is static_cast<double>(LLONG_MAX) = 2^63 (LLONG_MAX is not exactly representable as a
 // double and rounds up); minLongAsDouble is -2^63, which IS exact.
 const (
@@ -148,4 +179,28 @@ func SumNonDecimalDD(vals []Value) Value {
 		}
 		return Double(dd.GetDouble())
 	}
+}
+
+// SumDecimalDD computes mongod's decimal $sum path for a sequence that contains at least one Decimal128:
+// decimal inputs accumulate in a Decimal128 total, non-decimals accumulate in DoubleDoubleSummation, and
+// the result is decimalTotal + nonDecimalTotal.getDecimal(). Caller guarantees numeric inputs.
+func SumDecimalDD(vals []Value) Value {
+	var dd DoubleDoubleSum
+	decTotal := decConst("0")
+	for _, v := range vals {
+		switch x := v.(type) {
+		case Decimal:
+			decTotal = decBinAdd(decTotal, x).(Decimal)
+		default:
+			dd.AddNumeric(v)
+		}
+	}
+	return decBinAdd(decTotal, dd.GetDecimal())
+}
+
+// AvgDecimalDD computes mongod's decimal $avg result: SumDecimalDD(vals) divided by the numeric count.
+// Caller guarantees count > 0 and that vals contains at least one Decimal128.
+func AvgDecimalDD(vals []Value, count int64) Value {
+	out, _ := decBinDiv(SumDecimalDD(vals), Int64(count))
+	return out
 }

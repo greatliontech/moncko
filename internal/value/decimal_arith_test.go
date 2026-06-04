@@ -98,6 +98,32 @@ func TestIdenticalDecimal(t *testing.T) {
 	}
 }
 
+func TestDecimalAccumulatorTotals(t *testing.T) {
+	cases := []struct {
+		name string
+		got  Value
+		want string
+	}{
+		{"sum two decimals", SumDecimalDD([]Value{decLit("-10.100"), decLit("20.200")}), "10.100"},
+		{"sum long long decimal", SumDecimalDD([]Value{Int64(10), Int64(10), decLit("10.000")}), "30.000"},
+		{"sum double decimal", SumDecimalDD([]Value{Double(2.5), decLit("2.5")}), "5.0"},
+		{"sum double infinity decimal", SumDecimalDD([]Value{Double(math.Inf(1)), decLit("2.5")}), "Infinity"},
+		{"sum double negative infinity decimal", SumDecimalDD([]Value{Double(math.Inf(-1)), decLit("2.5")}), "-Infinity"},
+		{"avg two decimals", AvgDecimalDD([]Value{decLit("-1234567890.1234567889"), decLit("-1234567890.1234567891")}, 2), "-1234567890.1234567890"},
+		{"avg long long decimal", AvgDecimalDD([]Value{Int64(1234567890123456788), Int64(1234567890123456789), decLit("1234567890123456790.037037036703702")}, 3), "1234567890123456789.012345678901234"},
+		{"avg double decimal", AvgDecimalDD([]Value{Double(1.0e22), decLit("9999999999999999999999.9999999999")}, 2), "9999999999999999999999.99999999995"},
+		{"avg double infinity decimal", AvgDecimalDD([]Value{Double(math.Inf(1)), decLit("2.5")}, 2), "Infinity"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d, ok := c.got.(Decimal)
+			if !ok || d.String() != c.want {
+				t.Errorf("got %#v (%v), want decimal %s", c.got, c.got, c.want)
+			}
+		})
+	}
+}
+
 func TestNumberToMs(t *testing.T) {
 	cases := []struct {
 		name string

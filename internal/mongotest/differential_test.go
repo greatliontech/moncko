@@ -6843,17 +6843,16 @@ func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T
 
 // --- $group differential ---
 
-// genGroupDoc builds a corpus document for $group: a unique _id, an always-present small-int group
-// key g (so the group key is a sortable scalar — off the multikey-sort gap), an accumulator input n
-// (int32/int64/double/missing — $sum/$avg are byte-exact over the non-decimal numeric types via
-// DoubleDoubleSummation; decimal summation stays deferred, docs/issues/group-sum-double-summation.md),
-// and an arbitrary scalar v for the comparison/collection accumulators ($min/$max/$first/$last/$push).
-func genGroupDoc(t *rapid.T, id int) bson.Raw {
+// genGroupDoc builds a corpus document for $group: a unique _id, an always-present small-int group key g
+// (so the group key is a sortable scalar — off the multikey-sort gap), an accumulator input n (numeric or
+// missing) for $sum/$avg, and an arbitrary scalar v for the comparison/collection accumulators
+// ($min/$max/$first/$last/$push).
+func genGroupDoc(t *rapid.T, id int, decimalMode bool) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "g"))))
 	if rapid.IntRange(0, 3).Draw(t, "npresent") != 0 { // ~1/4 missing
-		d.Set("n", genSumInput(t))
+		d.Set("n", genGroupSumInput(t, decimalMode))
 	}
 	if rapid.IntRange(0, 9).Draw(t, "vpresent") != 0 {
 		d.Set("v", genGroupScalar(t))
@@ -6875,6 +6874,12 @@ var sumDoubles = []float64{
 	math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1),
 }
 
+var sumFiniteDoubles = []float64{
+	0, 0.1, 0.2, 0.3, -0.1, 1.5, -2.5, 1, -1, 3.14159, 1e16, -1e16, 1e15, 1e8, 1e-8, 123456.789,
+	9007199254740992, 9007199254740993, math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64,
+	math.Copysign(0, -1),
+}
+
 // genSumInput draws a non-decimal numeric accumulator input: small/large int32 and int64 (exercising
 // the exact getLong recovery and the int64-overflow→double path) and doubles from the magnitude-spread
 // corpus plus fully random doubles (exercising the DoubleDoubleSummation compensation).
@@ -6893,6 +6898,38 @@ func genSumInput(t *rapid.T) value.Value {
 	default:
 		return value.Double(genFloat(t))
 	}
+}
+
+func genFiniteSumInput(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 5).Draw(t, "nfkind") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-50, 50).Draw(t, "nf32")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-50, 50).Draw(t, "nf64")))
+	case 2:
+		return value.Int32(rapid.Int32().Draw(t, "nf32big"))
+	case 3:
+		return value.Int64(rapid.Int64().Draw(t, "nf64big"))
+	default:
+		return value.Double(rapid.SampledFrom(sumFiniteDoubles).Draw(t, "nfdbl"))
+	}
+}
+
+func genFiniteDecimal(t *rapid.T) value.Value {
+	return rapid.SampledFrom([]value.Value{
+		dmDec("0"), dmDec("1"), dmDec("-1"), dmDec("1.5"), dmDec("1.50"), dmDec("0.1"),
+		dmDec("3.14159"), dmDec("9223372036854775808"), dmDec("1.0000000000000000000000000000001"),
+	}).Draw(t, "ngdec")
+}
+
+func genGroupSumInput(t *rapid.T, decimalMode bool) value.Value {
+	if !decimalMode {
+		return genSumInput(t)
+	}
+	if rapid.IntRange(0, 3).Draw(t, "ngdecimal") == 0 {
+		return genFiniteDecimal(t)
+	}
+	return genFiniteSumInput(t)
 }
 
 // genGroupScalar draws an accumulator-value scalar from the real BSON types. It omits only the
@@ -6980,9 +7017,10 @@ func TestDiffGroupRapid(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		decimalMode := rapid.Bool().Draw(t, "gdecimalMode")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
-			docs[i] = genGroupDoc(t, i)
+			docs[i] = genGroupDoc(t, i, decimalMode)
 		}
 		insertBoth(t, b, coll, docs)
 		pipeline := bson.A{
@@ -6993,6 +7031,65 @@ func TestDiffGroupRapid(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
+}
+
+func groupDecimalDoc(id int, n value.Value) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("n", n)
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffGroupDecimalAccumulators pins the Decimal128 branch of AccumulatorSum/AccumulatorAvg using
+// MongoDB's own accumulator_test.cpp examples: pure decimal, decimal+int/long, and finite decimal+double.
+// Double-derived NaN payload/cohort behavior (explicit double NaN or ±Inf cancellation) remains under the
+// double→decimal byte boundary tracked in decimal-update-bytes.md, so these cases avoid NaN-producing
+// non-decimal totals.
+func TestDiffGroupDecimalAccumulators(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	cases := []struct {
+		name string
+		vals []value.Value
+	}{
+		{"two decimals", []value.Value{dmDec("-10.100"), dmDec("20.200")}},
+		{"long long decimal", []value.Value{value.Int64(10), value.Int64(10), dmDec("10.000")}},
+		{"double decimal", []value.Value{value.Double(2.5), dmDec("2.5")}},
+		{"double infinity decimal", []value.Value{value.Double(math.Inf(1)), dmDec("2.5")}},
+		{"double negative infinity decimal", []value.Value{value.Double(math.Inf(-1)), dmDec("2.5")}},
+		{"avg precise decimals", []value.Value{dmDec("-1234567890.1234567889"), dmDec("-1234567890.1234567891")}},
+		{"avg precise mixed long decimal", []value.Value{value.Int64(1234567890123456788), value.Int64(1234567890123456789), dmDec("1234567890123456790.037037036703702")}},
+		{"avg precise mixed double decimal", []value.Value{value.Double(1.0e22), dmDec("9999999999999999999999.9999999999")}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, coll)
+			docs := make([]bson.Raw, len(c.vals))
+			for i, v := range c.vals {
+				docs[i] = groupDecimalDoc(i, v)
+			}
+			insertBoth(t, b, coll, docs)
+			groupSpec := bD(
+				bE("_id", nil),
+				bE("s", bD(bE("$sum", "$n"))),
+				bE("av", bD(bE("$avg", "$n"))),
+			)
+			cmd := bD(
+				bE("aggregate", coll),
+				bE("pipeline", bson.A{
+					bD(bE("$sort", bD(bE("_id", 1)))),
+					bD(bE("$group", groupSpec)),
+				}),
+				bE("cursor", bD()),
+			)
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
 }
 
 // --- $setWindowFields differential (chunk 1: documents-window $sum/$avg/$min/$max/$count/$push) ---
