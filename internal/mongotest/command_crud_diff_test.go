@@ -1,0 +1,648 @@
+//go:build conformance
+
+package mongotest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"pgregory.net/rapid"
+)
+
+// runInsert sends a raw insert command (so ordered batches and explicit-_id documents the driver
+// helpers won't emit can be exercised) and projects the reply, distinguishing a command-level error
+// (ok:0), per-statement write errors (ok:1 + writeErrors, e.g. duplicate-_id 11000), and success.
+func runInsert(t failer, c *mongo.Client, coll string, docs []bson.Raw, ordered bool) insertOutcome {
+	t.Helper()
+	guardOracle(t)
+	payload := make(bson.A, len(docs))
+	for i, d := range docs {
+		payload[i] = d
+	}
+	cmd := bD(bE("insert", coll), bE("documents", payload), bE("ordered", ordered))
+	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
+	if err != nil {
+		var we mongo.WriteException
+		if errors.As(err, &we) {
+			out := insertOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
+			return out
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return insertOutcome{failed: true, cmdErr: ce.Code}
+		}
+		fatalOp(t, "insert", err)
+		return insertOutcome{}
+	}
+	return insertOutcomeFromRaw(res)
+}
+
+func compareInsertOutcome(t failer, oracle, moncko insertOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("insert command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
+		return
+	}
+	if oracle.failed {
+		if oracle.cmdErr != moncko.cmdErr {
+			t.Errorf("insert command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
+		}
+		return
+	}
+	if oracle.n != moncko.n {
+		t.Errorf("nInserted differs: oracle=%d moncko=%d", oracle.n, moncko.n)
+	}
+	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
+		t.Errorf("insert writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
+	}
+}
+
+// TestDiffInsertRapid: a random batch of insertable documents (explicit Int32 _id drawn from a small
+// range so intra-batch and cross-batch duplicate-_id collisions occur, plus random insertable-value
+// fields) must agree on moncko and the oracle on the insert outcome (inserted count + the per-statement
+// 11000 duplicate-key write errors, for both ordered and unordered batches) AND on the resulting stored
+// documents byte-exact. This drives the whole value-kind space through the insert→find round-trip
+// (byte-fidelity through the server, §5 byteExact) far past the single-field ordering corpus, and pins
+// the ordered/unordered duplicate-key semantics. rapid shrinks any divergence to a minimal batch.
+func TestDiffInsertRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(rapid.IntRange(0, 4).Draw(t, "id"))))
+			for _, f := range []string{"a", "b"} {
+				if rapid.Bool().Draw(t, "has_"+f) {
+					d.Set(f, genInsertableValue(t, 2))
+				}
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		ordered := rapid.Bool().Draw(t, "ordered")
+		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
+		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
+		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+	})
+}
+
+// runDelete sends a raw delete command (so limit/filter shapes the driver helpers won't emit can be
+// exercised) and projects the reply. A command-level error (ok:0) is surfaced by the driver; a reply
+// with ok:1 may still carry per-statement writeErrors.
+func runDelete(t failer, c *mongo.Client, coll string, deletes bson.A, ordered bool) deleteOutcome {
+	t.Helper()
+	guardOracle(t)
+	ctx := context.Background()
+	cmd := bD(bE("delete", coll), bE("deletes", deletes), bE("ordered", ordered))
+	res, err := c.Database("d").RunCommand(ctx, cmd).Raw()
+	if err != nil {
+		// A reply carrying per-statement writeErrors (ok:1) surfaces as a WriteException; a command-
+		// level failure (ok:0) surfaces as a CommandError. Counts remain part of the reply projection on
+		// both paths.
+		var we mongo.WriteException
+		if errors.As(err, &we) {
+			out := deleteOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
+			return out
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return deleteOutcome{failed: true, cmdErr: ce.Code}
+		}
+		fatalOp(t, "delete", err)
+		return deleteOutcome{}
+	}
+	return deleteOutcomeFromRaw(res)
+}
+
+func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("delete command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
+		return
+	}
+	if oracle.failed {
+		if oracle.cmdErr != moncko.cmdErr {
+			t.Errorf("delete command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
+		}
+		return
+	}
+	if oracle.n != moncko.n {
+		t.Errorf("nDeleted differs: oracle=%d moncko=%d", oracle.n, moncko.n)
+	}
+	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
+		t.Errorf("writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
+	}
+}
+
+// seedDeleteCompareIn runs a generated delete (one statement) against a reused, freshly-cleared
+// collection on both backends and asserts the full outcome (command/write-error parity + deleted count,
+// via compareDeleteOutcome) AND the surviving documents match. Reuses runDelete so the matcher surface
+// ($nosuchop -> write-error) and the limit validation (limit != 0/1 -> command error) ride the delete path.
+func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, deletes bson.A) {
+	t.Helper()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+}
+
+// TestDiffDeleteRapid: random delete statements (a generated filter; limit 0/1 plus the occasional
+// invalid limit) over random corpora must agree on moncko and the oracle on the deleted count, the
+// command/write-error code, and the surviving documents. Reuses genFilter, so the whole matcher surface
+// rides the delete path; $nosuchop yields write-error parity and an invalid limit yields command-error
+// parity for free.
+func TestDiffDeleteRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genExprDoc(t, i)
+		}
+		limit := rapid.SampledFrom([]int{0, 1, 2}).Draw(t, "limit") // 2 is invalid -> command-error parity
+		deletes := bson.A{bD(bE("q", genDeleteFilter(t)), bE("limit", limit))}
+		seedDeleteCompareIn(t, b, coll, docs, deletes)
+	})
+}
+
+// genDeleteFilter draws a delete predicate: usually a normal generated filter, occasionally a $expr
+// that throws (a $switch with no default). When the case is non-constant it fails 40066 at eval on a
+// document its case rejects (partial delete + write error); when the case constant-folds to false it
+// fails 40069 at optimize time (whole command fails) — both paths must agree with mongo, so this
+// exercises the expression optimizer as well as the partial-delete path.
+func genDeleteFilter(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 5).Draw(t, "throwexpr") == 0 {
+		return bD(bE("$expr", bD(bE("$switch", bD(
+			bE("branches", bson.A{bD(bE("case", genExpr(t, 2, nil)), bE("then", true))}))))))
+	}
+	return genFilter(t, 3)
+}
+
+// runCmd runs a command on database "d" and returns its reply (on success) or the command-error code.
+func runCmd(t failer, c *mongo.Client, cmd bson.D) (bson.Raw, int32, bool) {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return nil, ce.Code, false
+		}
+		fatalOp(t, "runCmd", err)
+		return nil, 0, false
+	}
+	return res, 0, true
+}
+
+// TestDiffCreateDrop: create and drop must agree on moncko and the oracle — the drop reply for an
+// existing collection ({nIndexesWas, ns, ok}), the no-op success for a nonexistent one ({ok}),
+// idempotent create, and that drop empties the collection.
+// collState is one value of the target-state dimension a create/drop case is enumerated over: the
+// collection is absent, exists-but-empty, or exists-with-documents. Crossing this dimension (rather than
+// hand-picking representative cases) is what keeps the enumeration complete over the modeled state.
+type collState int
+
+const (
+	collAbsent collState = iota
+	collEmpty
+	collWithDocs
+)
+
+func (s collState) String() string {
+	return [...]string{"absent", "empty", "withDocs"}[s]
+}
+
+// setupCollState brings coll on BOTH backends into the given state via the wire (create / create+insert),
+// so the create/drop case under test runs against an identical starting point on each.
+func setupCollState(t *testing.T, b *backends, coll string, s collState) {
+	switch s {
+	case collEmpty:
+		if _, _, ook := runCmd(t, b.oracle, bD(bE("create", coll))); !ook {
+			t.Fatalf("setup: oracle create %q failed", coll)
+		}
+		if _, _, mok := runCmd(t, b.moncko, bD(bE("create", coll))); !mok {
+			t.Fatalf("setup: moncko create %q failed", coll)
+		}
+	case collWithDocs:
+		insertBoth(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))})
+	}
+}
+
+// TestDiffCreateDrop enumerates create and drop over the full target-state dimension {absent, empty,
+// withDocs} rather than hand-picked examples, so the discrete create/drop semantics are covered
+// completely without a churning state machine: create is idempotent on an existing collection and drop
+// distinguishes existing (reply {nIndexesWas, ns, ok}) from absent ({ok}). Both backends must agree on
+// the reply and on the resulting (always-empty) collection.
+func TestDiffCreateDrop(t *testing.T) {
+	b := dialBackends(t)
+
+	createBoth := func(coll string) {
+		_, oc, ook := runCmd(t, b.oracle, bD(bE("create", coll)))
+		_, mc, mok := runCmd(t, b.moncko, bD(bE("create", coll)))
+		if ook != mok || oc != mc {
+			t.Errorf("create %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
+		}
+	}
+	// dropBoth compares the full drop outcome: success/failure, and (on success) ns and nIndexesWas
+	// with both their value and BSON type.
+	dropBoth := func(coll string) {
+		o, oc, ook := runCmd(t, b.oracle, bD(bE("drop", coll)))
+		m, mc, mok := runCmd(t, b.moncko, bD(bE("drop", coll)))
+		if ook != mok || oc != mc {
+			t.Errorf("drop %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
+			return
+		}
+		if !ook {
+			return
+		}
+		if ons, _ := o.Lookup("ns").StringValueOK(); ons != mustStr(m.Lookup("ns")) {
+			t.Errorf("drop %q ns differs: oracle=%q moncko=%q", coll, ons, mustStr(m.Lookup("ns")))
+		}
+		oi, mi := o.Lookup("nIndexesWas"), m.Lookup("nIndexesWas")
+		if oi.Type != mi.Type || !bytes.Equal(oi.Value, mi.Value) {
+			t.Errorf("drop %q nIndexesWas differs: oracle=(type %d) moncko=(type %d)", coll, oi.Type, mi.Type)
+		}
+	}
+
+	for _, s := range []collState{collAbsent, collEmpty, collWithDocs} {
+		t.Run("create/"+s.String(), func(t *testing.T) {
+			c := freshColl()
+			defer dropColl(b, c)
+			setupCollState(t, b, c, s)
+			createBoth(c) // absent → creates; existing → idempotent ok:1 (mongod makes create on an existing collection a no-op success)
+		})
+		t.Run("drop/"+s.String(), func(t *testing.T) {
+			c := freshColl()
+			defer dropColl(b, c)
+			setupCollState(t, b, c, s)
+			dropBoth(c) // existing → {nIndexesWas, ns, ok}; absent → {ok}
+			compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}))
+		})
+	}
+}
+
+func mustStr(rv bson.RawValue) string { s, _ := rv.StringValueOK(); return s }
+
+// TestDiffUnknownField: strict commands must reject an unknown top-level field identically (mongod's
+// IDLUnknownField, 40415), while hello/isMaster (strict:false) tolerate it. Pure differential
+// agreement — both backends must give the same ok/code — so it pins both the rejection and the
+// deliberate handshake leniency without hardcoding which is which.
+func TestDiffUnknownField(t *testing.T) {
+	b := dialBackends(t)
+	coll := seedBoth(t, b, []bson.Raw{vdoc(1, value.Int32(1))})
+	defer dropColl(b, coll)
+	cases := map[string]bson.D{
+		"find":     bD(bE("find", coll), bE("nosuchfield", 1)),
+		"count":    bD(bE("count", coll), bE("nosuchfield", 1)),
+		"distinct": bD(bE("distinct", coll), bE("key", "a"), bE("nosuchfield", 1)),
+		"insert":   bD(bE("insert", coll), bE("nosuchfield", 1), bE("documents", bson.A{bD(bE("x", 1))})),
+		"delete":   bD(bE("delete", coll), bE("nosuchfield", 1), bE("deletes", bson.A{bD(bE("q", bD()), bE("limit", 1))})),
+		"create":   bD(bE("create", freshColl()), bE("nosuchfield", 1)),
+		"drop":     bD(bE("drop", coll), bE("nosuchfield", 1)),
+		"ping":     bD(bE("ping", 1), bE("nosuchfield", 1)),
+		"hello":    bD(bE("hello", 1), bE("nosuchfield", 1)),    // strict:false → tolerated on both
+		"isMaster": bD(bE("isMaster", 1), bE("nosuchfield", 1)), // strict:false → tolerated on both
+	}
+	for name, cmd := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, oc, ook := runCmd(t, b.oracle, cmd)
+			_, mc, mok := runCmd(t, b.moncko, cmd)
+			if ook != mok || oc != mc {
+				t.Errorf("%s unknown-field: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+			}
+		})
+	}
+}
+
+// TestDiffRename enumerates renameCollection over the FULL cross-product of the state dimensions
+// mongod's command branches on — srcExists × dstExists × sameNs × dropTarget — rather than hand-picked
+// examples. The dimensions are grounded in rename_collection{_cmd}.cpp's validation order: the command
+// handler rejects sameNs (rename-to-self) with IllegalOperation 20 BEFORE the catalog source-existence
+// check (26), then target-exists-without-dropTarget is NamespaceExists 48, and dropTarget replaces.
+// Crossing sameNs as a dimension is exactly what makes the rename-to-self case impossible to forget. For
+// each combination both backends must agree on the reply (ok/code) and on the resulting documents in
+// both namespaces. It is an admin command whose arguments are full namespaces.
+func TestDiffRename(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	admin := func(c *mongo.Client, cmd bson.D) (int32, bool) {
+		err := c.Database("admin").RunCommand(ctx, cmd).Err()
+		if err == nil {
+			return 0, true
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return ce.Code, false
+		}
+		t.Fatalf("rename: %v", err)
+		return 0, false
+	}
+
+	for _, srcExists := range []bool{false, true} {
+		for _, dstExists := range []bool{false, true} {
+			for _, sameNs := range []bool{false, true} {
+				for _, dropTarget := range []bool{false, true} {
+					// sameNs collapses dst into src (one collection), so dstExists must equal srcExists;
+					// skip the contradictory setups rather than build an impossible state.
+					if sameNs && dstExists != srcExists {
+						continue
+					}
+					name := fmt.Sprintf("src=%v/dst=%v/same=%v/drop=%v", srcExists, dstExists, sameNs, dropTarget)
+					t.Run(name, func(t *testing.T) {
+						src := freshColl()
+						dst := src
+						if !sameNs {
+							dst = freshColl()
+						}
+						defer dropColl(b, src)
+						defer dropColl(b, dst)
+						if srcExists {
+							insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
+						}
+						if dstExists && !sameNs {
+							insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
+						}
+						cmd := bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", dropTarget))
+						oc, ook := admin(b.oracle, cmd)
+						mc, mok := admin(b.moncko, cmd)
+						if ook != mok || oc != mc {
+							t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+						}
+						// The resulting documents in both namespaces must match regardless of outcome (a moved/
+						// replaced target, or both namespaces untouched after a rejected rename).
+						compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID))
+						if !sameNs {
+							compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID))
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestDiffDropDatabase: dropDatabase removes a database (its reply, and the absence of every
+// collection's documents afterward) identically on both backends. Each subtest uses a dedicated
+// database so it does not disturb "d". Covers a single collection, multiple collections (all dropped),
+// an absent database (idempotent), and a re-drop (idempotent).
+func TestDiffDropDatabase(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	seed := func(t *testing.T, db string, colls ...string) {
+		for _, c := range colls {
+			if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+				t.Fatalf("oracle seed %s.%s: %v", db, c, err)
+			}
+			if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+				t.Fatalf("moncko seed %s.%s: %v", db, c, err)
+			}
+		}
+	}
+	drop := func(c *mongo.Client, db string) (bool, int32) {
+		err := c.Database(db).RunCommand(ctx, bD(bE("dropDatabase", 1))).Err()
+		if err == nil {
+			return true, 0
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return false, ce.Code
+		}
+		t.Fatalf("dropDatabase %s: %v", db, err)
+		return false, 0
+	}
+	count := func(c *mongo.Client, db, coll string) int {
+		cur, err := c.Database(db).Collection(coll).Find(ctx, bson.D{})
+		if err != nil {
+			t.Fatalf("find %s.%s: %v", db, coll, err)
+		}
+		var out []bson.Raw
+		if err := cur.All(ctx, &out); err != nil {
+			t.Fatalf("cursor: %v", err)
+		}
+		return len(out)
+	}
+	// dropAndVerify drops db on both backends, asserts the replies agree, and asserts every named
+	// collection is empty on both afterward.
+	dropAndVerify := func(t *testing.T, db string, colls ...string) {
+		oo, oc := drop(b.oracle, db)
+		mo, mc := drop(b.moncko, db)
+		if oo != mo || oc != mc {
+			t.Errorf("dropDatabase %s: oracle ok=%v code=%d, moncko ok=%v code=%d", db, oo, oc, mo, mc)
+		}
+		for _, coll := range colls {
+			if o, m := count(b.oracle, db, coll), count(b.moncko, db, coll); o != m || o != 0 {
+				t.Errorf("after dropDatabase %s, %s docs remain: oracle=%d moncko=%d", db, coll, o, m)
+			}
+		}
+	}
+
+	t.Run("single-collection", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "c")
+		dropAndVerify(t, db, "c")
+	})
+	t.Run("multiple-collections", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "a", "b", "c")
+		dropAndVerify(t, db, "a", "b", "c")
+	})
+	t.Run("absent-database", func(t *testing.T) {
+		dropAndVerify(t, "ddb_"+freshColl()) // never created → idempotent {ok} on both
+	})
+	t.Run("idempotent-redrop", func(t *testing.T) {
+		db := "ddb_" + freshColl()
+		defer dropDatabaseBoth(b, db)
+		seed(t, db, "c")
+		dropAndVerify(t, db, "c")
+		dropAndVerify(t, db, "c") // dropping the now-absent database is still ok
+	})
+}
+
+// TestDiffListCollections: listCollections must report the same collection name set on moncko and the
+// oracle (order and the server-generated uuid are excluded). Uses a dedicated database so the set is
+// exactly the created collections. Covers full, nameOnly, and a name filter.
+func TestDiffListCollections(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	db := "lc_" + freshColl()
+	defer dropDatabaseBoth(b, db)
+	for _, c := range []string{"alpha", "beta", "gamma"} {
+		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("oracle seed %s: %v", c, err)
+		}
+		if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("moncko seed %s: %v", c, err)
+		}
+	}
+	names := func(c *mongo.Client, cmd bson.D) []string {
+		res, err := c.Database(db).RunCommand(ctx, cmd).Raw()
+		if err != nil {
+			t.Fatalf("listCollections: %v", err)
+		}
+		cur, _ := res.Lookup("cursor").DocumentOK()
+		fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+		elems, _ := bson.Raw(fb).Elements()
+		out := make([]string, 0, len(elems))
+		for _, e := range elems {
+			ed, _ := e.Value().DocumentOK()
+			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
+			out = append(out, n)
+		}
+		slices.Sort(out)
+		return out
+	}
+	cases := map[string]bson.D{
+		"full":              bD(bE("listCollections", 1)),
+		"nameOnly":          bD(bE("listCollections", 1), bE("nameOnly", true)),
+		"nameFilter":        bD(bE("listCollections", 1), bE("filter", bD(bE("name", "beta"))), bE("nameOnly", true)),
+		"nameFilterNoMatch": bD(bE("listCollections", 1), bE("filter", bD(bE("name", "nonesuch"))), bE("nameOnly", true)),
+	}
+	for name, cmd := range cases {
+		t.Run(name, func(t *testing.T) {
+			if o, m := names(b.oracle, cmd), names(b.moncko, cmd); !slices.Equal(o, m) {
+				t.Errorf("collection names differ: oracle=%v moncko=%v", o, m)
+			}
+		})
+	}
+}
+
+// TestDiffListDatabases: the system databases (admin/config/local) and any freshly-created user
+// database must appear in listDatabases on BOTH backends — moncko pre-creates the system databases so
+// the name set matches mongod's. (The full set is compared by containment, since the oracle and moncko
+// accumulate the same user databases across the suite; sizeOnDisk/empty are environment state.) Covers
+// the nameOnly and full forms (same name set) and the absence of a never-created database.
+func TestDiffListDatabases(t *testing.T) {
+	b := dialBackends(t)
+	ctx := context.Background()
+	dbs := []string{"lda_" + freshColl(), "ldb_" + freshColl()}
+	for _, db := range dbs {
+		defer dropDatabaseBoth(b, db)
+	}
+	for _, db := range dbs {
+		if _, err := b.oracle.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("oracle seed %s: %v", db, err)
+		}
+		if _, err := b.moncko.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("moncko seed %s: %v", db, err)
+		}
+	}
+	dbNames := func(c *mongo.Client, nameOnly bool) []string {
+		res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
+		if err != nil {
+			t.Fatalf("listDatabases: %v", err)
+		}
+		arr, _ := res.Lookup("databases").ArrayOK()
+		elems, _ := bson.Raw(arr).Elements()
+		out := make([]string, 0, len(elems))
+		for _, e := range elems {
+			ed, _ := e.Value().DocumentOK()
+			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
+			out = append(out, n)
+		}
+		return out
+	}
+	check := func(t *testing.T, nameOnly bool) {
+		o, m := dbNames(b.oracle, nameOnly), dbNames(b.moncko, nameOnly)
+		for _, db := range append([]string{"admin", "config", "local"}, dbs...) {
+			if !slices.Contains(o, db) {
+				t.Errorf("oracle listDatabases missing %q (got %v)", db, o)
+			}
+			if !slices.Contains(m, db) {
+				t.Errorf("moncko listDatabases missing %q (got %v)", db, m)
+			}
+		}
+		absent := "ldz_" + freshColl() // never created → must be listed by neither backend
+		if slices.Contains(o, absent) || slices.Contains(m, absent) {
+			t.Errorf("never-created db %q listed: oracle=%v moncko=%v", absent, slices.Contains(o, absent), slices.Contains(m, absent))
+		}
+	}
+	t.Run("nameOnly", func(t *testing.T) { check(t, true) })
+	t.Run("full", func(t *testing.T) { check(t, false) }) // full form lists the same name set
+}
+
+// runUpdate sends a raw update command and projects the reply, distinguishing a command-level error
+// (ok:0), per-statement write errors (ok:1 + writeErrors), and success — paralleling runDelete.
+func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOutcome {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("d").RunCommand(context.Background(), bD(bE("update", coll), bE("updates", updates))).Raw()
+	if err != nil {
+		var we mongo.WriteException
+		if errors.As(err, &we) {
+			out := updateOutcomeFromRaw(we.Raw)
+			out.errCodes = writeExceptionCodes(we)
+			return out
+		}
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return updateOutcome{failed: true, cmdErr: ce.Code}
+		}
+		fatalOp(t, "update", err)
+		return updateOutcome{}
+	}
+	return updateOutcomeFromRaw(res)
+}
+
+func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("update command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
+		return
+	}
+	if oracle.failed {
+		if oracle.cmdErr != moncko.cmdErr {
+			t.Errorf("update command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
+		}
+		return
+	}
+	if oracle.n != moncko.n || oracle.nMod != moncko.nMod || oracle.upserted != moncko.upserted {
+		t.Errorf("update result differs: oracle(n=%d,nMod=%d,ups=%v) moncko(n=%d,nMod=%d,ups=%v)",
+			oracle.n, oracle.nMod, oracle.upserted, moncko.n, moncko.nMod, moncko.upserted)
+	}
+	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
+		t.Errorf("update writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
+	}
+}
+
+// seedUpdateCompareIn runs one generated update against a reused, freshly-cleared collection on both
+// backends and asserts the full outcome (command/write-error parity, n/nModified/upserted) AND the
+// resulting collection match.
+func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, u any, multi, upsert bool) {
+	t.Helper()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, docs)
+	updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
+	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
+	// order (testing.md §5); values and array order are still exact.
+	compareUpdatePostState(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), docs, constructedDocPathsFromUpdate(u))
+}

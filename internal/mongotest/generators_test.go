@@ -76,6 +76,14 @@ func genDocument(maxDepth int) *rapid.Generator[*value.Document] {
 	})
 }
 
+func mustRawDoc(d *value.Document) bson.Raw {
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
 func genDoc(maxDepth int, t *rapid.T) *value.Document {
 	d := value.NewDocument()
 	n := rapid.IntRange(0, 6).Draw(t, "nfields")
