@@ -25,10 +25,12 @@ type Expr interface {
 // stage (where $$CURRENT ≡ $$ROOT ≡ the input document); only $redact rebinds it, descending $$CURRENT
 // through sub-documents while $$ROOT stays the top-level document.
 type EvalCtx struct {
-	Root    *value.Document
-	Current *value.Document
-	Now     value.Value
-	vars    *scope
+	Root                   *value.Document
+	Current                *value.Document
+	Now                    value.Value
+	SBEMissingBeforeMinKey bool // CountDocuments' SBE $match->$group path orders Nothing below MinKey
+	SBESwitchNoMatchCode   bool // SBE $group path reports 7158303 for no-default $switch
+	vars                   *scope
 }
 
 // current is the document a bare field path / $$CURRENT resolves against — Current when $redact has

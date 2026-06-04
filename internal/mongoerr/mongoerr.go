@@ -148,7 +148,7 @@ const (
 	CodeFacetStageNotAllowed  Code = 40600 // a stage is not allowed to be used within a $facet stage
 
 	// $bucket (document_source_bucket.cpp). $bucket desugars to a $group over a $switch on the
-	// boundaries plus a $sort; the no-default no-matching-boundary case rides $switch's 40066.
+	// boundaries plus a $sort; the no-default no-matching-boundary case rides $group's 7158303.
 	CodeBucketBoundaryNotConst Code = 40191 // a 'boundaries' value must be a constant
 	CodeBucketTooFewBoundaries Code = 40192 // 'boundaries' must have at least 2 values
 	CodeBucketBoundaryTypes    Code = 40193 // all 'boundaries' values must share a canonical type

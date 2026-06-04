@@ -19,10 +19,21 @@ func Parse(filter bson.Raw) (MatchExpr, error) { return parseInScope(filter, nil
 // time. ParseInScope(filter, nil) is identical to Parse(filter); only the $expr seam consults vars,
 // so the variable-free path is byte-identical.
 func ParseInScope(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
-	return parseInScope(filter, vars)
+	return parseInScopeMode(filter, vars, false)
+}
+
+// ParseInScopeSBE parses a match expression whose $expr comparisons run in the SBE CountDocuments
+// context. MongoDB's CountDocuments $match->$group path orders SBE Nothing below MinKey; classic paths
+// keep the documented BSON order.
+func ParseInScopeSBE(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
+	return parseInScopeMode(filter, vars, true)
 }
 
 func parseInScope(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
+	return parseInScopeMode(filter, vars, false)
+}
+
+func parseInScopeMode(filter bson.Raw, vars *expr.Vars, sbeExpr bool) (MatchExpr, error) {
 	if len(filter) == 0 {
 		return matchAll(), nil
 	}
@@ -34,7 +45,7 @@ func parseInScope(filter bson.Raw, vars *expr.Vars) (MatchExpr, error) {
 	for _, e := range elems {
 		var m MatchExpr
 		if strings.HasPrefix(e.Key(), "$") {
-			m, err = parsePathless(e.Key(), e.Value(), vars)
+			m, err = parsePathless(e.Key(), e.Value(), vars, sbeExpr)
 		} else {
 			m, err = parseField(e.Key(), e.Value())
 		}
@@ -316,14 +327,14 @@ func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
 // parsePathless dispatches a top-level operator ({$op: ...}). Same three-way shape as path operators.
 // vars (nil at top level) carries a $lookup sub-pipeline's correlated variables down to the $expr
 // seam and through the $and/$or/$nor recursion, so a nested {$expr: …$$v…} resolves the binding.
-func parsePathless(op string, rv bson.RawValue, vars *expr.Vars) (MatchExpr, error) {
+func parsePathless(op string, rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (MatchExpr, error) {
 	switch op {
 	case "$and":
-		return listParser(kindAnd, rv, vars)
+		return listParser(kindAnd, rv, vars, sbeExpr)
 	case "$or":
-		return listParser(kindOr, rv, vars)
+		return listParser(kindOr, rv, vars, sbeExpr)
 	case "$nor":
-		return listParser(kindNor, rv, vars)
+		return listParser(kindNor, rv, vars, sbeExpr)
 	case "$comment":
 		return matchAll(), nil // no-op
 	case "$expr":
@@ -331,7 +342,7 @@ func parsePathless(op string, rv bson.RawValue, vars *expr.Vars) (MatchExpr, err
 		if err != nil {
 			return nil, err
 		}
-		return &exprMatch{e: e, vars: vars}, nil
+		return &exprMatch{e: e, vars: vars, sbeExpr: sbeExpr}, nil
 	case "$where", "$text", "$jsonSchema":
 		return nil, mongoerr.Unimplemented(op)
 	default:
@@ -345,21 +356,22 @@ func parsePathless(op string, rv bson.RawValue, vars *expr.Vars) (MatchExpr, err
 // can fail at runtime (e.g. $switch with no matching branch and no default). vars (nil outside a
 // correlated $lookup sub-pipeline) supplies the per-input-document $$var bindings at match time.
 type exprMatch struct {
-	e    expr.Expr
-	vars *expr.Vars
+	e       expr.Expr
+	vars    *expr.Vars
+	sbeExpr bool
 }
 
 func (*exprMatch) isMatchExpr() {}
 
 func (m *exprMatch) Matches(doc *value.Document, _ *posRecorder) (bool, error) {
-	v, err := m.e.Eval((&expr.EvalCtx{Root: doc}).WithVars(m.vars))
+	v, err := m.e.Eval((&expr.EvalCtx{Root: doc, SBEMissingBeforeMinKey: m.sbeExpr, SBESwitchNoMatchCode: m.sbeExpr}).WithVars(m.vars))
 	if err != nil {
 		return false, err
 	}
 	return value.CoerceToBool(v), nil
 }
 
-func listParser(kind logicalKind, rv bson.RawValue, vars *expr.Vars) (MatchExpr, error) {
+func listParser(kind logicalKind, rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (MatchExpr, error) {
 	arr, ok := rv.ArrayOK()
 	if !ok {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "$and/$or/$nor must be an array")
@@ -377,7 +389,7 @@ func listParser(kind logicalKind, rv bson.RawValue, vars *expr.Vars) (MatchExpr,
 		if !ok {
 			return nil, mongoerr.New(mongoerr.CodeBadValue, "$or/$and/$nor entries need to be full objects")
 		}
-		m, err := parseInScope(bson.Raw(sub), vars)
+		m, err := parseInScopeMode(bson.Raw(sub), vars, sbeExpr)
 		if err != nil {
 			return nil, err
 		}

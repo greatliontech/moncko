@@ -35,11 +35,11 @@ type pipeCtx struct {
 
 // aggregate runs an aggregation pipeline over a collection and returns the first cursor batch. The
 // pipeline is an ordered list of stages, each transforming the document stream; moncko executes them
-// eagerly (materializing between stages), which is result-identical to mongod's lazy pull-stream — the
-// reordering optimizer is a performance concern, not a parity one (pipeline.md §6), so an unoptimized
-// pipeline yields the same results. Computed-field constant errors still surface at parse via the
-// expr/query Optimize already wired in. The implemented stages (single-collection reshape over the
-// existing query+expr+value layers) are listed in implementedStages; other real stages are recognized
+// eagerly, preserving value.Document state across document-preserving stage runs. The reordering
+// optimizer is a performance concern, not a parity one (pipeline.md §6), so an unoptimized pipeline
+// yields the same results. Computed-field constant errors still surface at parse via the expr/query
+// Optimize already wired in. The implemented stages (single-collection reshape over the existing
+// query+expr+value layers) are listed in implementedStages; other real stages are recognized
 // (knownStages) and loud-unimplemented, and an unregistered stage name is mongod's 40324.
 func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	cmdVal := req.Body.Lookup(req.Command)
@@ -63,7 +63,7 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 		return nil, ce
 	}
 	var ns string
-	var docs []bson.Raw
+	var rawDocs []bson.Raw
 	if collectionless {
 		ns = db + ".$cmd.aggregate" // collectionless aggregate cursor namespace; the source stage generates the input
 	} else {
@@ -71,14 +71,22 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 		if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
 			return nil, ce
 		}
-		docs = d.store.Find(ns)
+		rawDocs = d.store.Find(ns)
+	}
+	docs, err := rawToDocuments(rawDocs, "stored document")
+	if err != nil {
+		return nil, err
 	}
 	for _, st := range stages {
 		if docs, err = st(docs); err != nil {
 			return nil, err
 		}
 	}
-	first, rest := splitBatch(docs, batchLimit(req.Body))
+	rawOut, err := documentsToRaw(docs, "pipeline document")
+	if err != nil {
+		return nil, err
+	}
+	first, rest := splitBatch(rawOut, batchLimit(req.Body))
 	id := int64(0)
 	if len(rest) > 0 {
 		id = d.cursors.register(ns, rest)
@@ -86,13 +94,17 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	return cursorReply("firstBatch", id, ns, first), nil
 }
 
-// stageFn transforms the document stream for one pipeline stage.
+// stageFn transforms the BSON document stream for one compiled pipeline segment.
 type stageFn func([]bson.Raw) ([]bson.Raw, error)
+
+// docStreamOp transforms a value.Document stream while preserving raw-backed/materialized state across
+// document-preserving stages.
+type docStreamOp func([]*value.Document) ([]*value.Document, error)
 
 // parsePipeline compiles the pipeline array into ordered stage functions. Parse IS validation: a
 // malformed stage, a bad $limit/$skip/$count argument, or an unknown stage all error here, before any
 // document is examined.
-func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
+func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]docStreamOp, error) {
 	arr, ok := rv.ArrayOK()
 	if !ok {
 		return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "'pipeline' option must be specified as an array")
@@ -117,14 +129,37 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 		}
 		stageObjs = append(stageObjs, bson.Raw(stageObj))
 	}
-	// Pass 2 (full parse): compile each stage's contents.
-	stages := make([]stageFn, 0, len(stageObjs))
+	// Pass 2 (full parse): compile each stage's contents. The pipeline's default boundary is
+	// value.Document, not BSON, because raw/materialized state is observable for duplicate-field
+	// projection behaviour. Stages that still have raw implementations cross that boundary explicitly via
+	// rawStageOp.
+	stages := make([]docStreamOp, 0, len(stageObjs))
+	countDocumentsShape := isCountDocumentsShape(stageObjs)
 	for _, so := range stageObjs {
+		fields, _ := so.Elements()
+		if len(fields) != 1 {
+			st, err := parseStage(pc, so)
+			if err != nil {
+				return nil, err
+			}
+			stages = append(stages, rawStageOp(st))
+			continue
+		}
+		name := fields[0].Key()
+		spec := fields[0].Value()
+		sbeMatch := countDocumentsShape && len(stages) == 0 && name == "$match"
+		if op, ok, err := parseDocStreamOp(pc, name, spec, sbeMatch); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			stages = append(stages, op)
+			continue
+		}
 		st, err := parseStage(pc, so)
 		if err != nil {
 			return nil, err
 		}
-		stages = append(stages, st)
+		stages = append(stages, rawStageOp(st))
 	}
 	// Pass 3 (position): a collectionless source ($documents) is only valid as the FIRST stage and a
 	// write stage ($out/$merge) only as the LAST (pipeline.cpp validateCommon, PositionRequirement
@@ -143,6 +178,371 @@ func parsePipeline(pc *pipeCtx, rv bson.RawValue) ([]stageFn, error) {
 		}
 	}
 	return stages, nil
+}
+
+func rawStageOp(st stageFn) docStreamOp {
+	return func(docs []*value.Document) ([]*value.Document, error) {
+		raws, err := documentsToRaw(docs, "raw-stage input")
+		if err != nil {
+			return nil, err
+		}
+		outRaw, err := st(raws)
+		if err != nil {
+			return nil, err
+		}
+		out, err := rawToDocuments(outRaw, "raw-stage output")
+		if err != nil {
+			return nil, err
+		}
+		for _, doc := range out {
+			doc.MarkMaterialized()
+		}
+		return out, nil
+	}
+}
+
+func rawStagePreserveIdenticalOp(st stageFn) docStreamOp {
+	return func(docs []*value.Document) ([]*value.Document, error) {
+		raws, err := documentsToRaw(docs, "raw-stage input")
+		if err != nil {
+			return nil, err
+		}
+		states := map[string][]bool{}
+		for i, raw := range raws {
+			states[string(raw)] = append(states[string(raw)], docs[i].RawBacked())
+		}
+		outRaw, err := st(raws)
+		if err != nil {
+			return nil, err
+		}
+		out, err := rawToDocuments(outRaw, "raw-stage output")
+		if err != nil {
+			return nil, err
+		}
+		for i, doc := range out {
+			key := string(outRaw[i])
+			state := states[key]
+			if len(state) == 0 {
+				doc.MarkMaterialized()
+				continue
+			}
+			states[key] = state[1:]
+			if state[0] {
+				doc.MarkRawBacked()
+			} else {
+				doc.MarkMaterialized()
+			}
+		}
+		return out, nil
+	}
+}
+
+func rawToDocuments(raws []bson.Raw, label string) ([]*value.Document, error) {
+	docs := make([]*value.Document, len(raws))
+	for i, raw := range raws {
+		doc, err := value.FromRaw(raw)
+		if err != nil {
+			return nil, mongoerr.Internal("decode " + label + ": " + err.Error())
+		}
+		docs[i] = doc
+	}
+	return docs, nil
+}
+
+func documentsToRaw(docs []*value.Document, label string) ([]bson.Raw, error) {
+	raws := make([]bson.Raw, len(docs))
+	for i, doc := range docs {
+		raw, err := doc.ToRaw()
+		if err != nil {
+			return nil, mongoerr.Internal("encode " + label + ": " + err.Error())
+		}
+		raws[i] = raw
+	}
+	return raws, nil
+}
+
+func cloneDocSlice(docs []*value.Document) []*value.Document {
+	out := make([]*value.Document, len(docs))
+	for i, doc := range docs {
+		out[i] = doc.DeepClone()
+	}
+	return out
+}
+
+func parseDocStreamOp(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch bool) (docStreamOp, bool, error) {
+	switch name {
+	case "$match":
+		var matcher query.MatchExpr
+		var err error
+		if sbeMatch {
+			matcher, err = query.ParseInScopeSBE(subDocOf(spec), pc.vars)
+		} else {
+			matcher, err = query.ParseInScope(subDocOf(spec), pc.vars)
+		}
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			out := docs[:0]
+			for _, doc := range docs {
+				ok, err := matcher.Matches(doc, nil)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					out = append(out, doc)
+				}
+			}
+			return out, nil
+		}, true, nil
+	case "$sort":
+		less, check, err := sortLess(subDocOf(spec))
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			raws := make([]bson.Raw, len(docs))
+			for i, doc := range docs {
+				raw, err := doc.ToRaw()
+				if err != nil {
+					return nil, mongoerr.Internal("encode sort document: " + err.Error())
+				}
+				raws[i] = raw
+			}
+			if ce := check(raws); ce != nil {
+				return nil, ce
+			}
+			idx := make([]int, len(docs))
+			for i := range idx {
+				idx[i] = i
+			}
+			sort.SliceStable(idx, func(i, j int) bool { return less(raws[idx[i]], raws[idx[j]]) })
+			out := make([]*value.Document, len(docs))
+			for i, old := range idx {
+				out[i] = docs[old]
+			}
+			return out, nil
+		}, true, nil
+	case "$limit":
+		n, ok := pipelineInt(spec)
+		if !ok || n <= 0 {
+			return nil, true, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			if int64(len(docs)) > n {
+				return docs[:n], nil
+			}
+			return docs, nil
+		}, true, nil
+	case "$skip":
+		n, ok := pipelineInt(spec)
+		if !ok || n < 0 {
+			return nil, true, mongoerr.New(mongoerr.CodeSkipNegative, "Argument to $skip cannot be negative")
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			if int64(len(docs)) > n {
+				return docs[n:], nil
+			}
+			return nil, nil
+		}, true, nil
+	case "$addFields", "$set", "$project", "$unset", "$replaceRoot", "$replaceWith":
+		st, err := parseDocStage(pc, name, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			out := make([]*value.Document, 0, len(docs))
+			for _, doc := range docs {
+				res, err := st.apply(doc)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, res)
+			}
+			return out, nil
+		}, true, nil
+	case "$unwind":
+		u, err := parseUnwind(spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			var out []*value.Document
+			for _, doc := range docs {
+				out = append(out, u.unwind(doc)...)
+			}
+			return out, nil
+		}, true, nil
+	case "$redact":
+		if pc.vars != nil {
+			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+		}
+		r, err := parseRedactStage(spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			out := make([]*value.Document, 0, len(docs))
+			for _, doc := range docs {
+				red, keep, err := r.redactObject(doc, doc)
+				if err != nil {
+					return nil, err
+				}
+				if keep {
+					out = append(out, red)
+				}
+			}
+			return out, nil
+		}, true, nil
+	case "$sample":
+		size, err := parseSampleSize(spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return func(docs []*value.Document) ([]*value.Document, error) {
+			if size == 0 || len(docs) == 0 {
+				return nil, nil
+			}
+			out := append([]*value.Document(nil), docs...)
+			rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+			if int64(len(out)) > size {
+				out = out[:size]
+			}
+			return out, nil
+		}, true, nil
+	case "$lookup":
+		if pc.vars != nil {
+			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+		}
+		l, err := parseLookupExec(pc, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return l.apply, true, nil
+	case "$graphLookup":
+		if pc.vars != nil {
+			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+		}
+		g, err := parseGraphLookupExec(pc, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return g.apply, true, nil
+	case "$unionWith":
+		if pc.vars != nil {
+			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+		}
+		u, err := parseUnionWithExec(pc, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return u.apply, true, nil
+	case "$facet":
+		if pc.vars != nil {
+			return nil, true, mongoerr.Unimplemented(name + " within a correlated $lookup sub-pipeline")
+		}
+		f, err := parseFacetExec(pc, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return f.apply, true, nil
+	case "$densify":
+		st, err := parseDensify(pc, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		return rawStagePreserveIdenticalOp(st), true, nil
+	}
+	return nil, false, nil
+}
+
+func isCountDocumentsShape(stageObjs []bson.Raw) bool {
+	if len(stageObjs) < 2 || stageName(stageObjs[0]) != "$match" {
+		return false
+	}
+	i := 1
+	if i < len(stageObjs) && stageName(stageObjs[i]) == "$skip" {
+		i++
+	}
+	if i < len(stageObjs) && stageName(stageObjs[i]) == "$limit" {
+		i++
+	}
+	if i != len(stageObjs)-1 || stageName(stageObjs[i]) != "$group" {
+		return false
+	}
+	fields, _ := stageObjs[i].Elements()
+	return len(fields) == 1 && isCountDocumentsGroup(fields[0].Value())
+}
+
+func stageName(stageObj bson.Raw) string {
+	fields, _ := stageObj.Elements()
+	if len(fields) != 1 {
+		return ""
+	}
+	return fields[0].Key()
+}
+
+func isCountDocumentsGroup(rv bson.RawValue) bool {
+	doc, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil || len(elems) != 2 {
+		return false
+	}
+	seenID, seenN := false, false
+	for _, e := range elems {
+		switch e.Key() {
+		case "_id":
+			seenID = numericOne(e.Value())
+		case "n":
+			seenN = isSumOne(e.Value())
+		default:
+			return false
+		}
+	}
+	return seenID && seenN
+}
+
+func isSumOne(rv bson.RawValue) bool {
+	doc, ok := rv.DocumentOK()
+	if !ok {
+		return false
+	}
+	elems, err := bson.Raw(doc).Elements()
+	return err == nil && len(elems) == 1 && elems[0].Key() == "$sum" && numericOne(elems[0].Value())
+}
+
+func numericOne(rv bson.RawValue) bool {
+	switch rv.Type {
+	case bson.TypeInt32:
+		return rv.Int32() == 1
+	case bson.TypeInt64:
+		return rv.Int64() == 1
+	case bson.TypeDouble:
+		return rv.Double() == 1
+	}
+	return false
+}
+
+func parseDocStage(pc *pipeCtx, name string, spec bson.RawValue) (docStage, error) {
+	switch name {
+	case "$addFields", "$set":
+		if spec.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.Newf(mongoerr.CodeProjectSpecNotObject, "%s specification stage must be an object", name)
+		}
+		return parseAddFields(subDocOf(spec), pc.vars)
+	case "$project":
+		if spec.Type != bson.TypeEmbeddedDocument {
+			return nil, mongoerr.New(mongoerr.CodeProjectNotObject, "$project specification must be an object")
+		}
+		return parseProject(subDocOf(spec), false, pc.vars)
+	case "$unset":
+		return parseUnset(spec)
+	default:
+		return parseReplaceRoot(name, spec, pc.vars)
+	}
 }
 
 // writeStages are the pipeline write stages ($out/$merge): PositionRequirement::kLast, and disallowed
@@ -300,6 +700,7 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		if err != nil {
 			return nil, err
 		}
+		g.sbeExpr = true
 		return g.stage, nil
 	case "$unwind":
 		u, err := parseUnwind(spec)
@@ -358,6 +759,20 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 // ($documents) else FailedToParse — moncko does not implement $documents, so a valid coll-less
 // $unionWith reaches the loud-unimplemented path during sub-parse.
 func parseUnionWith(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	u, err := parseUnionWithExec(pc, spec)
+	if err != nil {
+		return nil, err
+	}
+	return u.stage, nil
+}
+
+type unionWithExec struct {
+	store     *store.Store
+	foreignNs string
+	subStages []docStreamOp
+}
+
+func parseUnionWithExec(pc *pipeCtx, spec bson.RawValue) (*unionWithExec, error) {
 	var collName string
 	var subRV bson.RawValue
 	var haveColl, havePipeline bool
@@ -388,7 +803,7 @@ func parseUnionWith(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		return nil, mongoerr.New(mongoerr.CodeFailedToParse,
 			"$unionWith stage without explicit collection must have a pipeline with $documents as first stage.")
 	}
-	var subStages []stageFn
+	var subStages []docStreamOp
 	if havePipeline {
 		ss, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, subContainer: "$unionWith"}, subRV)
 		if err != nil {
@@ -397,19 +812,35 @@ func parseUnionWith(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		subStages = ss
 	}
 	foreignNs := pc.db + "." + collName
-	return func(docs []bson.Raw) ([]bson.Raw, error) {
-		foreign := pc.store.Find(foreignNs)
-		var err error
-		for _, st := range subStages {
-			if foreign, err = st(foreign); err != nil {
-				return nil, err
-			}
+	return &unionWithExec{store: pc.store, foreignNs: foreignNs, subStages: subStages}, nil
+}
+
+func (u *unionWithExec) stage(raws []bson.Raw) ([]bson.Raw, error) {
+	docs, err := rawToDocuments(raws, "unionWith input")
+	if err != nil {
+		return nil, err
+	}
+	outDocs, err := u.apply(docs)
+	if err != nil {
+		return nil, err
+	}
+	return documentsToRaw(outDocs, "unionWith output")
+}
+
+func (u *unionWithExec) apply(docs []*value.Document) ([]*value.Document, error) {
+	foreign, err := rawToDocuments(u.store.Find(u.foreignNs), "unionWith foreign")
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range u.subStages {
+		if foreign, err = st(foreign); err != nil {
+			return nil, err
 		}
-		out := make([]bson.Raw, 0, len(docs)+len(foreign))
-		out = append(out, docs...)
-		out = append(out, foreign...)
-		return out, nil
-	}, nil
+	}
+	out := make([]*value.Document, 0, len(docs)+len(foreign))
+	out = append(out, docs...)
+	out = append(out, foreign...)
+	return out, nil
 }
 
 // collectionlessPipelineOK reports whether a coll-less $unionWith pipeline is valid: present, non-empty,
@@ -437,7 +868,7 @@ func collectionlessPipelineOK(havePipeline bool, subRV bson.RawValue) bool {
 // facetPipeline is one named sub-pipeline of a $facet.
 type facetPipeline struct {
 	name   string
-	stages []stageFn
+	stages []docStreamOp
 }
 
 // parseFacet compiles a $facet stage (document_source_facet.cpp): a non-empty object mapping output
@@ -447,6 +878,18 @@ type facetPipeline struct {
 // path (15998/16410/16411/16412); each value an array (40170) of objects (40171); and no sub-pipeline
 // stage may be facet-disallowed (40600), checked before sub-parse so the code is faithful.
 func parseFacet(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	f, err := parseFacetExec(pc, spec)
+	if err != nil {
+		return nil, err
+	}
+	return f.stage, nil
+}
+
+type facetExec struct {
+	facets []facetPipeline
+}
+
+func parseFacetExec(pc *pipeCtx, spec bson.RawValue) (*facetExec, error) {
 	doc, ok := spec.DocumentOK()
 	elems, _ := bson.Raw(doc).Elements()
 	if !ok || len(elems) == 0 {
@@ -478,32 +921,38 @@ func parseFacet(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		}
 		facets = append(facets, facetPipeline{name: name, stages: stages})
 	}
-	return func(docs []bson.Raw) ([]bson.Raw, error) {
-		out := value.NewDocument()
-		for _, f := range facets {
-			res := docs
-			var err error
-			for _, st := range f.stages {
-				if res, err = st(res); err != nil {
-					return nil, err
-				}
+	return &facetExec{facets: facets}, nil
+}
+
+func (f *facetExec) stage(raws []bson.Raw) ([]bson.Raw, error) {
+	docs, err := rawToDocuments(raws, "facet input")
+	if err != nil {
+		return nil, err
+	}
+	outDocs, err := f.apply(docs)
+	if err != nil {
+		return nil, err
+	}
+	return documentsToRaw(outDocs, "facet output")
+}
+
+func (f *facetExec) apply(docs []*value.Document) ([]*value.Document, error) {
+	out := value.NewDocument()
+	for _, facet := range f.facets {
+		res := cloneDocSlice(docs)
+		var err error
+		for _, st := range facet.stages {
+			if res, err = st(res); err != nil {
+				return nil, err
 			}
-			arr := make(value.Array, len(res))
-			for i, r := range res {
-				rd, derr := value.FromRaw(r)
-				if derr != nil {
-					return nil, mongoerr.Internal("decode facet result: " + derr.Error())
-				}
-				arr[i] = rd
-			}
-			out.Set(f.name, arr)
 		}
-		raw, err := out.ToRaw()
-		if err != nil {
-			return nil, mongoerr.Internal("encode facet output: " + err.Error())
+		arr := make(value.Array, len(res))
+		for i, rd := range res {
+			arr[i] = rd
 		}
-		return []bson.Raw{raw}, nil // $facet always emits exactly one document
-	}, nil
+		out.Set(facet.name, arr)
+	}
+	return []*value.Document{out}, nil // $facet always emits exactly one document
 }
 
 // validateFacetName checks a $facet output field name against mongod's field-path rules
@@ -543,6 +992,14 @@ func validateFacetName(name string) error {
 // or a non-object let; 'as' required; with a pipeline, localField/foreignField are both-or-neither;
 // without a pipeline both are required and a 'let' is rejected ("must also specify 'pipeline'").
 func parseLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	l, err := parseLookupExec(pc, spec)
+	if err != nil {
+		return nil, err
+	}
+	return l.stage, nil
+}
+
+func parseLookupExec(pc *pipeCtx, spec bson.RawValue) (*lookupExec, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
 		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "the $lookup stage specification must be an object, but found %s", spec.Type.String())
@@ -608,58 +1065,21 @@ func parseLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	}
 	foreignNs := pc.db + "." + from
 	if !havePipeline {
-		return lookupEquality(pc, foreignNs, localField, foreignField, as), nil
+		return &lookupExec{store: pc.store, foreignNs: foreignNs, localPath: strings.Split(localField, "."), foreignField: foreignField, as: as}, nil
 	}
-	return lookupPipeline(pc, foreignNs, as, letRV, haveLet, pipelineRV, localField, foreignField, haveLocal && haveForeign)
+	return parseLookupPipelineExec(pc, foreignNs, as, letRV, haveLet, pipelineRV, localField, foreignField, haveLocal && haveForeign)
 }
 
-// lookupEquality is the equality-form executor: per input document, collect the foreign documents
-// matching the {foreignField: {$eq|$in: <localValues>}} join into 'as'.
-func lookupEquality(pc *pipeCtx, foreignNs, localField, foreignField, as string) stageFn {
-	localPath := strings.Split(localField, ".")
-	return func(docs []bson.Raw) ([]bson.Raw, error) {
-		foreign := pc.store.Find(foreignNs)
-		fdocs := make([]*value.Document, len(foreign)) // decode the foreign collection once
-		for i, fraw := range foreign {
-			fd, ferr := value.FromRaw(fraw)
-			if ferr != nil {
-				return nil, mongoerr.Internal("decode lookup foreign: " + ferr.Error())
-			}
-			fdocs[i] = fd
-		}
-		out := make([]bson.Raw, 0, len(docs))
-		for _, raw := range docs {
-			inDoc, derr := value.FromRaw(raw)
-			if derr != nil {
-				return nil, mongoerr.Internal("decode lookup input: " + derr.Error())
-			}
-			local := lookupLocalValues(inDoc, localPath)
-			if len(local) == 0 {
-				local = []value.Value{value.Null{}} // an absent/missing localField joins on null
-			}
-			m, perr := lookupJoinMatcher(foreignField, local)
-			if perr != nil {
-				return nil, perr
-			}
-			matched := value.Array{}
-			for _, fd := range fdocs {
-				ok, merr := m.Matches(fd, nil)
-				if merr != nil {
-					return nil, merr
-				}
-				if ok {
-					matched = append(matched, fd)
-				}
-			}
-			inDoc.Set(as, matched)
-			rb, eerr := inDoc.ToRaw()
-			if eerr != nil {
-				return nil, mongoerr.Internal("encode lookup output: " + eerr.Error())
-			}
-			out = append(out, rb)
-		}
-		return out, nil
-	}
+type lookupExec struct {
+	store        *store.Store
+	foreignNs    string
+	localPath    []string
+	foreignField string
+	as           string
+	cell         *expr.Vars
+	letExprs     []expr.Expr
+	subStages    []docStreamOp
+	combined     bool
 }
 
 // lookupPipeline compiles and executes the correlated sub-pipeline form. The 'let' expressions are
@@ -669,7 +1089,7 @@ func lookupEquality(pc *pipeCtx, foreignNs, localField, foreignField, as string)
 // with the cell in pc.vars. At run, per input document: evaluate the 'let' expressions, Bind the cell,
 // optionally pre-filter 'from' by the equi-join (combined form), run the sub-pipeline, and collect the
 // output into 'as'.
-func lookupPipeline(pc *pipeCtx, foreignNs, as string, letRV bson.RawValue, haveLet bool, pipelineRV bson.RawValue, localField, foreignField string, combined bool) (stageFn, error) {
+func parseLookupPipelineExec(pc *pipeCtx, foreignNs, as string, letRV bson.RawValue, haveLet bool, pipelineRV bson.RawValue, localField, foreignField string, combined bool) (*lookupExec, error) {
 	var cell *expr.Vars
 	var letExprs []expr.Expr
 	if haveLet {
@@ -694,66 +1114,134 @@ func lookupPipeline(pc *pipeCtx, foreignNs, as string, letRV bson.RawValue, have
 	if err != nil {
 		return nil, err
 	}
-	localPath := strings.Split(localField, ".")
-	return func(docs []bson.Raw) ([]bson.Raw, error) {
-		foreign := pc.store.Find(foreignNs)
-		out := make([]bson.Raw, 0, len(docs))
-		for _, raw := range docs {
-			inDoc, derr := value.FromRaw(raw)
-			if derr != nil {
-				return nil, mongoerr.Internal("decode lookup input: " + derr.Error())
-			}
-			if cell != nil { // resolve 'let' against this input document, bind for the sub-pipeline run
-				vals := make([]value.Value, len(letExprs))
-				inCtx := &expr.EvalCtx{Root: inDoc}
-				for i, le := range letExprs {
-					v, eerr := le.Eval(inCtx)
-					if eerr != nil {
-						return nil, eerr
-					}
-					vals[i] = v
-				}
-				cell.Bind(vals)
-			}
-			fstream := foreign
-			if combined { // prepend the equi-join (mongod's makeMatchStageFromInput)
-				local := lookupLocalValues(inDoc, localPath)
-				if len(local) == 0 {
-					local = []value.Value{value.Null{}}
-				}
-				m, perr := lookupJoinMatcher(foreignField, local)
-				if perr != nil {
-					return nil, perr
-				}
-				filtered, ferr := d2match(fstream, m)
-				if ferr != nil {
-					return nil, ferr
-				}
-				fstream = filtered
-			}
-			res := fstream
-			for _, st := range subStages {
-				if res, err = st(res); err != nil {
-					return nil, err
-				}
-			}
-			joined := make(value.Array, 0, len(res))
-			for _, rr := range res {
-				rd, rerr := value.FromRaw(rr)
-				if rerr != nil {
-					return nil, mongoerr.Internal("decode lookup sub-pipeline result: " + rerr.Error())
-				}
-				joined = append(joined, rd)
-			}
-			inDoc.Set(as, joined)
-			rb, eerr := inDoc.ToRaw()
-			if eerr != nil {
-				return nil, mongoerr.Internal("encode lookup output: " + eerr.Error())
-			}
-			out = append(out, rb)
-		}
-		return out, nil
+	return &lookupExec{
+		store:        pc.store,
+		foreignNs:    foreignNs,
+		localPath:    strings.Split(localField, "."),
+		foreignField: foreignField,
+		as:           as,
+		cell:         cell,
+		letExprs:     letExprs,
+		subStages:    subStages,
+		combined:     combined,
 	}, nil
+}
+
+func (l *lookupExec) stage(raws []bson.Raw) ([]bson.Raw, error) {
+	docs := make([]*value.Document, len(raws))
+	for i, raw := range raws {
+		doc, err := value.FromRaw(raw)
+		if err != nil {
+			return nil, mongoerr.Internal("decode lookup input: " + err.Error())
+		}
+		docs[i] = doc
+	}
+	outDocs, err := l.apply(docs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bson.Raw, len(outDocs))
+	for i, doc := range outDocs {
+		raw, err := doc.ToRaw()
+		if err != nil {
+			return nil, mongoerr.Internal("encode lookup output: " + err.Error())
+		}
+		out[i] = raw
+	}
+	return out, nil
+}
+
+func (l *lookupExec) apply(docs []*value.Document) ([]*value.Document, error) {
+	foreign := l.store.Find(l.foreignNs)
+	if len(l.subStages) == 0 {
+		return l.applyEquality(docs, foreign)
+	}
+	return l.applyPipeline(docs, foreign)
+}
+
+func (l *lookupExec) applyEquality(docs []*value.Document, foreign []bson.Raw) ([]*value.Document, error) {
+	fdocs := make([]*value.Document, len(foreign))
+	for i, fraw := range foreign {
+		fd, ferr := value.FromRaw(fraw)
+		if ferr != nil {
+			return nil, mongoerr.Internal("decode lookup foreign: " + ferr.Error())
+		}
+		fdocs[i] = fd
+	}
+	out := make([]*value.Document, 0, len(docs))
+	for _, inDoc := range docs {
+		local := lookupLocalValues(inDoc, l.localPath)
+		if len(local) == 0 {
+			local = []value.Value{value.Null{}} // an absent/missing localField joins on null
+		}
+		m, perr := lookupJoinMatcher(l.foreignField, local)
+		if perr != nil {
+			return nil, perr
+		}
+		matched := value.Array{}
+		for _, fd := range fdocs {
+			ok, merr := m.Matches(fd, nil)
+			if merr != nil {
+				return nil, merr
+			}
+			if ok {
+				matched = append(matched, fd)
+			}
+		}
+		inDoc.Set(l.as, matched)
+		out = append(out, inDoc)
+	}
+	return out, nil
+}
+
+func (l *lookupExec) applyPipeline(docs []*value.Document, foreign []bson.Raw) ([]*value.Document, error) {
+	out := make([]*value.Document, 0, len(docs))
+	for _, inDoc := range docs {
+		if l.cell != nil { // resolve 'let' against this input document, bind for the sub-pipeline run
+			vals := make([]value.Value, len(l.letExprs))
+			inCtx := &expr.EvalCtx{Root: inDoc}
+			for i, le := range l.letExprs {
+				v, eerr := le.Eval(inCtx)
+				if eerr != nil {
+					return nil, eerr
+				}
+				vals[i] = v
+			}
+			l.cell.Bind(vals)
+		}
+		fstream := foreign
+		if l.combined { // prepend the equi-join (mongod's makeMatchStageFromInput)
+			local := lookupLocalValues(inDoc, l.localPath)
+			if len(local) == 0 {
+				local = []value.Value{value.Null{}}
+			}
+			m, perr := lookupJoinMatcher(l.foreignField, local)
+			if perr != nil {
+				return nil, perr
+			}
+			filtered, ferr := d2match(fstream, m)
+			if ferr != nil {
+				return nil, ferr
+			}
+			fstream = filtered
+		}
+		res, err := rawToDocuments(fstream, "lookup sub-pipeline input")
+		if err != nil {
+			return nil, err
+		}
+		for _, st := range l.subStages {
+			if res, err = st(res); err != nil {
+				return nil, err
+			}
+		}
+		joined := make(value.Array, 0, len(res))
+		for _, rd := range res {
+			joined = append(joined, rd)
+		}
+		inDoc.Set(l.as, joined)
+		out = append(out, inDoc)
+	}
+	return out, nil
 }
 
 // lookupLocalValues extracts the equi-join values at path from doc, mongod's
@@ -855,6 +1343,7 @@ func parseSortByCount(spec bson.RawValue) (stageFn, error) {
 	if err != nil {
 		return nil, err
 	}
+	g.sbeExpr = true
 	sortDoc := value.NewDocument()
 	sortDoc.Set("count", value.Int32(-1))
 	sortRaw, err := sortDoc.ToRaw()
@@ -886,28 +1375,9 @@ func parseSortByCount(spec bson.RawValue) (stageFn, error) {
 // Validation: spec an object (28745); 'size' present (28749), numeric (28746, safeNumberLong-truncated),
 // nonnegative (28747); any other field 28748.
 func parseSample(spec bson.RawValue) (stageFn, error) {
-	doc, ok := spec.DocumentOK()
-	if !ok {
-		return nil, mongoerr.New(mongoerr.CodeSampleSpecObject, "the $sample stage specification must be an object")
-	}
-	elems, _ := bson.Raw(doc).Elements()
-	var size int64
-	haveSize := false
-	for _, e := range elems {
-		if e.Key() != "size" {
-			return nil, mongoerr.Newf(mongoerr.CodeSampleUnknownArg, "unrecognized option to $sample: %s", e.Key())
-		}
-		n, ok := sampleSize(e.Value())
-		if !ok {
-			return nil, mongoerr.New(mongoerr.CodeSampleSizeNum, "size argument to $sample must be a number")
-		}
-		size, haveSize = n, true
-	}
-	if !haveSize {
-		return nil, mongoerr.New(mongoerr.CodeSampleSizeMissing, "$sample stage must specify a size")
-	}
-	if size < 0 {
-		return nil, mongoerr.New(mongoerr.CodeSampleSizeNeg, "size argument to $sample must not be negative")
+	size, err := parseSampleSize(spec)
+	if err != nil {
+		return nil, err
 	}
 	return func(docs []bson.Raw) ([]bson.Raw, error) {
 		if size == 0 || len(docs) == 0 {
@@ -920,6 +1390,33 @@ func parseSample(spec bson.RawValue) (stageFn, error) {
 		}
 		return out, nil
 	}, nil
+}
+
+func parseSampleSize(spec bson.RawValue) (int64, error) {
+	doc, ok := spec.DocumentOK()
+	if !ok {
+		return 0, mongoerr.New(mongoerr.CodeSampleSpecObject, "the $sample stage specification must be an object")
+	}
+	elems, _ := bson.Raw(doc).Elements()
+	var size int64
+	haveSize := false
+	for _, e := range elems {
+		if e.Key() != "size" {
+			return 0, mongoerr.Newf(mongoerr.CodeSampleUnknownArg, "unrecognized option to $sample: %s", e.Key())
+		}
+		n, ok := sampleSize(e.Value())
+		if !ok {
+			return 0, mongoerr.New(mongoerr.CodeSampleSizeNum, "size argument to $sample must be a number")
+		}
+		size, haveSize = n, true
+	}
+	if !haveSize {
+		return 0, mongoerr.New(mongoerr.CodeSampleSizeMissing, "$sample stage must specify a size")
+	}
+	if size < 0 {
+		return 0, mongoerr.New(mongoerr.CodeSampleSizeNeg, "size argument to $sample must not be negative")
+	}
+	return size, nil
 }
 
 // sampleSize reads the $sample 'size' as a long (safeNumberLong: a double truncates toward zero, NaN→0).
@@ -1144,16 +1641,10 @@ func parseBucket(spec bson.RawValue) (stageFn, error) {
 	if err != nil {
 		return nil, err
 	}
+	g.sbeExpr = true
 	return func(docs []bson.Raw) ([]bson.Raw, error) {
 		grouped, gerr := g.stage(docs)
 		if gerr != nil {
-			// mongod executes $bucket's desugared $group via SBE, so a value outside every boundary
-			// with no 'default' reports the SBE $switch code (7158303), not the classic interpreter's
-			// 40066 that moncko's expr emits. (The broader aggregate-$switch SBE-code divergence for an
-			// explicit $switch in $group/$project is tracked in docs/issues/aggregate-switch-sbe-code.md.)
-			if ce, ok := gerr.(*mongoerr.CommandError); ok && ce.Code == mongoerr.CodeSwitchNoMatchNoDflt {
-				return nil, mongoerr.New(mongoerr.CodeSwitchNoMatchSBE, ce.Message)
-			}
 			return nil, gerr
 		}
 		out := append([]bson.Raw(nil), grouped...)

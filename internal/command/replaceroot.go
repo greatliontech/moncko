@@ -15,6 +15,7 @@ type replaceRootStage struct {
 	newRoot  expr.Expr
 	ctxLabel string
 	vars     *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
+	sbeExpr  bool
 }
 
 // parseReplaceRoot compiles $replaceRoot ({newRoot: <expr>}) or $replaceWith (<expr>). For
@@ -56,7 +57,7 @@ func parseReplaceRoot(name string, spec bson.RawValue, vars *expr.Vars) (*replac
 // It is the Document-level transform shared by stage (the aggregate-pipeline BSON-stream entry) and the
 // update pipeline, which chains stages as Documents (preserving tombstone slots — see updatepipeline.go).
 func (r *replaceRootStage) apply(doc *value.Document) (*value.Document, error) {
-	v, err := r.newRoot.Eval((&expr.EvalCtx{Root: doc}).WithVars(r.vars))
+	v, err := r.newRoot.Eval((&expr.EvalCtx{Root: doc, SBESwitchNoMatchCode: r.sbeExpr}).WithVars(r.vars))
 	if err != nil {
 		return nil, err
 	}

@@ -28,9 +28,10 @@ engines**, which is the fatal problem for moncko's single engine. Probed against
 | non-string argument | error 17307 | error 17307 |
 
 A single engine cannot reproduce both the SBE eval-time error (40218 / BadValue) **and** classic's
-silent-missing for `textScore`/`geoNear*`/`sortKey`. This is the same irreconcilable class already
-deferred in `aggregate-switch-sbe-code.md` and `countdocuments-sbe-missing-minkey.md` ("when moncko
-models mongod's SBE-vs-classic engine split — likely never").
+silent-missing for `textScore`/`geoNear*`/`sortKey`. The narrower observable engine splits that do not
+require metadata sources are modeled directly and pinned by `TestDiffCountDocumentsSBEMissingMinKey` and
+`TestDiffAggregateSwitchNoDefaultCodes`; `$meta` remains deferred because its unavailable-field errors
+and metadata values depend on per-document query-execution metadata moncko does not carry.
 
 ## Why it is not implemented — unmodeled metadata sources
 

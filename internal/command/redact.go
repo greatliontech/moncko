@@ -19,14 +19,21 @@ import (
 // faithful collapse is an expr.Vars cell declaring those three names bound to the sentinels, so they
 // validate at parse only inside the redact expression. An expression returning anything else is 17053.
 func parseRedact(spec bson.RawValue) (stageFn, error) {
+	r, err := parseRedactStage(spec)
+	if err != nil {
+		return nil, err
+	}
+	return r.stage, nil
+}
+
+func parseRedactStage(spec bson.RawValue) (*redactStage, error) {
 	cell := expr.NewVars([]string{"DESCEND", "PRUNE", "KEEP"})
 	cell.Bind([]value.Value{value.Str("descend"), value.Str("prune"), value.Str("keep")})
 	e, err := expr.ParseWith(spec, cell)
 	if err != nil {
 		return nil, err
 	}
-	r := &redactStage{expr: e, cell: cell}
-	return r.stage, nil
+	return &redactStage{expr: e, cell: cell}, nil
 }
 
 type redactStage struct {

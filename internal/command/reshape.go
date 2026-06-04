@@ -23,9 +23,10 @@ import (
 // Dotted paths build/traverse nested documents, with implicit array traversal (map over elements)
 // and — for the computed phase — scalar→document replacement.
 type projExec struct {
-	root *projNode
-	mode projMode
-	vars *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
+	root    *projNode
+	mode    projMode
+	vars    *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
+	sbeExpr bool
 }
 
 type projMode int
@@ -98,18 +99,21 @@ func (n *projNode) markComputed() bool {
 }
 
 // apply reshapes one document. Expressions evaluate against the original input (ctx.Root); the input
-// is never mutated (overlays go onto a clone or a fresh document). The corpus has distinct field names
-// (duplicate field names are MongoDB-undefined behaviour — testing.md; the differential corpora avoid
-// them), so the mode differences are the contractual ones: inclusion builds a fresh output keeping the
-// included paths; exclusion clones and removes the excluded paths; addition clones and overlays the
-// computed fields.
+// is never mutated (overlays go onto a clone or a fresh document). Inclusion builds a fresh output
+// keeping the included paths; exclusion clones and removes the excluded paths; addition clones and
+// overlays the computed fields. Duplicate field names are generally MongoDB-undefined, but the sourced
+// pipeline-update cases depend on projection's raw fast-path vs materialized occurrence semantics.
 func (e *projExec) apply(in *value.Document) (*value.Document, error) {
+	rawFastPath := in.RawBacked() && !e.root.hasComputed
 	switch e.mode {
 	case modeInclusion:
 		out := value.NewDocument()
-		e.root.applyProjections(in, out, true)
+		e.root.applyProjections(in, out, true, rawFastPath)
+		if rawFastPath {
+			out.MarkRawBacked()
+		}
 		if e.root.hasComputed {
-			ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
+			ctx := (&expr.EvalCtx{Root: in, SBESwitchNoMatchCode: e.sbeExpr}).WithVars(e.vars)
 			if err := e.root.applyExpressions(out, ctx); err != nil {
 				return nil, err
 			}
@@ -120,11 +124,14 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 		// (unlike a $set-to-missing tombstone, which keeps the field's slot). The difference is observable
 		// when a later pipeline stage re-adds the field: it appends at the end rather than reusing the slot.
 		out := in.Clone()
-		e.root.applyProjections(in, out, false)
+		if !rawFastPath {
+			out.MarkMaterialized()
+		}
+		e.root.applyProjections(in, out, false, rawFastPath)
 		return out, nil
 	default: // addition
 		out := in.Clone()
-		ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
+		ctx := (&expr.EvalCtx{Root: in, SBESwitchNoMatchCode: e.sbeExpr}).WithVars(e.vars)
 		if err := e.root.applyExpressions(out, ctx); err != nil {
 			return nil, err
 		}
@@ -135,19 +142,52 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 // applyProjections is the path phase (projection_node.cpp applyProjections): iterate the input fields
 // in order, keeping included leaves / recursing children (inclusion), or removing excluded leaves /
 // recursing children (exclusion). For inclusion, out starts empty; for exclusion, out is a clone of
-// the input, so unmentioned fields survive. An excluded leaf is REMOVED (slot dropped); iterating every
-// input occurrence means each duplicate of the name is removed in turn, so the field is gone entirely.
-func (n *projNode) applyProjections(in *value.Document, out *value.Document, isIncl bool) {
+// the input, so unmentioned fields survive. An excluded leaf is REMOVED (slot dropped). Raw-backed
+// projections follow mongo's BSON fast path: a projection node counts matching occurrences and can stop
+// before later duplicate groups. Materialized projections keep scanning and cached removals affect every
+// duplicate with that name.
+func (n *projNode) applyProjections(in *value.Document, out *value.Document, isIncl bool, rawFastPath bool) {
+	limit := 0
+	if isIncl || rawFastPath {
+		limit = len(n.path) + len(n.child)
+	}
+	projected := 0
+	occurrences := map[string]int{}
+	cached := map[string]value.Value{}
 	for k, v := range in.All() {
+		if !rawFastPath {
+			if cv, ok := cached[k]; ok {
+				v = cv
+			} else {
+				cached[k] = v
+			}
+		}
+		matched := false
 		switch {
 		case n.path[k]:
+			matched = true
 			if isIncl {
 				out.Append(k, v)
 			} else {
-				out.Remove(k) // remove this occurrence; the per-occurrence loop removes them all
+				out.RemoveProjected(k) // remove one raw occurrence, or all materialized duplicates
 			}
 		case n.child[k] != nil:
-			out.Set(k, n.child[k].applyProjectionsToValue(v, isIncl))
+			matched = true
+			nv := n.child[k].applyProjectionsToValue(v, isIncl, rawFastPath)
+			if isIncl {
+				out.Append(k, nv)
+			} else if rawFastPath {
+				out.SetProjectedOccurrence(k, occurrences[k], nv)
+			} else {
+				out.SetProjected(k, nv)
+			}
+		}
+		if matched {
+			occurrences[k]++
+			projected++
+			if limit > 0 && projected >= limit {
+				break
+			}
 		}
 	}
 }
@@ -157,7 +197,7 @@ func (n *projNode) applyProjections(in *value.Document, out *value.Document, isI
 // recursion policy is kRecurseNestedArrays, so nested arrays are descended too) dropping any element
 // that becomes Missing unless a computed field needs it later; a scalar is dropped (inclusion) or
 // kept (exclusion).
-func (n *projNode) applyProjectionsToValue(v value.Value, isIncl bool) value.Value {
+func (n *projNode) applyProjectionsToValue(v value.Value, isIncl bool, rawFastPath bool) value.Value {
 	switch x := v.(type) {
 	case *value.Document:
 		var out *value.Document
@@ -166,12 +206,18 @@ func (n *projNode) applyProjectionsToValue(v value.Value, isIncl bool) value.Val
 		} else {
 			out = x.Clone()
 		}
-		n.applyProjections(x, out, isIncl)
+		if !rawFastPath {
+			out.MarkMaterialized()
+		}
+		n.applyProjections(x, out, isIncl, rawFastPath)
+		if rawFastPath && isIncl {
+			out.MarkRawBacked()
+		}
 		return out
 	case value.Array:
 		out := make(value.Array, 0, len(x))
 		for _, el := range x {
-			ev := n.applyProjectionsToValue(el, isIncl)
+			ev := n.applyProjectionsToValue(el, isIncl, rawFastPath)
 			if !value.IsMissing(ev) || n.hasComputed {
 				out = append(out, ev)
 			}
@@ -202,13 +248,13 @@ func (n *projNode) applyExpressions(out *value.Document, ctx *expr.EvalCtx) erro
 			if err != nil {
 				return err
 			}
-			out.Set(f, nv)
+			out.SetProjected(f, nv)
 		case n.expr[f] != nil:
 			v, err := n.expr[f].Eval(ctx)
 			if err != nil {
 				return err
 			}
-			out.Set(f, v) // a Missing value ($$REMOVE) becomes a tombstone, dropped by ToRaw
+			out.SetProjected(f, v) // a Missing value ($$REMOVE) becomes a tombstone, dropped by ToRaw
 		}
 	}
 	return nil

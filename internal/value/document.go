@@ -8,7 +8,8 @@ import "iter"
 // give and that the aggregation pipeline needs — a field set to missing then re-added keeps its
 // reserved slot (mongo passes Documents, not BSON, between stages). See architecture §2.3.
 type Document struct {
-	fields []field
+	fields       []field
+	materialized bool // true for MutableDocument/cache semantics; false for BSON-backed/fast-path output
 }
 
 type field struct {
@@ -16,8 +17,17 @@ type field struct {
 	val Value
 }
 
-// NewDocument returns an empty Document.
-func NewDocument() *Document { return &Document{} }
+// NewDocument returns an empty computed document.
+func NewDocument() *Document { return &Document{materialized: true} }
+
+// RawBacked reports whether projection execution should use BSON fast-path occurrence semantics.
+func (d *Document) RawBacked() bool { return !d.materialized }
+
+// MarkRawBacked marks a projection result as BSON fast-path-equivalent for later stages.
+func (d *Document) MarkRawBacked() { d.materialized = false }
+
+// MarkMaterialized marks a document as using MutableDocument/cache semantics.
+func (d *Document) MarkMaterialized() { d.materialized = true }
 
 // Len reports the number of fields, including tombstones.
 func (d *Document) Len() int { return len(d.fields) }
@@ -46,8 +56,42 @@ func (d *Document) Set(key string, val Value) {
 	d.fields = append(d.fields, field{key, val})
 }
 
+// SetProjected assigns key to val with aggregation MutableDocument setField semantics: once a field name
+// is materialized, every duplicate BSON occurrence reads through that cached value, so setting a duplicate
+// name updates every serialized occurrence. Distinct-key documents behave exactly like Set.
+func (d *Document) SetProjected(key string, val Value) {
+	updated := false
+	for i := range d.fields {
+		if d.fields[i].key == key {
+			d.fields[i].val = val
+			updated = true
+		}
+	}
+	if !updated {
+		d.fields = append(d.fields, field{key, val})
+	}
+	d.materialized = true
+}
+
+// SetProjectedOccurrence assigns one raw/fast-path occurrence of key. It is used for child
+// projections, where mongo's BSON fast path transforms each matched duplicate parent independently.
+func (d *Document) SetProjectedOccurrence(key string, occurrence int, val Value) {
+	seen := 0
+	for i := range d.fields {
+		if d.fields[i].key != key {
+			continue
+		}
+		if seen == occurrence {
+			d.fields[i].val = val
+			return
+		}
+		seen++
+	}
+	d.fields = append(d.fields, field{key, val})
+}
+
 // Remove deletes the first field named key — its slot and all — reporting whether it existed. This is
-// the $unset semantics: the field is gone, not tombstoned.
+// the storage-level delete primitive; callers that need all duplicates gone must call it repeatedly.
 func (d *Document) Remove(key string) bool {
 	for i := range d.fields {
 		if d.fields[i].key == key {
@@ -58,10 +102,31 @@ func (d *Document) Remove(key string) bool {
 	return false
 }
 
+// RemoveProjected removes a field with aggregation projection semantics over duplicate names. A raw-
+// backed / fast-path document removes one BSON occurrence per call; a materialized document removes all
+// occurrences for that name because the cached missing value is observed by every duplicate.
+func (d *Document) RemoveProjected(key string) bool {
+	if !d.materialized {
+		return d.Remove(key)
+	}
+	out := d.fields[:0]
+	removed := false
+	for _, f := range d.fields {
+		if f.key == key {
+			removed = true
+			continue
+		}
+		out = append(out, f)
+	}
+	d.fields = out
+	return removed
+}
+
 // Append adds a (key, val) field unconditionally — used when building from BSON, where duplicate
 // field names are preserved verbatim rather than overwritten.
 func (d *Document) Append(key string, val Value) {
 	d.fields = append(d.fields, field{key, val})
+	d.materialized = true
 }
 
 // Clone returns a shallow copy: a new Document with its own field slice, sharing the field VALUES.
@@ -71,7 +136,42 @@ func (d *Document) Append(key string, val Value) {
 func (d *Document) Clone() *Document {
 	fs := make([]field, len(d.fields))
 	copy(fs, d.fields)
-	return &Document{fields: fs}
+	return &Document{fields: fs, materialized: d.materialized}
+}
+
+// DeepClone returns an isolated copy of the document value graph. It is used where MongoDB creates
+// independent pipeline branches (notably $facet): shallow field-slice cloning is insufficient because a
+// branch can replaceRoot to a nested document and then mutate it.
+func (d *Document) DeepClone() *Document {
+	fs := make([]field, len(d.fields))
+	for i, f := range d.fields {
+		fs[i] = field{key: f.key, val: DeepClone(f.val)}
+	}
+	return &Document{fields: fs, materialized: d.materialized}
+}
+
+// DeepClone returns an isolated copy of composite values; scalar values are immutable and reused.
+func DeepClone(v Value) Value {
+	switch x := v.(type) {
+	case *Document:
+		return x.DeepClone()
+	case Array:
+		out := make(Array, len(x))
+		for i, e := range x {
+			out[i] = DeepClone(e)
+		}
+		return out
+	case CodeWScope:
+		if x.Scope != nil {
+			x.Scope = x.Scope.DeepClone()
+		}
+		return x
+	case Binary:
+		x.Data = append([]byte(nil), x.Data...)
+		return x
+	default:
+		return v
+	}
 }
 
 // All iterates the fields in order, INCLUDING tombstones (range-over-func).

@@ -19,9 +19,10 @@ import (
 // (makeDocument's predictable-output rule). mongod's group output order is unspecified (hash order),
 // so callers that need a deterministic order sort afterwards — moncko emits first-seen order.
 type groupExec struct {
-	id   expr.Expr
-	accs []groupAcc
-	vars *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
+	id      expr.Expr
+	accs    []groupAcc
+	vars    *expr.Vars // correlated $lookup sub-pipeline variables (nil outside one)
+	sbeExpr bool
 }
 
 type groupAcc struct {
@@ -578,7 +579,7 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		ctx := (&expr.EvalCtx{Root: doc}).WithVars(g.vars)
+		ctx := (&expr.EvalCtx{Root: doc, SBESwitchNoMatchCode: g.sbeExpr}).WithVars(g.vars)
 		key, err := g.id.Eval(ctx)
 		if err != nil {
 			return nil, err
@@ -593,7 +594,7 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if gr == nil {
 			keyDoc := value.NewDocument()
 			keyDoc.Set("_id", key)
-			keyCtx := (&expr.EvalCtx{Root: keyDoc}).WithVars(g.vars) // N-accumulators' 'n' is evaluated against the group _id (with sub-pipeline vars)
+			keyCtx := (&expr.EvalCtx{Root: keyDoc, SBESwitchNoMatchCode: g.sbeExpr}).WithVars(g.vars) // N-accumulators' 'n' is evaluated against the group _id (with sub-pipeline vars)
 			accs := make([]accumulator, len(g.accs))
 			for i, a := range g.accs {
 				ac, err := a.makeAcc(keyCtx)

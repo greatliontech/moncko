@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -1833,6 +1834,298 @@ func TestDiffUpdatePipelineDupField(t *testing.T) {
 	}
 }
 
+// TestDiffUpdatePipelineDuplicateInput pins pipeline updates over a stored document that already has
+// duplicate field names. The pinned mongo source path is PipelineExecutor::applyUpdate: compute the
+// transformed document, apply it as an ObjectReplaceExecutor replacement, then compute the v2 diff from
+// originalDoc to transformedDoc. No modifier-tree update path is involved for pipeline updates.
+func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	emptyDoc := func() *value.Document { return value.NewDocument() }
+	nestedTailDup := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("y", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	nestedTailDupAfterNestedSet := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("y", value.Int32(0))
+		bdoc.Append("x", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	nestedDupBeforeSurvivor := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	nestedDupBeforeSurvivorAfterUnset := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", emptyDoc())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	topDupBeforeSurvivor := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}
+	topDupBeforeSurvivorAfterUnset := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}
+	topTailDup := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("z", value.Int32(1))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(2))
+		return rawDoc(d)
+	}
+	topTwoDupGroups := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(2))
+		d.Set("b", value.Int32(1))
+		d.Append("b", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}
+	topTwoDupGroupsAfterUnset := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("b", value.Int32(1))
+		d.Append("b", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}
+	topDupParents := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		b1 := value.NewDocument()
+		b1.Set("x", value.Int32(1))
+		b1.Set("keep", value.Int32(1))
+		d.Set("b", b1)
+		b2 := value.NewDocument()
+		b2.Set("x", value.Int32(2))
+		b2.Set("keep", value.Int32(2))
+		d.Append("b", b2)
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}
+	nestedDupMaterializedRoot := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	nestedDupMaterializedRootAfterUnset := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	arrayTailDup := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		el := value.NewDocument()
+		el.Set("x", emptyDoc())
+		el.Append("x", emptyDoc())
+		d.Set("arr", value.Array{el})
+		return rawDoc(d)
+	}
+	arrayTailDupAfterUnset := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		el := value.NewDocument()
+		el.Set("x", emptyDoc())
+		d.Set("arr", value.Array{el})
+		return rawDoc(d)
+	}
+	assertOutcome := func(label, backend string, got, want updateOutcome) {
+		t.Helper()
+		if got.failed != want.failed || got.cmdErr != want.cmdErr || got.n != want.n || got.nMod != want.nMod || got.upserted != want.upserted || !slices.Equal(got.errCodes, want.errCodes) {
+			t.Errorf("%s %s update outcome = %+v, want %+v", label, backend, got, want)
+		}
+	}
+	assertDocs := func(label, backend string, got findResult, want []bson.Raw) {
+		t.Helper()
+		if got.failed {
+			t.Errorf("%s %s find failed with code %d", label, backend, got.code)
+			return
+		}
+		if len(got.docs) != len(want) {
+			t.Errorf("%s %s result length = %d, want %d", label, backend, len(got.docs), len(want))
+			return
+		}
+		for i := range want {
+			if !bytes.Equal(want[i], got.docs[i]) {
+				t.Errorf("%s %s doc %d differs from expected:\n got:  %s\n want: %s", label, backend, i, got.docs[i].String(), want[i].String())
+			}
+		}
+	}
+	const dupFieldCode int32 = 7693400
+	type duplicateInputCase struct {
+		name     string
+		doc      bson.Raw
+		u        bson.A
+		want     updateOutcome
+		wantDocs []bson.Raw
+	}
+	cases := []duplicateInputCase{
+		{
+			name:     "nested_set_preserves_tail_duplicates",
+			doc:      nestedTailDup(),
+			u:        bson.A{bD(bE("$set", bD(bE("b", bD(bE("y", int32(0)))))))},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{nestedTailDupAfterNestedSet()},
+		},
+		{
+			name:     "literal_replace_rejects_tail_duplicate_deletes",
+			doc:      nestedTailDup(),
+			u:        bson.A{bD(bE("$set", bD(bE("b", bD(bE("$literal", bD(bE("y", int32(0)))))))))},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{nestedTailDup()},
+		},
+		{
+			name:     "dotted_set_then_unset_rejects_tail_duplicate_deletes",
+			doc:      nestedTailDup(),
+			u:        bson.A{bD(bE("$set", bD(bE("b.y", int32(0))))), bD(bE("$unset", "b.x"))},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{nestedTailDup()},
+		},
+		{
+			name:     "nested_duplicate_deletes_before_survivor_are_deduped",
+			doc:      nestedDupBeforeSurvivor(),
+			u:        bson.A{bD(bE("$unset", "b.x"))},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{nestedDupBeforeSurvivorAfterUnset()},
+		},
+		{
+			name:     "top_level_set_rejects_duplicate_updates",
+			doc:      topDupBeforeSurvivor(),
+			u:        bson.A{bD(bE("$set", bD(bE("a", int32(3)))))},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{topDupBeforeSurvivor()},
+		},
+		{
+			name:     "top_level_duplicate_deletes_before_survivor_are_deduped",
+			doc:      topDupBeforeSurvivor(),
+			u:        bson.A{bD(bE("$unset", "a"))},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{topDupBeforeSurvivorAfterUnset()},
+		},
+		{
+			name: "project_then_unset_rejects_duplicate_field_diff",
+			doc:  topDupBeforeSurvivor(),
+			u: bson.A{
+				bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
+				bD(bE("$unset", "a")),
+			},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{topDupBeforeSurvivor()},
+		},
+		{
+			name:     "top_level_tail_duplicate_deletes_reject",
+			doc:      topTailDup(),
+			u:        bson.A{bD(bE("$unset", "a"))},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{topTailDup()},
+		},
+		{
+			name:     "top_level_unset_counts_duplicate_occurrences_before_later_path",
+			doc:      topTwoDupGroups(),
+			u:        bson.A{bD(bE("$unset", bson.A{"a", "b"}))},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{topTwoDupGroupsAfterUnset()},
+		},
+		{
+			name:     "duplicate_parent_child_unset_rejects_duplicate_parent_updates",
+			doc:      topDupParents(),
+			u:        bson.A{bD(bE("$unset", bson.A{"b.x", "z"}))},
+			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			wantDocs: []bson.Raw{topDupParents()},
+		},
+		{
+			name: "materialized_root_child_unset_removes_all_nested_duplicates",
+			doc:  nestedDupMaterializedRoot(),
+			u: bson.A{
+				bD(bE("$set", bD(bE("a", int32(1))))),
+				bD(bE("$unset", "b.x")),
+			},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{nestedDupMaterializedRootAfterUnset()},
+		},
+		{
+			name:     "array_element_tail_duplicate_delete_removes_one",
+			doc:      arrayTailDup(),
+			u:        bson.A{bD(bE("$unset", "arr.x"))},
+			want:     updateOutcome{n: 1, nMod: 1},
+			wantDocs: []bson.Raw{arrayTailDupAfterUnset()},
+		},
+	}
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, coll)
+			insertBoth(t, b, coll, []bson.Raw{c.doc})
+			updates := bson.A{bD(bE("q", bD(bE("_id", int32(0)))), bE("u", c.u), bE("multi", false), bE("upsert", false))}
+			oracle := runUpdate(t, b.oracle, coll, updates)
+			moncko := runUpdate(t, b.moncko, coll, updates)
+			assertOutcome(c.name, "oracle", oracle, c.want)
+			assertOutcome(c.name, "moncko", moncko, c.want)
+			compareUpdateOutcome(t, oracle, moncko)
+			ofind := runFind(t, b.oracle, coll, bD(), byID)
+			mfind := runFind(t, b.moncko, coll, bD(), byID)
+			assertDocs(c.name, "oracle", ofind, c.wantDocs)
+			assertDocs(c.name, "moncko", mfind, c.wantDocs)
+			compareResults(t, ofind, mfind)
+		})
+	}
+}
+
 // --- rapid matcher generator (architecture §5.3): a filter over the corpus fields, spanning the
 // implemented match operators + an occasional invalid one (error parity by differential agreement). ---
 
@@ -2200,7 +2493,8 @@ func runCountDocuments(t failer, c *mongo.Client, coll string, filter bson.D, sk
 // TestDiffCountDocumentsRapid: the driver's CountDocuments (an aggregate $match→$group{_id:1,
 // n:{$sum:1}} shape, with optional $skip/$limit) must agree with the oracle on the count, or on the
 // command-error code for an invalid filter. This exercises the aggregate count path the driver emits,
-// distinct from the raw count command (TestDiffCountRapid).
+// distinct from the raw count command (TestDiffCountRapid), including mongod's SBE missing-vs-MinKey
+// comparison quirk on this shape.
 func TestDiffCountDocumentsRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -2225,24 +2519,29 @@ func TestDiffCountDocumentsRapid(t *testing.T) {
 				q, skip, limit, of, oc, mf, mc)
 		}
 		if !of && on != mn {
-			// mongod's CountDocuments runs an SBE [$match,$group] pipeline whose $expr comparison sorts a
-			// MISSING operand BELOW MinKey, contradicting MongoDB's documented classic order (EOO=0 >
-			// MinKey=-1, bsontypes.h canonicalizeBSONType) that the count command, find, and aggregate
-			// +$project all honor. moncko has one (classic) engine, so it cannot mirror this SBE-group-only
-			// inconsistency without breaking those classic paths. Compare moncko against the classic-correct
-			// count (the raw count command, which TestDiffCountRapid pins to the oracle) and fail only if
-			// moncko disagrees with THAT. See docs/issues/countdocuments-sbe-missing-minkey.md.
-			cres, _, cok := runCmd(t, b.oracle, bD(bE("count", coll), bE("query", q), bE("skip", skip), bE("limit", limit)))
-			classic := int64(-1)
-			if cok {
-				classic, _ = cres.Lookup("n").AsInt64OK()
-			}
-			if !cok || mn != classic {
-				t.Errorf("countDocuments n differs from classic count: filter=%v skip=%d limit=%d moncko=%d oracleClassic=%d (oracleCountDocuments=%d)",
-					q, skip, limit, mn, classic, on)
-			}
+			t.Errorf("countDocuments n differs: filter=%v skip=%d limit=%d oracle=%d moncko=%d", q, skip, limit, on, mn)
 		}
 	})
+}
+
+func TestDiffCountDocumentsSBEMissingMinKey(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(0))
+	d.Set("m", value.MinKey{})
+	raw, err := d.ToRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertBoth(t, b, coll, []bson.Raw{raw})
+	filter := bD(bE("$expr", bD(bE("$lt", bson.A{"$a", "$m"}))))
+	of, oc, on := runCountDocuments(t, b.oracle, coll, filter, 0, 0)
+	mf, mc, mn := runCountDocuments(t, b.moncko, coll, filter, 0, 0)
+	if of != mf || oc != mc || on != mn || on != 1 {
+		t.Fatalf("countDocuments SBE missing/MinKey differs: oracle=(failed=%v,code=%d,n=%d) moncko=(failed=%v,code=%d,n=%d)", of, oc, on, mf, mc, mn)
+	}
 }
 
 // replaceResult is the contract-relevant projection of a driver ReplaceOne reply.
@@ -4695,8 +4994,9 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 // AND on the resulting collection — findAndModify routes a pipeline update through the same executor as
 // the update command (mongod's update_driver → pipeline_executor.cpp), so this pins that the
 // single-document findAndModify path applies it identically (incl. new:true/false and upsert-seed).
-// Distinct-key corpus (genReshapeDoc), like TestDiffUpdatePipelineRapid: a pipeline update over a
-// duplicate-field-name document is MongoDB-undefined (docs/issues — the result is path-dependent).
+// Distinct-key random corpus (genReshapeDoc), like TestDiffUpdatePipelineRapid. The focused
+// duplicate-input cases are pinned in TestDiffUpdatePipelineDuplicateInput; the random corpus stays
+// distinct-key because duplicate field names are MongoDB-undefined BSON outside those sourced cases.
 func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -4883,6 +5183,90 @@ func TestDiffAggregateRapid(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", genPipeline(t)), bE("cursor", bD()))
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
+}
+
+// TestDiffAggregateSwitchNoDefaultCodes pins mongod's observable split: explicit no-default $switch
+// reports classic 40066 in reshape stages, but 7158303 once evaluated by $group's SBE path.
+func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
+
+	noMatchSwitch := func(then any) bson.D {
+		return bD(bE("$switch", bD(bE("branches", bson.A{
+			bD(bE("case", bD(bE("$eq", bson.A{"$v", int32(99)}))), bE("then", then)),
+		}))))
+	}
+	cases := []struct {
+		name     string
+		pipeline bson.A
+		code     mongoerr.Code
+	}{
+		{"project", bson.A{bD(bE("$project", bD(bE("x", noMatchSwitch(int32(1))))))}, mongoerr.CodeSwitchNoMatchNoDflt},
+		{"addFields", bson.A{bD(bE("$addFields", bD(bE("x", noMatchSwitch(int32(1))))))}, mongoerr.CodeSwitchNoMatchNoDflt},
+		{"replaceRoot", bson.A{bD(bE("$replaceRoot", bD(bE("newRoot", noMatchSwitch(bD(bE("x", int32(1))))))))}, mongoerr.CodeSwitchNoMatchNoDflt},
+		{"group-id", bson.A{bD(bE("$group", bD(bE("_id", noMatchSwitch(int32(1))), bE("n", bD(bE("$sum", int32(1)))))))}, mongoerr.CodeSwitchNoMatchSBE},
+		{"group-accumulator", bson.A{bD(bE("$group", bD(bE("_id", nil), bE("n", bD(bE("$sum", noMatchSwitch(int32(1))))))))}, mongoerr.CodeSwitchNoMatchSBE},
+		{"countDocuments-match", bson.A{bD(bE("$match", bD(bE("$expr", noMatchSwitch(true))))), bD(bE("$group", bD(bE("_id", int32(1)), bE("n", bD(bE("$sum", int32(1)))))))}, mongoerr.CodeSwitchNoMatchSBE},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := bD(bE("aggregate", coll), bE("pipeline", c.pipeline), bE("cursor", bD()))
+			oracle := runAggregate(t, b.oracle, cmd)
+			moncko := runAggregate(t, b.moncko, cmd)
+			compareResults(t, oracle, moncko)
+			for _, res := range []struct {
+				backend string
+				got     findResult
+			}{{"oracle", oracle}, {"moncko", moncko}} {
+				if !res.got.failed || res.got.code != int32(c.code) {
+					t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, c.code)
+				}
+			}
+		})
+	}
+}
+
+// TestDiffSwitchNoDefaultClassicCode pins that classic match/update contexts keep ExpressionSwitch's
+// 40066 for the same no-default no-match condition.
+func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
+
+	noMatchSwitch := bD(bE("$switch", bD(bE("branches", bson.A{
+		bD(bE("case", bD(bE("$eq", bson.A{"$v", int32(99)}))), bE("then", true)),
+	}))))
+	want := int32(mongoerr.CodeSwitchNoMatchNoDflt)
+	filter := bD(bE("$expr", noMatchSwitch))
+	oracleFind := runFind(t, b.oracle, coll, filter)
+	monckoFind := runFind(t, b.moncko, coll, filter)
+	compareResults(t, oracleFind, monckoFind)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracleFind}, {"moncko", monckoFind}} {
+		if !res.got.failed || res.got.code != want {
+			t.Fatalf("%s find code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, want)
+		}
+	}
+
+	updates := bson.A{bD(bE("q", bD()), bE("u", bson.A{bD(bE("$set", bD(bE("x", noMatchSwitch))))}), bE("multi", true))}
+	oracleUpdate := runUpdate(t, b.oracle, coll, updates)
+	monckoUpdate := runUpdate(t, b.moncko, coll, updates)
+	compareUpdateOutcome(t, oracleUpdate, monckoUpdate)
+	for _, res := range []struct {
+		backend string
+		got     updateOutcome
+	}{{"oracle", oracleUpdate}, {"moncko", monckoUpdate}} {
+		if !slices.Equal(res.got.errCodes, []int32{want}) {
+			t.Fatalf("%s update writeErrors = %v, want [%d]", res.backend, res.got.errCodes, want)
+		}
+	}
 }
 
 // --- array-accessor expression differential ($size/$arrayElemAt/$first/$last) ---
@@ -5623,6 +6007,679 @@ func TestDiffProjectRapid(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
+}
+
+// TestDiffProjectDuplicateParentRawFastPath pins raw BSON projection fast-path behavior when duplicate
+// projected parent occurrences consume the projection count before a later projected field is reached.
+func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		b1 := value.NewDocument()
+		b1.Set("x", value.Int32(1))
+		b1.Set("keep", value.Int32(1))
+		d.Set("b", b1)
+		b2 := value.NewDocument()
+		b2.Set("x", value.Int32(2))
+		b2.Set("keep", value.Int32(2))
+		d.Append("b", b2)
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		b1 := value.NewDocument()
+		b1.Set("keep", value.Int32(1))
+		d.Set("b", b1)
+		b2 := value.NewDocument()
+		b2.Set("keep", value.Int32(2))
+		d.Append("b", b2)
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$unset", bson.A{"b.x", "z"}))}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectFastPathOutputStaysRawAcrossStages pins that a pure raw inclusion projection returns
+// a raw-backed document, so a later raw-fast-path projection still removes duplicate fields by occurrence.
+func TestDiffProjectFastPathOutputStaysRawAcrossStages(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(2))
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
+		bD(bE("$unset", "a")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedStateSurvivesAggregateStages pins that document-preserving aggregate
+// stages do not serialize away MutableDocument/cache semantics introduced by a computed stage.
+func TestDiffProjectMaterializedStateSurvivesAggregateStages(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	emptyDoc := func() *value.Document { return value.NewDocument() }
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", emptyDoc())
+		bdoc.Append("x", emptyDoc())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$set", bD(bE("a", int32(1))))),
+		bD(bE("$match", bD(bE("a", int32(1))))),
+		bD(bE("$unset", "b.x")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedStateSurvivesUnwind pins that $unwind stays on the Document stream: if it
+// serializes through BSON, the later duplicate-field $unset takes the raw fast path and leaves one x.
+func TestDiffProjectMaterializedStateSurvivesUnwind(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(0))
+		arrDoc := value.NewDocument()
+		arrDoc.Set("x", value.NewDocument())
+		arrDoc.Append("x", value.NewDocument())
+		arrDoc.Set("z", value.Int32(1))
+		d.Set("arr", value.Array{arrDoc})
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		arrDoc := value.NewDocument()
+		arrDoc.Set("z", value.Int32(1))
+		d.Set("arr", arrDoc)
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$set", bD(bE("a", int32(1))))),
+		bD(bE("$unwind", "$arr")),
+		bD(bE("$unset", "arr.x")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedStateSurvivesRedact pins that a pass-through $redact keeps the Document
+// stream state; BSON serialization here would make the later duplicate-field $unset leave one x.
+func TestDiffProjectMaterializedStateSurvivesRedact(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", value.NewDocument())
+		bdoc.Append("x", value.NewDocument())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$set", bD(bE("a", int32(1))))),
+		bD(bE("$redact", "$$KEEP")),
+		bD(bE("$unset", "b.x")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedStateSurvivesSample pins that $sample keeps surviving documents on the
+// Document stream; with one input and size 1, any BSON boundary would leave one duplicate x later.
+func TestDiffProjectMaterializedStateSurvivesSample(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", value.NewDocument())
+		bdoc.Append("x", value.NewDocument())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$set", bD(bE("a", int32(1))))),
+		bD(bE("$sample", bD(bE("size", int32(1))))),
+		bD(bE("$unset", "b.x")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedStateSurvivesStageBoundaries pins the aggregate foundation: supported
+// stage boundaries stay document-native, so a later duplicate-field projection sees materialized state.
+func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	unionForeign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	defer dropColl(b, unionForeign)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	mainDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Set("start", value.Int32(1))
+		d.Set("v", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", value.NewDocument())
+		bdoc.Append("x", value.NewDocument())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}
+	foreignDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(10))
+		d.Set("a", value.Int32(1))
+		d.Set("v", value.Int32(1))
+		return rawDoc(d)
+	}
+	checkNoBX := func(t *testing.T, res findResult) {
+		t.Helper()
+		if res.failed {
+			t.Fatalf("aggregate failed with code %d", res.code)
+		}
+		for _, raw := range res.docs {
+			d, err := value.FromRaw(raw)
+			if err != nil {
+				t.Fatalf("decode result: %v", err)
+			}
+			bv, ok := d.Get("b")
+			bd, isDoc := bv.(*value.Document)
+			if !ok || !isDoc {
+				t.Fatalf("result missing b document: %s", raw.String())
+			}
+			if _, has := bd.Get("x"); has {
+				t.Fatalf("result still has b.x: %s", raw.String())
+			}
+		}
+	}
+	checkFacetNoBX := func(t *testing.T, res findResult) {
+		t.Helper()
+		if res.failed {
+			t.Fatalf("aggregate failed with code %d", res.code)
+		}
+		if len(res.docs) != 1 {
+			t.Fatalf("facet result length = %d, want 1", len(res.docs))
+		}
+		d, err := value.FromRaw(res.docs[0])
+		if err != nil {
+			t.Fatalf("decode facet result: %v", err)
+		}
+		pv, ok := d.Get("p")
+		arr, isArr := pv.(value.Array)
+		if !ok || !isArr || len(arr) != 1 {
+			t.Fatalf("facet p = %#v, want one document", pv)
+		}
+		pd, isDoc := arr[0].(*value.Document)
+		if !isDoc {
+			t.Fatalf("facet p[0] = %#v, want document", arr[0])
+		}
+		bv, ok := pd.Get("b")
+		bd, isDoc := bv.(*value.Document)
+		if !ok || !isDoc {
+			t.Fatalf("facet p[0] missing b document: %s", res.docs[0].String())
+		}
+		if _, has := bd.Get("x"); has {
+			t.Fatalf("facet p[0] still has b.x: %s", res.docs[0].String())
+		}
+	}
+	cases := []struct {
+		name  string
+		stage bson.D
+	}{
+		{"lookup", bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "a"), bE("as", "joined"))))},
+		{"lookup-pipeline", bD(bE("$lookup", bD(bE("from", foreign), bE("let", bD(bE("aa", "$a"))), bE("pipeline", bson.A{bD(bE("$match", bD(bE("$expr", bD(bE("$eq", bson.A{"$a", "$$aa"}))))))}), bE("as", "joined"))))},
+		{"graphLookup", bD(bE("$graphLookup", bD(bE("from", foreign), bE("startWith", "$start"), bE("connectFromField", "link"), bE("connectToField", "v"), bE("as", "g"))))},
+		{"unionWith", bD(bE("$unionWith", unionForeign))},
+		{"setWindowFields", bD(bE("$setWindowFields", bD(bE("sortBy", bD(bE("_id", int32(1)))), bE("output", bD(bE("n", bD(bE("$count", bD()))))))))},
+		{"densify", bD(bE("$densify", bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(1), int32(2)}))))))},
+		{"fill", bD(bE("$fill", bD(bE("output", bD(bE("c", bD(bE("value", int32(1)))))))))},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, main)
+			clearColl(t, b, foreign)
+			clearColl(t, b, unionForeign)
+			insertBoth(t, b, main, []bson.Raw{mainDoc()})
+			insertBoth(t, b, foreign, []bson.Raw{foreignDoc()})
+			cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{
+				bD(bE("$set", bD(bE("m", int32(1))))),
+				c.stage,
+				bD(bE("$unset", "b.x")),
+			}), bE("cursor", bD()))
+			oracle := runAggregate(t, b.oracle, cmd)
+			moncko := runAggregate(t, b.moncko, cmd)
+			compareResultsLogical(t, oracle, moncko)
+			checkNoBX(t, oracle)
+			checkNoBX(t, moncko)
+		})
+	}
+	t.Run("facet", func(t *testing.T) {
+		clearColl(t, b, main)
+		clearColl(t, b, foreign)
+		clearColl(t, b, unionForeign)
+		insertBoth(t, b, main, []bson.Raw{mainDoc()})
+		cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{
+			bD(bE("$set", bD(bE("m", int32(1))))),
+			bD(bE("$facet", bD(bE("p", bson.A{bD(bE("$unset", "b.x"))})))),
+		}), bE("cursor", bD()))
+		oracle := runAggregate(t, b.oracle, cmd)
+		moncko := runAggregate(t, b.moncko, cmd)
+		compareResultsLogical(t, oracle, moncko)
+		checkFacetNoBX(t, oracle)
+		checkFacetNoBX(t, moncko)
+	})
+}
+
+// TestDiffFacetBranchIsolation pins that native $facet branch execution deep-isolates branch inputs.
+// One branch replaceRoots to a nested document and mutates it with $lookup; the sibling must not see it.
+func TestDiffFacetBranchIsolation(t *testing.T) {
+	b := dialBackends(t)
+	main := freshColl()
+	foreign := freshColl()
+	defer dropColl(b, main)
+	defer dropColl(b, foreign)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	mainDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		bdoc := value.NewDocument()
+		bdoc.Set("k", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	foreignDoc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(1))
+		d.Set("k", value.Int32(1))
+		return rawDoc(d)
+	}()
+	clearColl(t, b, main)
+	clearColl(t, b, foreign)
+	insertBoth(t, b, main, []bson.Raw{mainDoc})
+	insertBoth(t, b, foreign, []bson.Raw{foreignDoc})
+	cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{bD(bE("$facet", bD(
+		bE("p", bson.A{
+			bD(bE("$replaceRoot", bD(bE("newRoot", "$b")))),
+			bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "k"), bE("foreignField", "k"), bE("as", "joined")))),
+		}),
+		bE("q", bson.A{bD(bE("$replaceRoot", bD(bE("newRoot", "$b"))))}),
+	)))}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	compareResultsLogical(t, oracle, moncko)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracle}, {"moncko", moncko}} {
+		if res.got.failed || len(res.got.docs) != 1 {
+			t.Fatalf("%s result = failed:%v code:%d len:%d", res.backend, res.got.failed, res.got.code, len(res.got.docs))
+		}
+		d, err := value.FromRaw(res.got.docs[0])
+		if err != nil {
+			t.Fatalf("%s decode result: %v", res.backend, err)
+		}
+		qv, ok := d.Get("q")
+		qa, isArr := qv.(value.Array)
+		if !ok || !isArr || len(qa) != 1 {
+			t.Fatalf("%s q = %#v, want one document", res.backend, qv)
+		}
+		qd, isDoc := qa[0].(*value.Document)
+		if !isDoc {
+			t.Fatalf("%s q[0] = %#v, want document", res.backend, qa[0])
+		}
+		if _, has := qd.Get("joined"); has {
+			t.Fatalf("%s q branch saw sibling mutation: %s", res.backend, res.got.docs[0].String())
+		}
+	}
+}
+
+// TestDiffProjectRawStateSurvivesDensifyPassThrough pins that $densify preserves raw-backed state for
+// existing documents it passes through unchanged; generated documents are separate materialized outputs.
+func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("v", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", value.NewDocument())
+		bdoc.Append("x", value.NewDocument())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("v", value.Int32(1))
+		bdoc := value.NewDocument()
+		bdoc.Set("x", value.NewDocument())
+		bdoc.Set("z", value.Int32(1))
+		d.Set("b", bdoc)
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$densify", bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(1), int32(2)})))))),
+		bD(bE("$unset", "b.x")),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracle}, {"moncko", moncko}} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
+}
+
+// TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences pins that inclusion projection's
+// projected-field count applies on the materialized path too, not only on the raw BSON fast path.
+func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rawDoc := func(d *value.Document) bson.Raw {
+		t.Helper()
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatalf("encode test doc: %v", err)
+		}
+		return raw
+	}
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(2))
+		d.Set("z", value.Int32(1))
+		return rawDoc(d)
+	}()
+	want := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(1))
+		d.Append("a", value.Int32(1))
+		return rawDoc(d)
+	}()
+	clearColl(t, b, coll)
+	insertBoth(t, b, coll, []bson.Raw{doc})
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$set", bD(bE("x", int32(1))))),
+		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{
+		{"oracle", oracle},
+		{"moncko", moncko},
+	} {
+		if res.got.failed {
+			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+		}
+		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		}
+	}
+	compareResults(t, oracle, moncko)
 }
 
 // --- $group differential ---
@@ -9170,7 +10227,7 @@ func TestDiffMerge(t *testing.T) {
 
 // --- $bucket differential. $bucket groups groupBy values into the half-open ranges defined by
 // 'boundaries', emitting one document per non-empty bucket (sorted by _id = the bucket's lower bound,
-// or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 40066
+// or 'default'). A value outside every bucket goes to 'default' if present, else the stage errors 7158303
 // (it desugars to a $group over a $switch). A leading $sort {_id:1} fixes the input order so $push
 // output is deterministic. groupBy values span inside / below / above the range plus null/missing (all
 // of which fall outside the numeric branches). Covers the parse errors 40191-40202. ---

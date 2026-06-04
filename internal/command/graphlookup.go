@@ -32,6 +32,14 @@ import (
 // 40271. The correlated variant (inside a $lookup sub-pipeline) loud-fails via parseStage's
 // correlatedUnsupported guard (docs/issues/lookup-correlated-stages.md), so pc.vars is nil here.
 func parseGraphLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
+	g, err := parseGraphLookupExec(pc, spec)
+	if err != nil {
+		return nil, err
+	}
+	return g.stage, nil
+}
+
+func parseGraphLookupExec(pc *pipeCtx, spec bson.RawValue) (*graphLookupExec, error) {
 	doc, ok := spec.DocumentOK()
 	if !ok {
 		return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "the $graphLookup stage specification must be an object, but found %s", spec.Type.String())
@@ -122,7 +130,7 @@ func parseGraphLookup(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		depthField:      depthField,
 		haveDepthField:  haveDepthField,
 	}
-	return g.stage, nil
+	return g, nil
 }
 
 type graphLookupExec struct {
@@ -141,6 +149,30 @@ type graphLookupExec struct {
 }
 
 func (g *graphLookupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
+	in := make([]*value.Document, len(docs))
+	for i, raw := range docs {
+		doc, err := value.FromRaw(raw)
+		if err != nil {
+			return nil, mongoerr.Internal("decode graphLookup input: " + err.Error())
+		}
+		in[i] = doc
+	}
+	outDocs, err := g.apply(in)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bson.Raw, len(outDocs))
+	for i, doc := range outDocs {
+		raw, err := doc.ToRaw()
+		if err != nil {
+			return nil, mongoerr.Internal("encode graphLookup output: " + err.Error())
+		}
+		out[i] = raw
+	}
+	return out, nil
+}
+
+func (g *graphLookupExec) apply(docs []*value.Document) ([]*value.Document, error) {
 	foreignRaw := g.store.Find(g.foreignNs)
 	fdocs := make([]*value.Document, len(foreignRaw)) // decode the foreign collection once
 	for i, fr := range foreignRaw {
@@ -150,22 +182,14 @@ func (g *graphLookupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		}
 		fdocs[i] = fd
 	}
-	out := make([]bson.Raw, 0, len(docs))
-	for _, raw := range docs {
-		inDoc, derr := value.FromRaw(raw)
-		if derr != nil {
-			return nil, mongoerr.Internal("decode graphLookup input: " + derr.Error())
-		}
+	out := make([]*value.Document, 0, len(docs))
+	for _, inDoc := range docs {
 		results, terr := g.traverse(inDoc, fdocs)
 		if terr != nil {
 			return nil, terr
 		}
 		inDoc.Set(g.as, results)
-		rb, eerr := inDoc.ToRaw()
-		if eerr != nil {
-			return nil, mongoerr.Internal("encode graphLookup output: " + eerr.Error())
-		}
-		out = append(out, rb)
+		out = append(out, inDoc)
 	}
 	return out, nil
 }

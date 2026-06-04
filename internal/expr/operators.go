@@ -359,7 +359,7 @@ func (c *cmpExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	sign := value.Compare(l, r)
+	sign := compareForCtx(l, r, ctx)
 	switch {
 	case sign < 0:
 		sign = -1
@@ -370,6 +370,22 @@ func (c *cmpExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		return value.Int32(int32(sign)), nil
 	}
 	return value.Bool(cmpTruth(c.op, sign)), nil
+}
+
+func compareForCtx(l, r value.Value, ctx *EvalCtx) int {
+	if ctx != nil && ctx.SBEMissingBeforeMinKey {
+		_, lMissing := l.(value.Missing)
+		_, rMissing := r.(value.Missing)
+		_, lMinKey := l.(value.MinKey)
+		_, rMinKey := r.(value.MinKey)
+		switch {
+		case lMissing && rMinKey:
+			return -1
+		case lMinKey && rMissing:
+			return 1
+		}
+	}
+	return value.Compare(l, r)
 }
 
 func (c *cmpExpr) Optimize() (Expr, error) { return optFold(c, c.args) }
@@ -738,7 +754,11 @@ func (s *switchExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 		}
 	}
 	if s.def == nil {
-		return nil, mongoerr.New(mongoerr.CodeSwitchNoMatchNoDflt,
+		code := mongoerr.CodeSwitchNoMatchNoDflt
+		if ctx != nil && ctx.SBESwitchNoMatchCode {
+			code = mongoerr.CodeSwitchNoMatchSBE
+		}
+		return nil, mongoerr.New(code,
 			"$switch could not find a matching branch for an input, and no default was specified.")
 	}
 	return s.def.Eval(ctx)
