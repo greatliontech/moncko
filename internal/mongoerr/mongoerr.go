@@ -85,6 +85,9 @@ const (
 	CodeUnsetEmpty           Code = 31119 // $unset specification must have at least one field
 	CodeUnsetNonString       Code = 31120 // $unset array must contain only string values
 
+	// Update write path (oplog-diff builder — document_diff_serialization.cpp).
+	CodeUpdateDuplicateField Code = 7693400 // an update would write a (sub)document with duplicate field names
+
 	// $group + accumulators (document_source_group_base.cpp, accumulation_statement.cpp).
 	CodeGroupNotObject        Code = 15947   // a group's fields must be specified in an object
 	CodeGroupIdOnce           Code = 15948   // a group's _id may only be specified once

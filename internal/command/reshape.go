@@ -98,25 +98,33 @@ func (n *projNode) markComputed() bool {
 }
 
 // apply reshapes one document. Expressions evaluate against the original input (ctx.Root); the input
-// is never mutated (overlays go onto a clone or a fresh document).
+// is never mutated (overlays go onto a clone or a fresh document). The corpus has distinct field names
+// (duplicate field names are MongoDB-undefined behaviour — testing.md; the differential corpora avoid
+// them), so the mode differences are the contractual ones: inclusion builds a fresh output keeping the
+// included paths; exclusion clones and removes the excluded paths; addition clones and overlays the
+// computed fields.
 func (e *projExec) apply(in *value.Document) (*value.Document, error) {
-	ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
 	switch e.mode {
 	case modeInclusion:
 		out := value.NewDocument()
 		e.root.applyProjections(in, out, true)
 		if e.root.hasComputed {
+			ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
 			if err := e.root.applyExpressions(out, ctx); err != nil {
 				return nil, err
 			}
 		}
 		return out, nil
 	case modeExclusion:
+		// exclusion_projection_executor.h / $unset: each excluded field is REMOVED — its slot dropped
+		// (unlike a $set-to-missing tombstone, which keeps the field's slot). The difference is observable
+		// when a later pipeline stage re-adds the field: it appends at the end rather than reusing the slot.
 		out := in.Clone()
 		e.root.applyProjections(in, out, false)
 		return out, nil
 	default: // addition
 		out := in.Clone()
+		ctx := (&expr.EvalCtx{Root: in}).WithVars(e.vars)
 		if err := e.root.applyExpressions(out, ctx); err != nil {
 			return nil, err
 		}
@@ -127,7 +135,8 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 // applyProjections is the path phase (projection_node.cpp applyProjections): iterate the input fields
 // in order, keeping included leaves / recursing children (inclusion), or removing excluded leaves /
 // recursing children (exclusion). For inclusion, out starts empty; for exclusion, out is a clone of
-// the input, so unmentioned fields survive.
+// the input, so unmentioned fields survive. An excluded leaf is REMOVED (slot dropped); iterating every
+// input occurrence means each duplicate of the name is removed in turn, so the field is gone entirely.
 func (n *projNode) applyProjections(in *value.Document, out *value.Document, isIncl bool) {
 	for k, v := range in.All() {
 		switch {
@@ -135,7 +144,7 @@ func (n *projNode) applyProjections(in *value.Document, out *value.Document, isI
 			if isIncl {
 				out.Append(k, v)
 			} else {
-				out.Set(k, value.Missing{}) // tombstone — dropped by ToRaw
+				out.Remove(k) // remove this occurrence; the per-occurrence loop removes them all
 			}
 		case n.child[k] != nil:
 			out.Set(k, n.child[k].applyProjectionsToValue(v, isIncl))

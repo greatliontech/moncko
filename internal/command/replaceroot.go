@@ -52,6 +52,22 @@ func parseReplaceRoot(name string, spec bson.RawValue, vars *expr.Vars) (*replac
 	return &replaceRootStage{newRoot: e, ctxLabel: "'newRoot' expression ", vars: vars}, nil
 }
 
+// apply replaces one document's root with the newRoot expression's value (which must be a document).
+// It is the Document-level transform shared by stage (the aggregate-pipeline BSON-stream entry) and the
+// update pipeline, which chains stages as Documents (preserving tombstone slots — see updatepipeline.go).
+func (r *replaceRootStage) apply(doc *value.Document) (*value.Document, error) {
+	v, err := r.newRoot.Eval((&expr.EvalCtx{Root: doc}).WithVars(r.vars))
+	if err != nil {
+		return nil, err
+	}
+	nd, ok := v.(*value.Document)
+	if !ok {
+		return nil, mongoerr.Newf(mongoerr.CodeReplaceRootNonObject,
+			"%smust evaluate to an object, but resulting value was not an object", r.ctxLabel)
+	}
+	return nd, nil
+}
+
 func (r *replaceRootStage) stage(docs []bson.Raw) ([]bson.Raw, error) {
 	out := make([]bson.Raw, 0, len(docs))
 	for _, raw := range docs {
@@ -59,14 +75,9 @@ func (r *replaceRootStage) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, mongoerr.Internal("decode stored document: " + err.Error())
 		}
-		v, err := r.newRoot.Eval((&expr.EvalCtx{Root: doc}).WithVars(r.vars))
+		nd, err := r.apply(doc)
 		if err != nil {
 			return nil, err
-		}
-		nd, ok := v.(*value.Document)
-		if !ok {
-			return nil, mongoerr.Newf(mongoerr.CodeReplaceRootNonObject,
-				"%smust evaluate to an object, but resulting value was not an object", r.ctxLabel)
 		}
 		rb, err := nd.ToRaw()
 		if err != nil {

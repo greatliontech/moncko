@@ -65,8 +65,10 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 	var mkInsert func() (bson.Raw, error)
 	if hasUpdate {
 		// findAndModify's arrayFilters option is loud-unimplemented above, so no array filters are passed;
-		// a $[<id>] in the update then correctly errors (no filter found) and $[] still works.
-		upd, perr := update.Parse(req.Body.Lookup("update"), nil)
+		// a $[<id>] in the update then correctly errors (no filter found) and $[] still works. A nil
+		// pipeline builder keeps the array form loud-unimplemented here (findAndModify pipeline updates
+		// are wired separately from the update command).
+		upd, perr := update.Parse(req.Body.Lookup("update"), nil, nil)
 		if perr != nil {
 			return nil, perr
 		}

@@ -1,8 +1,8 @@
 // Package update is moncko's update AST (architecture §3): the modification language for the update
 // and findAndModify commands. An update argument (`u`) is one of three forms (mongo's UpdateType,
 // update_driver.h): an operator update ({$set:…,$inc:…} — the default), a replacement document (no
-// $-prefixed field), or an aggregation pipeline (an array — not yet implemented). Parsing is
-// validation; Apply mutates a value.Document. One Go type per operator, dispatched by a switch.
+// $-prefixed field), or an aggregation pipeline (an array). Parsing is validation; Apply mutates a
+// value.Document. One Go type per operator, dispatched by a switch.
 package update
 
 import (
@@ -32,13 +32,39 @@ type Update interface {
 	isUpdate()
 }
 
+// PipelineApplier runs a compiled pipeline-style update against one document, returning the single
+// transformed document. The command layer supplies the implementation — it owns the aggregation stage
+// executors, so the update package stays free of the pipeline engine (mongo's PipelineExecutor,
+// pipeline_executor.cpp).
+type PipelineApplier interface {
+	ApplyPipeline(doc *value.Document) (*value.Document, error)
+}
+
+// PipelineBuilder compiles the array form of an update (`u`) into a PipelineApplier, validating that
+// every stage is allowed within an update (only $addFields/$set, $project/$unset, $replaceRoot/
+// $replaceWith). The command layer injects it into Parse; a nil builder loud-fails the array form
+// (the seam by which a caller that does not support pipeline updates keeps rejecting them).
+type PipelineBuilder func(spec bson.RawValue) (PipelineApplier, error)
+
 // Parse compiles the update argument with its declared array filters (nil when none). An array is a
-// pipeline update (unimplemented-loud); an object whose first field starts with '$' is an operator
-// update; any other object is a replacement.
-func Parse(rv bson.RawValue, filters arrayFilterSet) (Update, error) {
+// pipeline update (compiled by buildPipeline, or loud-fail if it is nil); an object whose first field
+// starts with '$' is an operator update; any other object is a replacement.
+func Parse(rv bson.RawValue, filters arrayFilterSet, buildPipeline PipelineBuilder) (Update, error) {
 	switch rv.Type {
 	case bson.TypeArray:
-		return nil, mongoerr.Unimplemented("pipeline-style update")
+		if buildPipeline == nil {
+			return nil, mongoerr.Unimplemented("pipeline-style update")
+		}
+		// A pipeline update uses no array filters (it has no $[<id>] paths), so any declared filter is
+		// unused — mongod rejects that, exactly as for a replacement.
+		for id := range filters {
+			return nil, unusedFilterErr(id)
+		}
+		applier, err := buildPipeline(rv)
+		if err != nil {
+			return nil, err
+		}
+		return &pipelineUpdate{applier: applier}, nil
 	case bson.TypeEmbeddedDocument:
 		doc, _ := rv.DocumentOK()
 		return parseObject(bson.Raw(doc), filters)
@@ -194,4 +220,102 @@ func (r *replacement) Apply(doc *value.Document, _ bool, _ string) (bool, error)
 		return false, err
 	}
 	return !bytes.Equal(before, after), nil
+}
+
+// --- pipeline-style update ---
+
+// pipelineUpdate is the aggregation-pipeline form of `u` (mongo's UpdateType::kPipeline): the matched
+// (or upsert-seed) document is run through the pipeline and replaced by the single output document. It
+// is not a replacement (multi:true is allowed) and uses no positional $.
+type pipelineUpdate struct{ applier PipelineApplier }
+
+func (*pipelineUpdate) isUpdate()           {}
+func (*pipelineUpdate) IsReplacement() bool { return false }
+func (*pipelineUpdate) IsPositional() bool  { return false }
+
+// Apply runs doc through the pipeline and replaces it with the output, preserving _id per mongod's
+// ObjectReplaceExecutor (object_replace_executor.cpp): the original _id is kept when the output omits
+// it, and an output that alters _id is rejected (the immutable-_id rule). Top-level $-prefixed fields
+// are permitted (allowTopLevelDollarPrefixedFields).
+//
+// The "modified" flag follows mongod's ObjectReplaceExecutor noop rule (object_replace_executor.cpp +
+// the mutablebson damage toggle in update_stage.cpp), checked against the raw PIPELINE OUTPUT before _id
+// reconciliation: the update is a noop iff the output is binaryEqual to the original, OR the replace
+// removes and inserts nothing — which arises only when the original has no field besides _id and the
+// output is empty ({}), so the kept _id is the whole document and nothing changes. Otherwise it is
+// modified — even a remove-then-reinsert that reproduces the original bytes counts (mutablebson records
+// the rewrite), e.g. {$replaceWith:{a,b}} that restates the existing fields. _id reconciliation does not
+// change this: a pipeline that drops _id while leaving other fields still modifies the document.
+func (p *pipelineUpdate) Apply(doc *value.Document, _ bool, _ string) (bool, error) {
+	before, err := doc.ToRaw()
+	if err != nil {
+		return false, err
+	}
+	origID, hadID := doc.Get("_id")
+	origHasNonID := docHasNonIDField(doc) // captured clean: ApplyPipeline may collapse-mutate shared sub-docs
+	out, err := p.applier.ApplyPipeline(doc)
+	if err != nil {
+		return false, err
+	}
+	outRaw, err := out.ToRaw()
+	if err != nil {
+		return false, err
+	}
+	// outRaw is the raw transformed document (before withID). len == emptyDocBSONSize ⟺ it has no field
+	// to insert, so the replace inserts nothing; combined with no original field to remove (only _id), the
+	// remove/insert sequence is empty and mongod's mutablebson reports no change.
+	modified := !bytes.Equal(before, outRaw) && (origHasNonID || len(outRaw) > emptyDocBSONSize)
+	// mongod tests for _id on the SERIALIZED output (transformedDoc.hasField): a tombstoned _id (e.g.
+	// {$project:{_id:0}}, which keeps the field slot as Missing) is dropped by ToRaw and so counts as
+	// "no _id" — the original _id is then kept. Get returns a tombstone as present, so check for a LIVE
+	// value, not mere presence.
+	newID, hasNewID := out.Get("_id")
+	if hasNewID && !value.IsMissing(newID) {
+		if hadID && value.Compare(newID, origID) != 0 {
+			return false, mongoerr.New(mongoerr.CodeImmutableField,
+				"Performing an update on the path '_id' would modify the immutable field '_id'")
+		}
+	} else if hadID {
+		out = withID(out, origID) // the output dropped _id → keep the original (mongod keeps it in place, first)
+	}
+	// A non-noop update whose oplog diff would record a field name twice is rejected (mongod's diff
+	// builder, 7693400) — computed against the post-replace image, only when modified (mongod computes
+	// the diff only for a non-noop update generating an oplog entry). No stage mutates its input, so doc
+	// is still the original pre-image here.
+	if modified {
+		if name, dup := value.UpdateProducesDuplicate(doc, out); dup {
+			return false, mongoerr.Newf(mongoerr.CodeUpdateDuplicateField,
+				"Document already has a field named '%s'", name)
+		}
+	}
+	*doc = *out
+	return modified, nil
+}
+
+// emptyDocBSONSize is the byte length of an empty BSON document: int32 length (4) + the 0x00 terminator.
+const emptyDocBSONSize = 5
+
+// docHasNonIDField reports whether d carries a live (non-tombstone) field other than _id — i.e. whether
+// a whole-document replace would have anything besides _id to remove.
+func docHasNonIDField(d *value.Document) bool {
+	for k, v := range d.All() {
+		if k != "_id" && !value.IsMissing(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// withID returns out with id as a leading _id field (mongod's ObjectReplaceExecutor keeps the original
+// _id in its original — first — position when the replacement omits one). Any _id already in out is
+// dropped first; the caller only invokes this when out has no _id.
+func withID(out *value.Document, id value.Value) *value.Document {
+	d := value.NewDocument()
+	d.Append("_id", id)
+	for k, v := range out.All() {
+		if k != "_id" {
+			d.Append(k, v)
+		}
+	}
+	return d
 }

@@ -21,6 +21,14 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Pipeline-update lite parse (mongod's LiteParsedPipeline at command parse): an unrecognized stage
+	// name in any pipeline `u` fails the whole command (UnknownStage) before any statement executes. The
+	// allow-check (a known-but-disallowed stage) is a per-statement writeError, raised in applyUpdate.
+	for _, st := range stmts {
+		if err := liteParseUpdatePipeline(st.u); err != nil {
+			return nil, err
+		}
+	}
 	ordered := boolDefault(req.Body, "ordered", true)
 	n, nModified := 0, 0
 	var werrs, upserted bson.A
@@ -111,7 +119,11 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 	if err != nil {
 		return store.UpdateResult{}, toCommandError(err)
 	}
-	upd, err := update.Parse(st.u, filters)
+	db, _, _ := strings.Cut(ns, ".")
+	buildPipeline := func(spec bson.RawValue) (update.PipelineApplier, error) {
+		return d.buildUpdatePipeline(db, spec)
+	}
+	upd, err := update.Parse(st.u, filters, buildPipeline)
 	if err != nil {
 		return store.UpdateResult{}, toCommandError(err)
 	}

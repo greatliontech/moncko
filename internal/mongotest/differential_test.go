@@ -1537,7 +1537,7 @@ func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
 // seedUpdateCompareIn runs one generated update against a reused, freshly-cleared collection on both
 // backends and asserts the full outcome (command/write-error parity, n/nModified/upserted) AND the
 // resulting collection match.
-func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter, u bson.D, multi, upsert bool) {
+func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, u any, multi, upsert bool) {
 	t.Helper()
 	clearColl(t, b, coll)
 	insertBoth(t, b, coll, docs)
@@ -1614,6 +1614,223 @@ func TestDiffUpdateRapid(t *testing.T) {
 		}
 		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
 	})
+}
+
+// --- pipeline-style update generator (U: the array form of `u`). The allowed transformation stages
+// over the corpus fields, plus the occasional disallowed/unknown stage (InvalidOptions / UnknownStage
+// error parity). Stage contents stay well-formed (genExpr is total), so the only errors are the
+// deliberate not-allowed/unknown ones; _id is left to the dedicated immutability test below. ---
+
+func genUpdatePipelineStage(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 8).Draw(t, "pstage") {
+	case 0, 1: // $set / $addFields: 1-2 computed fields
+		name := rapid.SampledFrom([]string{"$set", "$addFields"}).Draw(t, "psetname")
+		body := bD()
+		for range rapid.IntRange(1, 2).Draw(t, "pnset") {
+			body = append(body, bE(rapid.SampledFrom([]string{"a", "b", "c", "a.x", "b.y", "d"}).Draw(t, "psetf"), genExpr(t, 2, nil)))
+		}
+		return bD(bE(name, body))
+	case 2: // $unset (string or array form)
+		if rapid.Bool().Draw(t, "punsetarr") {
+			k := rapid.IntRange(1, 2).Draw(t, "punsetn")
+			arr := make(bson.A, k)
+			for i := range arr {
+				arr[i] = rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "punsetf")
+			}
+			return bD(bE("$unset", arr))
+		}
+		return bD(bE("$unset", rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "punsetf1")))
+	case 3: // $project: pure inclusion (+ optional _id:0) or pure exclusion — never mixed
+		fields := rapid.SampledFrom([][]string{{"a"}, {"a", "b"}, {"b", "c"}, {"a", "c"}}).Draw(t, "pprojfs")
+		body := bD()
+		if rapid.Bool().Draw(t, "pprojinc") {
+			for _, f := range fields {
+				body = append(body, bE(f, 1))
+			}
+			if rapid.Bool().Draw(t, "pprojid0") {
+				body = append(body, bE("_id", 0))
+			}
+		} else {
+			for _, f := range fields {
+				body = append(body, bE(f, 0))
+			}
+		}
+		return bD(bE("$project", body))
+	case 4, 5: // $replaceWith / $replaceRoot with a document-valued newRoot ($$ROOT or an object literal)
+		var newRoot any
+		if rapid.Bool().Draw(t, "preplroot") {
+			newRoot = "$$ROOT"
+		} else {
+			doc := bD()
+			for _, f := range []string{"a", "k", "n"} {
+				if rapid.Bool().Draw(t, "preplhas_"+f) {
+					doc = append(doc, bE(f, genExpr(t, 1, nil)))
+				}
+			}
+			newRoot = doc
+		}
+		if rapid.Bool().Draw(t, "preplwith") {
+			return bD(bE("$replaceWith", newRoot))
+		}
+		return bD(bE("$replaceRoot", bD(bE("newRoot", newRoot))))
+	case 6: // a known-but-disallowed stage → InvalidOptions writeError (well-formed content)
+		return rapid.SampledFrom([]bson.D{
+			bD(bE("$match", bD(bE("a", 1)))),
+			bD(bE("$sort", bD(bE("a", 1)))),
+			bD(bE("$limit", 1)),
+			bD(bE("$skip", 1)),
+			bD(bE("$group", bD(bE("_id", "$a")))),
+			bD(bE("$count", "cnt")),
+			bD(bE("$unwind", "$a")),
+		}).Draw(t, "pdisallowed")
+	default: // an unrecognized stage → UnknownStage command error
+		return bD(bE("$nosuchstage", 1))
+	}
+}
+
+// genUpdatePipeline draws a pipeline-style update: 1-3 stages as the array form of `u`.
+func genUpdatePipeline(t *rapid.T) bson.A {
+	n := rapid.IntRange(1, 3).Draw(t, "pn")
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = genUpdatePipelineStage(t)
+	}
+	return a
+}
+
+// TestDiffUpdatePipelineRapid: random pipeline-style updates over random corpora must agree with the
+// oracle on result counts, the write-error code (the not-allowed/unknown stages), and the resulting
+// collection. Mirrors TestDiffUpdateRapid's filter/multi/upsert structure (an _id-pinned upsert keeps
+// an inserted document's _id deterministic).
+//
+// The corpus is the DISTINCT-key genReshapeDoc, not genExprDoc: a pipeline update is a reshape, and a
+// reshape over a document with duplicate field names is MongoDB-undefined behaviour (see genReshapeValue;
+// duplicate field names are unsupported, and the server's result there depends on its internal mutablebson
+// modification path rather than the document semantics — two pipelines with identical output documents can
+// produce different stored results). The reshape differential already stays clear of that corner; this one
+// follows suit so it tests the contractual update semantics, not the undefined dup-key behaviour.
+func TestDiffUpdatePipelineRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		u := genUpdatePipeline(t)
+		var filter bson.D
+		var multi, upsert bool
+		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
+			filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid")))
+			upsert = true
+		} else {
+			filter = genFilter(t, 3)
+			multi = rapid.Bool().Draw(t, "multi")
+		}
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, upsert)
+	})
+}
+
+// TestDiffUpdatePipelineIdImmutable pins the _id rules of a pipeline-style update (object_replace_
+// executor.cpp): the original _id is kept when the output omits it, restated _id (same value) is a
+// noop, and an output that alters _id is rejected with ImmutableField. A single-document, _id-pinned
+// filter keeps it deterministic (no multi-update ordering). Each case asserts full outcome + error-code
+// parity against the oracle.
+func TestDiffUpdatePipelineIdImmutable(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(7))
+		d.Set("b", value.Str("s"))
+		raw, _ := d.ToRaw()
+		return raw
+	}()
+	cases := map[string]bson.A{
+		"keep_id_replaceWith": {bD(bE("$replaceWith", bD(bE("x", int32(1)))))},
+		"keep_id_projectId0":  {bD(bE("$project", bD(bE("a", 1), bE("_id", 0))))},
+		"noop_set_id_self":    {bD(bE("$set", bD(bE("_id", "$_id"))))},
+		"alter_id_set":        {bD(bE("$set", bD(bE("_id", int32(999)))))},
+		"alter_id_replace":    {bD(bE("$replaceWith", bD(bE("_id", int32(5)), bE("a", int32(7)))))},
+		"set_id_same_value":   {bD(bE("$set", bD(bE("_id", int32(0)))))},
+	}
+	for name, u := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedUpdateCompareIn(t, b, coll, []bson.Raw{doc}, bD(bE("_id", int32(0))), u, false, false)
+		})
+	}
+}
+
+// TestDiffUpdatePipelineBadStage pins the error channel + code for a pipeline update with a stage that
+// is not allowed within an update (known-but-disallowed → InvalidOptions) or unrecognized
+// (→ UnknownStage). The channel (top-level command error vs per-statement writeError) must match the
+// oracle.
+func TestDiffUpdatePipelineBadStage(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		d.Set("a", value.Int32(7))
+		raw, _ := d.ToRaw()
+		return raw
+	}()
+	cases := map[string]bson.A{
+		"disallowed_match":      {bD(bE("$match", bD(bE("a", 1))))},
+		"disallowed_group":      {bD(bE("$group", bD(bE("_id", "$a"))))},
+		"disallowed_after_set":  {bD(bE("$set", bD(bE("a", 1)))), bD(bE("$sort", bD(bE("a", 1))))},
+		"unknown_stage":         {bD(bE("$nosuchstage", 1))},
+		"unknown_after_set":     {bD(bE("$set", bD(bE("a", 1)))), bD(bE("$nosuchstage", 1))},
+		"unknown_before_match":  {bD(bE("$nosuchstage", 1)), bD(bE("$match", bD(bE("a", 1))))},
+		"disallowed_before_unk": {bD(bE("$match", bD(bE("a", 1)))), bD(bE("$nosuchstage", 1))},
+	}
+	for name, u := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedUpdateCompareIn(t, b, coll, []bson.Raw{doc}, bD(bE("_id", int32(0))), u, false, false)
+		})
+	}
+}
+
+// TestDiffUpdatePipelineDupField pins the oplog-diff duplicate-field rejection (7693400,
+// document_diff_serialization.cpp DocumentSubDiffNode::addChild, the SERVER-76934 fix): a pipeline
+// update whose output document carries a duplicate field name at one level cannot be expressed as a v2
+// delta and is rejected. The corpus stays distinct-key (duplicate field names in the INPUT are
+// MongoDB-undefined — see TestDiffUpdatePipelineRapid); the duplicate is introduced only in the OUTPUT,
+// via a $literal object (a bare object literal cannot carry duplicate keys), which is the well-defined
+// case mongod's own pipeline_executor_test.cpp covers. Each case asserts error-code parity against the
+// oracle. dupK is a duplicate-key object built field-by-field (bson.D keeps both entries).
+func TestDiffUpdatePipelineDupField(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	pad := "largeValueString" // padding so the sub-document is large enough that mongod keeps the recursed sub-diff
+	doc := func() bson.Raw {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(0))
+		k := value.NewDocument()
+		k.Set("c", value.Int32(1))
+		k.Set("paddingField", value.Str(pad))
+		d.Set("k", k)
+		raw, _ := d.ToRaw()
+		return raw
+	}()
+	dupK := bD(bE("c", int32(4)), bE("c", int32(5)), bE("paddingField", pad)) // {c:4, c:5, padding}
+	cases := map[string]bson.A{
+		"set_subdoc_dup":       {bD(bE("$set", bD(bE("k", bD(bE("$literal", dupK))))))},
+		"replaceWith_subdoc":   {bD(bE("$replaceWith", bD(bE("$literal", bD(bE("_id", int32(0)), bE("k", dupK))))))},
+		"replaceWith_toplevel": {bD(bE("$replaceWith", bD(bE("$literal", bD(bE("_id", int32(0)), bE("d", int32(4)), bE("d", int32(5)))))))},
+		"set_subdoc_dup_small": {bD(bE("$set", bD(bE("k", bD(bE("$literal", bD(bE("c", int32(4)), bE("c", int32(5)))))))))},
+	}
+	for name, u := range cases {
+		t.Run(name, func(t *testing.T) {
+			seedUpdateCompareIn(t, b, coll, []bson.Raw{doc}, bD(bE("_id", int32(0))), u, false, false)
+		})
+	}
 }
 
 // --- rapid matcher generator (architecture §5.3): a filter over the corpus fields, spanning the
