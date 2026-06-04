@@ -62,8 +62,8 @@ type windowOutput struct {
 	shiftDefault value.Value
 	nacc         *groupAcc
 	pcts         []float64 // $percentile/$median requested percentiles (in [0,1]); $median is [0.5]
-	alpha        float64   // $expMovingAvg smoothing factor (N form: 2/(N+1); alpha form: the value)
-	unitMillis   int64     // $integral/$derivative time-unit scale in ms (0 = no unit)
+	alpha        value.Decimal
+	unitMillis   int64 // $integral/$derivative time-unit scale in ms (0 = no unit)
 }
 
 type windowOpKind int
@@ -548,10 +548,8 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (win
 // one field (the $expMovingAvg object — so a 'window' field is rejected: the bounds are always fixed
 // [unbounded, current]); the sub-object must have exactly two fields, 'input' and one of 'N'/'alpha'; and
 // an explicit sortBy is required (any). 'N' must be a positive integer (alpha = 2/(N+1)); 'alpha' must be
-// a number strictly in (0, 1). All malformed shapes are FailedToParse. The smoothing factor is held as a
-// float64 — mongod computes the recurrence in Decimal128 and rounds the result to double, so a float64
-// EMA differs only in the low bits (compared with a relative tolerance), and a decimal input (which would
-// keep mongod's result in Decimal128) is deferred at runtime.
+// a number strictly in (0, 1). All malformed shapes are FailedToParse. Mongod carries the recurrence in
+// Decimal128 and returns Decimal128 once any decimal input has appeared; otherwise it returns toDouble().
 func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	notObj := mongoerr.New(mongoerr.CodeFailedToParse, "$expMovingAvg must have exactly one argument that is an object")
 	if len(elems) != 1 {
@@ -585,7 +583,7 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (w
 	if err != nil {
 		return windowOutput{}, err
 	}
-	var alpha float64
+	var alpha value.Decimal
 	switch {
 	case haveN:
 		nv := decodeOrMissing(nRV)
@@ -600,17 +598,21 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (w
 		if n <= 0 {
 			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'N' must be greater than zero")
 		}
-		alpha = 2.0 / (float64(n) + 1.0)
+		den := value.DecimalAdd(value.DecimalFromInt64(n), value.DecimalFromInt64(1))
+		var zero bool
+		alpha, zero = value.DecimalDiv(value.DecimalFromInt64(2), den)
+		if zero {
+			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'N' must be greater than zero")
+		}
 	case haveAlpha:
 		av := decodeOrMissing(alphaRV)
 		if !value.IsNumeric(av) {
 			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'alpha' must be a number")
 		}
-		a := value.CoerceToDouble(av)
-		if !(a > 0 && a < 1) {
+		alpha = value.DecimalFromNumeric(av)
+		if value.Compare(alpha, value.DecimalZero()) <= 0 || value.Compare(alpha, value.DecimalFromInt64(1)) >= 0 {
 			return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "'alpha' must be between 0 and 1 (exclusive)")
 		}
-		alpha = a
 	default:
 		return windowOutput{}, mongoerr.New(mongoerr.CodeFailedToParse, "Got unrecognized field in $expMovingAvg")
 	}
@@ -1514,36 +1516,37 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 }
 
 // windowExpMovingAvg computes $expMovingAvg (accumulator_exp_moving_avg.cpp): the exponential moving
-// average over the [unbounded, current] window, i.e. the recurrence applied incrementally over the
-// numeric inputs in partition (sorted) order — result₀ = x₀, resultⱼ = xⱼ·alpha + resultⱼ₋₁·(1-alpha) —
-// with non-numeric inputs skipped and a document whose prefix has no numeric value yielding null. mongod
-// carries the running value in Decimal128 and returns result.toDouble() for non-decimal inputs; moncko
-// replays the recurrence in float64, so the result differs only in the low bits and is compared with a
-// relative tolerance (compareResultsApprox) — the first (init) value is byte-exact. A decimal input would
-// keep mongod's result in Decimal128, which the float64 path cannot reproduce, so it loud-fails rather
-// than silently approximating a Decimal128 recurrence.
-func windowExpMovingAvg(in []value.Value, alpha float64) ([]value.Value, error) {
+// average over the [unbounded, current] window, i.e. the recurrence applied incrementally over the numeric
+// inputs in partition (sorted) order — result₀ = x₀, resultⱼ = xⱼ·alpha + resultⱼ₋₁·(1-alpha) — with
+// non-numeric inputs skipped and a document whose prefix has no numeric value yielding null. Mongod carries
+// the running value in Decimal128; it returns result.toDouble() until a Decimal128 input has appeared, then
+// returns the Decimal128 state directly.
+func windowExpMovingAvg(in []value.Value, alpha value.Decimal) ([]value.Value, error) {
 	m := len(in)
 	r := make([]value.Value, m)
-	var ema float64
+	ema := value.DecimalZero()
+	oneMinusAlpha := value.DecimalSub(value.DecimalFromInt64(1), alpha)
 	init := false
+	decimalSeen := false
 	for j := 0; j < m; j++ {
 		v := in[j]
 		if value.IsNumeric(v) {
 			if _, ok := v.(value.Decimal); ok {
-				return nil, mongoerr.Unimplemented("$setWindowFields $expMovingAvg over a decimal window value")
+				decimalSeen = true
 			}
-			f := value.CoerceToDouble(v)
+			d := value.DecimalFromNumeric(v)
 			if !init {
-				ema, init = f, true
+				ema, init = d, true
 			} else {
-				ema = f*alpha + ema*(1-alpha)
+				ema = value.DecimalAdd(value.DecimalMul(d, alpha), value.DecimalMul(ema, oneMinusAlpha))
 			}
 		}
 		if !init {
 			r[j] = value.Null{}
+		} else if decimalSeen {
+			r[j] = ema
 		} else {
-			r[j] = value.Double(ema)
+			r[j] = value.Double(value.CoerceToDouble(ema))
 		}
 	}
 	return r, nil
@@ -1840,9 +1843,8 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 // and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
 // value (6050106), and the sortBy type may not switch between numeric and date within a partition
 // (TypeMismatch). The interpolated result is irrational, so the differential compares it with a relative
-// tolerance (compareResultsApprox); known points are byte-exact. Decimal fill/sortBy values would require
-// Decimal128 interpolation rather than the float64 path, so they loud-fail instead of silently
-// approximating.
+// tolerance (compareResultsApprox); known points are byte-exact. When any arithmetic operand is Decimal128,
+// the same expression arithmetic promotes the interpolated result to Decimal128.
 func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
 	fill := make([]value.Value, m)
@@ -1881,15 +1883,6 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 				return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Conflicting sort value types, previously received type %s, but found %s", valTypeName(prevSort), valTypeName(sv))
 			}
 		}
-		// Decimal fill/sortBy is deferred (mongod would interpolate in Decimal128; moncko's float64
-		// interpolation would silently diverge in type) — loud-fail rather than silently approximate.
-		// Checked after the real validation so a mongod-reported error (6050106 / type conflict) wins.
-		if _, ok := fv.(value.Decimal); ok {
-			return nil, mongoerr.Unimplemented("$setWindowFields $linearFill over a decimal value")
-		}
-		if _, ok := sv.(value.Decimal); ok {
-			return nil, mongoerr.Unimplemented("$setWindowFields $linearFill over a decimal sortBy value")
-		}
 		prevSort, havePrev = sv, true
 	}
 	r := make([]value.Value, m)
@@ -1915,7 +1908,7 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 			r[j] = value.Null{} // trailing null: no following known point
 			continue
 		}
-		r[j] = value.Double(linearFillInterpolate(sortv[lastKnown], fill[lastKnown], sortv[next], fill[next], sortv[j]))
+		r[j] = linearFillInterpolate(sortv[lastKnown], fill[lastKnown], sortv[next], fill[next], sortv[j])
 	}
 	return r, nil
 }
@@ -1931,12 +1924,21 @@ func numOrDateFloat(v value.Value) float64 {
 	return value.CoerceToDouble(v)
 }
 
-// linearFillInterpolate evaluates y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)) in float64 (the irrational
-// result is approx-compared). X2 != X1 is guaranteed by the no-repeated-sort-value check.
-func linearFillInterpolate(x1, y1, x2, y2, x value.Value) float64 {
-	X1, X2, X := numOrDateFloat(x1), numOrDateFloat(x2), numOrDateFloat(x)
-	Y1, Y2 := value.CoerceToDouble(y1), value.CoerceToDouble(y2)
-	return Y1 + (X-X1)*((Y2-Y1)/(X2-X1))
+// linearFillInterpolate evaluates y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)) with the same Value arithmetic
+// operators mongod calls. X2 != X1 is guaranteed by the no-repeated-sort-value check.
+func linearFillInterpolate(x1, y1, x2, y2, x value.Value) value.Value {
+	xOff := linearFillSub(x, x1)
+	yDiff := value.SubtractNumeric(y2, y1)
+	xDiff := linearFillSub(x2, x1)
+	slope, _ := value.DivideNumeric(yDiff, xDiff)
+	return value.AddNumeric([]value.Value{y1, value.MultiplyNumeric([]value.Value{xOff, slope})})
+}
+
+func linearFillSub(a, b value.Value) value.Value {
+	if ad, ok := a.(value.Datetime); ok {
+		return value.Int64(int64(ad) - int64(b.(value.Datetime)))
+	}
+	return value.SubtractNumeric(a, b)
 }
 
 // isDateValue reports whether v is a BSON Date (the only sortBy type $linearFill accepts besides numerics

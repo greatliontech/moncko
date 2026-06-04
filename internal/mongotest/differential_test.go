@@ -7845,6 +7845,72 @@ func TestDiffWindowLinearFill(t *testing.T) {
 	})
 }
 
+func windowLinearFillDecimalDoc(id int, s value.Value, val value.Value, hasVal bool) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("s", s)
+	if hasVal {
+		d.Set("val", val)
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// TestDiffWindowLinearFillDecimal pins the Decimal128 path in $linearFill. Mongod evaluates the
+// interpolation formula through ordinary expression arithmetic, so a decimal fill value or decimal sortBy
+// value promotes the interpolated result to Decimal128 and must compare byte-exactly.
+func TestDiffWindowLinearFillDecimal(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	cases := []struct {
+		name string
+		docs []bson.Raw
+	}{
+		{"decimal fill", []bson.Raw{
+			windowLinearFillDecimalDoc(0, value.Int32(0), dmDec("1.00"), true),
+			windowLinearFillDecimalDoc(1, value.Int32(1), value.Null{}, true),
+			windowLinearFillDecimalDoc(2, value.Int32(2), dmDec("3.00"), true),
+		}},
+		{"decimal sort", []bson.Raw{
+			windowLinearFillDecimalDoc(0, dmDec("0.0"), value.Int32(1), true),
+			windowLinearFillDecimalDoc(1, dmDec("0.5"), value.Null{}, true),
+			windowLinearFillDecimalDoc(2, dmDec("1.0"), value.Int32(3), true),
+		}},
+		{"decimal fill date sort", []bson.Raw{
+			windowLinearFillDecimalDoc(0, value.Datetime(0), dmDec("1.00"), true),
+			windowLinearFillDecimalDoc(1, value.Datetime(86400000), value.Null{}, true),
+			windowLinearFillDecimalDoc(2, value.Datetime(2*86400000), dmDec("3.00"), true),
+		}},
+		{"decimal fill and sort", []bson.Raw{
+			windowLinearFillDecimalDoc(0, dmDec("0.00"), dmDec("-1.50"), true),
+			windowLinearFillDecimalDoc(1, dmDec("0.25"), value.Null{}, true),
+			windowLinearFillDecimalDoc(2, dmDec("1.00"), dmDec("2.50"), true),
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, coll)
+			insertBoth(t, b, coll, c.docs)
+			cmd := bD(
+				bE("aggregate", coll),
+				bE("pipeline", bson.A{
+					bD(bE("$setWindowFields", bD(
+						bE("sortBy", bD(bE("s", 1))),
+						bE("output", bD(bE("filled", bD(bE("$linearFill", "$val"))))),
+					))),
+					bD(bE("$sort", bD(bE("_id", 1)))),
+				}),
+				bE("cursor", bD()),
+			)
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
+}
+
 // --- $fill (desugar to $setWindowFields + $addFields) ---
 
 // genFillNumeric draws a numeric-or-nullish fill field within the exactly-representable-double regime
@@ -8558,6 +8624,71 @@ func TestDiffWindowExpMovingAvg(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
 	})
+}
+
+func windowExpMovingAvgDecimalDoc(id int, x value.Value, hasX bool) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(0))
+	d.Set("s", value.Int32(int32(id)))
+	if hasX {
+		d.Set("x", x)
+	}
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func bsonDecimal(s string) bson.Decimal128 {
+	d := dmDec(s).(value.Decimal)
+	return bson.NewDecimal128(d.H, d.L)
+}
+
+// TestDiffWindowExpMovingAvgDecimal pins $expMovingAvg's Decimal128 recurrence and result typing: mongod
+// returns doubles until a decimal input has appeared in the prefix, then returns Decimal128 results.
+func TestDiffWindowExpMovingAvgDecimal(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	cases := []struct {
+		name string
+		docs []bson.Raw
+		arg  bson.D
+	}{
+		{"decimal appears after ints", []bson.Raw{
+			windowExpMovingAvgDecimalDoc(0, value.Int32(1), true),
+			windowExpMovingAvgDecimalDoc(1, value.Int32(3), true),
+			windowExpMovingAvgDecimalDoc(2, dmDec("5.0"), true),
+			windowExpMovingAvgDecimalDoc(3, value.Null{}, true),
+			windowExpMovingAvgDecimalDoc(4, value.Int64(7), true),
+		}, bD(bE("input", "$x"), bE("N", 3))},
+		{"decimal alpha", []bson.Raw{
+			windowExpMovingAvgDecimalDoc(0, dmDec("1.00"), true),
+			windowExpMovingAvgDecimalDoc(1, value.Int64(3), true),
+			windowExpMovingAvgDecimalDoc(2, dmDec("5.00"), true),
+			windowExpMovingAvgDecimalDoc(3, value.Int32(9), true),
+		}, bD(bE("input", "$x"), bE("alpha", bsonDecimal("0.25")))},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearColl(t, b, coll)
+			insertBoth(t, b, coll, c.docs)
+			cmd := bD(
+				bE("aggregate", coll),
+				bE("pipeline", bson.A{
+					bD(bE("$setWindowFields", bD(
+						bE("sortBy", bD(bE("s", 1))),
+						bE("output", bD(bE("ema", bD(bE("$expMovingAvg", c.arg))))),
+					))),
+					bD(bE("$sort", bD(bE("_id", 1)))),
+				}),
+				bE("cursor", bD()),
+			)
+			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		})
+	}
 }
 
 // --- $setWindowFields $integral / $derivative (trapezoidal integral, endpoint slope) ---

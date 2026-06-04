@@ -63,6 +63,12 @@ func decConst(s string) Decimal {
 
 func DecimalZero() Decimal { return decimalZero }
 
+func DecimalFromInt64(n int64) Decimal { return fromEric(numToEric(Int64(n))) }
+
+// DecimalFromNumeric coerces any numeric value to Decimal128, matching mongod's decimal coercion: int/long
+// exact, double at 15 significant digits, and Decimal128 unchanged.
+func DecimalFromNumeric(v Value) Decimal { return coerceDecimal(v) }
+
 func DecimalNaN() Decimal { return decConst("NaN") }
 
 func DecimalInf(sign int) Decimal {
@@ -73,6 +79,18 @@ func DecimalInf(sign int) Decimal {
 }
 
 func DecimalAdd(a, b Decimal) Decimal { return decBinAdd(a, b).(Decimal) }
+
+func DecimalSub(a, b Decimal) Decimal { return decBinSub(a, b).(Decimal) }
+
+func DecimalMul(a, b Decimal) Decimal { return decBinMul(a, b).(Decimal) }
+
+func DecimalDiv(a, b Decimal) (Decimal, bool) {
+	out, zero := decBinDiv(a, b)
+	if zero {
+		return Decimal{}, true
+	}
+	return out.(Decimal), false
+}
 
 func DecimalNeg(d Decimal) Decimal { return decBinSub(decimalZero, d).(Decimal) }
 
