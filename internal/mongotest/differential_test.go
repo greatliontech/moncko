@@ -1656,6 +1656,44 @@ func genInArray(t *rapid.T) bson.A {
 	return a
 }
 
+// genElemValueBody builds a $elemMatch value-form body — operators applied directly to each array
+// element. Spans comparisons plus the per-element forms $exists and $not (object body, multi-op body,
+// and regex literal), occasionally ANDing a comparison with one of them (distinct keys) to exercise
+// the per-element conjunction.
+func genElemValueBody(t *rapid.T) bson.D {
+	pred := func() bson.E {
+		switch rapid.IntRange(0, 5).Draw(t, "emvkind") {
+		case 0:
+			op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq", "$ne"}).Draw(t, "emvcmp")
+			return bE(op, genConst(t))
+		case 1:
+			return bE("$exists", rapid.Bool().Draw(t, "emvexists"))
+		case 2:
+			op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq"}).Draw(t, "emvnotop")
+			return bE("$not", bD(bE(op, genConst(t)))) // $not: {$op: c} per element
+		case 3:
+			// $not with a two-operator body → NOT(AND(...)) per element.
+			return bE("$not", bD(
+				bE("$gte", genConst(t)),
+				bE("$lte", genConst(t))))
+		case 4:
+			return bE("$not", genRegexLiteral(t)) // $not: /re/ per element
+		default:
+			return bE("$regex", rapid.SampledFrom(matcherRegexPatterns).Draw(t, "emvre"))
+		}
+	}
+	if rapid.Bool().Draw(t, "emvcombo") {
+		// A comparison ANDed with $exists or $not — guaranteed-distinct keys.
+		cmp := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte"}).Draw(t, "emvcombocmp")
+		if rapid.Bool().Draw(t, "emvcomboexists") {
+			return bD(bE(cmp, genConst(t)), bE("$exists", rapid.Bool().Draw(t, "emvcomboex")))
+		}
+		nop := rapid.SampledFrom([]string{"$gt", "$lt", "$eq"}).Draw(t, "emvcombonot")
+		return bD(bE(cmp, genConst(t)), bE("$not", bD(bE(nop, genConst(t)))))
+	}
+	return bD(pred())
+}
+
 // genFieldPredicate generates the right-hand side of a {field: …} clause: an equality value or one of
 // the path/array operators.
 func genFieldPredicate(t *rapid.T) any {
@@ -1690,7 +1728,7 @@ func genFieldPredicate(t *rapid.T) any {
 			op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq", "$ne"}).Draw(t, "emsubop")
 			return bD(bE("$elemMatch", bD(bE(f, bD(bE(op, genConst(t)))))))
 		}
-		return bD(bE("$elemMatch", bD(bE(rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte"}).Draw(t, "emop"), genConst(t)))))
+		return bD(bE("$elemMatch", genElemValueBody(t)))
 	case 10:
 		if rapid.Bool().Draw(t, "notregex") {
 			return bD(bE("$not", genRegexLiteral(t))) // {$not: /re/} — negate the regex match

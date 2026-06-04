@@ -264,6 +264,15 @@ type existsNode struct {
 	want bool
 }
 
+// matchesElem is the per-element form used inside $elemMatch's value form. mongo's
+// ExistsMatchExpression::matchesSingleElement is `!eoo` (the element is present), and {$exists:false}
+// is NOT(exists) (expression_parser.cpp:1843); an array element is never Missing, so $exists:true
+// matches every element and $exists:false matches none. want folds both: present iff want.
+func (n *existsNode) matchesElem(e value.Value) bool {
+	_, missing := e.(value.Missing)
+	return n.want != missing
+}
+
 func (n *existsNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	for _, c := range candidates(doc, n.path, n.leafTraverse) {
 		if _, missing := c.v.(value.Missing); !missing {

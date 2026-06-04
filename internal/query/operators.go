@@ -425,11 +425,11 @@ func parseElemMatch(path string, rv bson.RawValue) (MatchExpr, error) {
 			if err != nil {
 				return nil, err
 			}
-			em, ok := node.(elemMatcher)
+			pred, ok := elemPred(node)
 			if !ok {
 				return nil, mongoerr.Unimplemented(e.Key() + " inside $elemMatch")
 			}
-			preds = append(preds, em.matchesElem)
+			preds = append(preds, pred)
 		}
 		return &elemMatchValue{pathLeaf: leafNoTraverse(path), preds: preds}, nil
 	}
@@ -443,6 +443,50 @@ func parseElemMatch(path string, rv bson.RawValue) (MatchExpr, error) {
 func isElemValueForm(firstKey string) bool {
 	return strings.HasPrefix(firstKey, "$") &&
 		firstKey != "$and" && firstKey != "$or" && firstKey != "$nor"
+}
+
+// elemPred extracts the per-element predicate for a $elemMatch value-form operator node, reporting
+// false when the node cannot apply per-element. mongo runs each value-form sub-expression's
+// matchesSingleElement against every array element (expression_array.cpp:166): leaf operators are
+// elemMatchers; $not negates its child's per-element result (NotMatchExpression::matchesSingleElement,
+// expression_tree.h:292) — including a multi-operator body, which parseSub builds as an AND whose
+// per-element result is the conjunction of its children (AndMatchExpression::matchesSingleElement,
+// expression_tree.cpp:542). $or/$nor are MONGO_UNREACHABLE per-element (expression_tree.cpp:589) and
+// cannot reach here ($and/$or/$nor are excluded from the value form, and parseSub admits neither under
+// $not). Operators with no per-element form ($all, nested $elemMatch) yield false → loud Unimplemented.
+func elemPred(node MatchExpr) (func(value.Value) bool, bool) {
+	switch n := node.(type) {
+	case elemMatcher:
+		return n.matchesElem, true
+	case *notNode:
+		child, ok := elemPred(n.child)
+		if !ok {
+			return nil, false
+		}
+		return func(e value.Value) bool { return !child(e) }, true
+	case *logical:
+		if n.kind != kindAnd {
+			return nil, false
+		}
+		preds := make([]func(value.Value) bool, len(n.children))
+		for i, c := range n.children {
+			p, ok := elemPred(c)
+			if !ok {
+				return nil, false
+			}
+			preds[i] = p
+		}
+		return func(e value.Value) bool {
+			for _, p := range preds {
+				if !p(e) {
+					return false
+				}
+			}
+			return true
+		}, true
+	default:
+		return nil, false
+	}
 }
 
 // --- numeric helpers ---
