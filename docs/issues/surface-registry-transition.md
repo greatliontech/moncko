@@ -115,7 +115,7 @@ execution mechanics in `internal/mongotest`.
 - [x] Add a row-driven fail-loud conformance path in parallel with the existing fixture-driven tests.
 - [x] Remove fail-loud fixture-driven selector loops once the row-driven path and the transition meta-test
   have run together and no longer need the duplicate regression net.
-- [ ] Derive or validate the math/trig/decimal parity rapid operator sets from the declared surface rows
+- [x] Derive or validate the math/trig/decimal parity rapid operator sets from the declared surface rows
   they cite as evidence.
 - [ ] Extend the same declaration-driven evidence pattern to the remaining parity/error-code conformance
   families whose current tests enumerate their own command, stage, operator, or option sets.

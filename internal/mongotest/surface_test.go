@@ -96,6 +96,46 @@ func TestFailLoudPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range allSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	covered := map[string]string{}
+	for _, spec := range exprParityEvidenceSpecs {
+		if spec.label == "" || spec.region == "" || spec.compare == "" || len(spec.ops) == 0 {
+			t.Fatalf("incomplete expr parity evidence spec: %#v", spec)
+		}
+		seenOps := map[string]bool{}
+		for _, op := range spec.ops {
+			if seenOps[op] {
+				t.Fatalf("%s: duplicate expr op %q", spec.label, op)
+			}
+			seenOps[op] = true
+			key := evidenceKey(surface.FamilyExpr, op, spec.region)
+			row, ok := declared[key]
+			if !ok {
+				t.Fatalf("%s: expr parity evidence for undeclared row %q", spec.label, key)
+			}
+			if row.Expectation != surface.ExpectationParity || row.Compare != spec.compare || row.Oracle != surface.OracleStandaloneOK {
+				t.Fatalf("%s: row has incompatible guarantee: %s", spec.label, describeSurface(row))
+			}
+			if prev := covered[key]; prev != "" {
+				t.Fatalf("expr parity row %s covered by both %s and %s", describeSurface(row), prev, spec.label)
+			}
+			covered[key] = spec.label
+		}
+	}
+	for _, row := range allSurfaceGuarantees() {
+		if row.Atom.Family != surface.FamilyExpr || row.Expectation != surface.ExpectationParity {
+			continue
+		}
+		if covered[row.Key()] == "" {
+			t.Fatalf("%s: missing expr parity evidence spec", describeSurface(row))
+		}
+	}
+}
+
 func allSurfaceGuarantees() []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, fn := range []func() []surface.Guarantee{
@@ -146,40 +186,66 @@ func describeSurface(g surface.Guarantee) string {
 func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
-
-	for _, op := range []string{"$add", "$subtract", "$multiply", "$divide", "$mod"} {
-		m[evidenceKey(surface.FamilyExpr, op, "decimal+int/long")] = []string{"TestDiffDecimalArithBytesRapid"}
-	}
-	for _, op := range []string{"$abs", "$ceil", "$floor", "$sqrt"} {
-		m[evidenceKey(surface.FamilyExpr, op, "int/long/double")] = []string{"TestDiffMathExactRapid"}
-		m[evidenceKey(surface.FamilyExpr, op, "decimal")] = []string{"TestDiffDecimalMathRapid"}
-	}
-	for _, op := range []string{"$exp", "$ln", "$log10", "$log", "$pow"} {
-		m[evidenceKey(surface.FamilyExpr, op, "int/long/double")] = []string{"TestDiffMathRapid"}
-	}
-	for _, op := range []string{
-		"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
-		"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
-	} {
-		m[evidenceKey(surface.FamilyExpr, op, "int/long/double")] = []string{"TestDiffTrigRapid"}
-	}
+	addExprParityEvidence(m)
 	return m
 }
 
 func surfaceBoundedDoublePaths() map[string][]string {
 	m := map[string][]string{}
-	for _, op := range []string{"$exp", "$ln", "$log10", "$log", "$pow"} {
-		m[evidenceKey(surface.FamilyExpr, op, "int/long/double")] = []string{"r"}
-	}
-	for _, op := range []string{
-		"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
-		"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
-	} {
-		m[evidenceKey(surface.FamilyExpr, op, "int/long/double")] = []string{"r"}
+	for _, spec := range exprParityEvidenceSpecs {
+		if len(spec.boundedPaths) == 0 {
+			continue
+		}
+		for _, op := range spec.ops {
+			m[evidenceKey(surface.FamilyExpr, op, spec.region)] = append([]string(nil), spec.boundedPaths...)
+		}
 	}
 	return m
 }
 
 func evidenceKey(family surface.Family, name, region string) string {
 	return surface.Guarantee{Atom: surface.Atom{Family: family, Name: name}, Region: region}.Key()
+}
+
+type exprParityEvidenceSpec struct {
+	label        string
+	ops          []string
+	region       string
+	compare      surface.Compare
+	boundedPaths []string
+}
+
+var exprDecimalArithByteExactOps = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
+var exprExactMathOps = []string{"$abs", "$ceil", "$floor", "$sqrt"}
+var exprTranscendentalOps = []string{"$exp", "$ln", "$log10", "$log", "$pow"}
+var exprTrigOps = []string{
+	"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
+	"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
+}
+var exprUnaryTrigOps = exprOpsExcept(exprTrigOps, "$atan2")
+
+var exprParityEvidenceSpecs = []exprParityEvidenceSpec{
+	{label: "TestDiffDecimalArithBytesRapid", ops: exprDecimalArithByteExactOps, region: "decimal+int/long", compare: surface.CompareByteExact},
+	{label: "TestDiffMathExactRapid", ops: exprExactMathOps, region: "int/long/double", compare: surface.CompareLogicalOrdered},
+	{label: "TestDiffDecimalMathRapid", ops: exprExactMathOps, region: "decimal", compare: surface.CompareByteExact},
+	{label: "TestDiffMathRapid", ops: exprTranscendentalOps, region: "int/long/double", compare: surface.CompareBoundedDoubleApprox, boundedPaths: []string{"r"}},
+	{label: "TestDiffTrigRapid", ops: exprTrigOps, region: "int/long/double", compare: surface.CompareBoundedDoubleApprox, boundedPaths: []string{"r"}},
+}
+
+func addExprParityEvidence(m map[string][]string) {
+	for _, spec := range exprParityEvidenceSpecs {
+		for _, op := range spec.ops {
+			m[evidenceKey(surface.FamilyExpr, op, spec.region)] = append(m[evidenceKey(surface.FamilyExpr, op, spec.region)], spec.label)
+		}
+	}
+}
+
+func exprOpsExcept(ops []string, excluded string) []string {
+	out := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if op != excluded {
+			out = append(out, op)
+		}
+	}
+	return out
 }

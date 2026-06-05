@@ -173,7 +173,7 @@ func TestDiffDecimalArithBytesRapid(t *testing.T) {
 			docs[i] = raw
 		}
 		insertBoth(t, b, coll, docs)
-		op := rapid.SampledFrom([]string{"$add", "$subtract", "$multiply", "$divide", "$mod"}).Draw(t, "dop")
+		op := rapid.SampledFrom(exprDecimalArithByteExactOps).Draw(t, "dop")
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
 			bD(bE("$project", bD(bE("r", bD(bE(op, bson.A{"$a", "$b"})))))),
@@ -241,33 +241,21 @@ func genMathDoc(t *rapid.T, id int) bson.Raw {
 // genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
 // (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with logicalSpec().
 func genMathSpecExact(t *rapid.T) bson.D {
-	switch rapid.IntRange(0, 3).Draw(t, "meop") {
-	case 0:
-		return bD(bE("r", bD(bE("$abs", "$n"))))
-	case 1:
-		return bD(bE("r", bD(bE("$ceil", "$n"))))
-	case 2:
-		return bD(bE("r", bD(bE("$floor", "$n"))))
-	default:
-		return bD(bE("r", bD(bE("$sqrt", "$n"))))
-	}
+	op := rapid.SampledFrom(exprExactMathOps).Draw(t, "meop")
+	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
 // genMathSpecTranscendental draws a libm transcendental: $exp/$ln/$log10/$log/$pow. These are NOT
 // correctly-rounded by IEEE, so Go's math and C++'s libm can differ in the last ULP; only same-type
 // double result low bits are compared with bounded tolerance.
 func genMathSpecTranscendental(t *rapid.T) bson.D {
-	switch rapid.IntRange(0, 4).Draw(t, "mtop") {
-	case 0:
-		return bD(bE("r", bD(bE("$exp", "$n"))))
-	case 1:
-		return bD(bE("r", bD(bE("$ln", "$n"))))
-	case 2:
-		return bD(bE("r", bD(bE("$log10", "$n"))))
-	case 3:
+	switch op := rapid.SampledFrom(exprTranscendentalOps).Draw(t, "mtop"); op {
+	case "$log":
 		return bD(bE("r", bD(bE("$log", bson.A{"$n", "$m"}))))
-	default:
+	case "$pow":
 		return bD(bE("r", bD(bE("$pow", bson.A{"$n", "$m"}))))
+	default:
+		return bD(bE("r", bD(bE(op, "$n"))))
 	}
 }
 
@@ -366,10 +354,7 @@ func genTrigSpec(t *rapid.T) bson.D {
 	if rapid.IntRange(0, 9).Draw(t, "isatan2") == 0 {
 		return bD(bE("r", bD(bE("$atan2", bson.A{"$n", "$m"}))))
 	}
-	op := rapid.SampledFrom([]string{
-		"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
-		"$sinh", "$cosh", "$tanh", "$asinh", "$degreesToRadians", "$radiansToDegrees",
-	}).Draw(t, "top")
+	op := rapid.SampledFrom(exprUnaryTrigOps).Draw(t, "top")
 	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
@@ -428,7 +413,7 @@ func genDecMathNum(t *rapid.T) value.Value {
 // loud-unimplemented for decimal (ericlagergren is 1 ULP off mongod — decimal-math-ops.md), so they
 // never appear here.
 func genDecMathSpec(t *rapid.T) bson.D {
-	op := rapid.SampledFrom([]string{"$abs", "$ceil", "$floor", "$sqrt"}).Draw(t, "dmop")
+	op := rapid.SampledFrom(exprExactMathOps).Draw(t, "dmop")
 	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
