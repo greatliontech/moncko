@@ -18,7 +18,7 @@ type failLoudCommandFixture struct {
 	evidence []surfaceRef
 }
 
-func (f failLoudCommandFixture) evidenceLabel(testName string) string { return testName + "/" + f.name }
+func failLoudEvidenceLabel(name string) string { return "TestDiffFailLoudSurfaceGuarantees/" + name }
 
 type failLoudSetup string
 
@@ -140,8 +140,6 @@ type failLoudIndexFixture struct {
 	evidence []surfaceRef
 }
 
-func (f failLoudIndexFixture) evidenceLabel(testName string) string { return testName + "/" + f.name }
-
 var failLoudIndexOptionFixtures = []failLoudIndexFixture{
 	{name: "index-sparse", idx: bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_sparse"), bE("sparse", true)), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].sparse", "index option"}}},
 	{name: "index-partial-filter", idx: bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_partial"), bE("partialFilterExpression", bD(bE("a", bD(bE("$gt", int32(0))))))), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "index option"}}},
@@ -199,8 +197,6 @@ type failLoudExprFixture struct {
 	evidence []surfaceRef
 }
 
-func (f failLoudExprFixture) evidenceLabel(testName string) string { return testName + "/" + f.name }
-
 var failLoudDecimalMathFixtures = []failLoudExprFixture{
 	{name: "$exp", expr: bD(bE("$exp", failLoudDecimal("0.5"))), evidence: []surfaceRef{{surface.FamilyExpr, "$exp", "decimal"}}},
 	{name: "$ln", expr: bD(bE("$ln", failLoudDecimal("0.5"))), evidence: []surfaceRef{{surface.FamilyExpr, "$ln", "decimal"}}},
@@ -242,23 +238,23 @@ func addFailLoudFixtureEvidence(m map[string][]string) {
 
 func failLoudPayloadsBySurface() map[string][]failLoudPayload {
 	m := map[string][]failLoudPayload{}
-	addCommandPayloads(m, "TestDiffFailLoudRecognizedCommands", failLoudRecognizedCommandFixtures, failLoudSetupSeed)
-	addCommandPayloads(m, "TestDiffFailLoudAdminCommands", failLoudAdminCommandFixtures, failLoudSetupNone)
-	addCommandPayloads(m, "TestDiffFailLoudUnsupportedCommandOptions", failLoudUnsupportedCommandOptionFixtures, failLoudSetupSeed)
-	addCommandPayloads(m, "TestDiffFailLoudUnsupportedFindBoundsOptions", failLoudFindBoundsFixtures, failLoudSetupFindBounds)
-	addCommandPayloads(m, "TestDiffFailLoudUnsupportedCreateOptions", failLoudCreateOptionFixtures, failLoudSetupNone)
-	addIndexPayloads(m, "TestDiffFailLoudUnsupportedIndexOptions", failLoudIndexOptionFixtures)
-	addCommandPayloads(m, "TestDiffFailLoudCollectionCommands", failLoudCollectionCommandFixtures, failLoudSetupSeed)
-	addCommandPayloads(m, "TestDiffFailLoudExternalEngineSurfaces", failLoudExternalEngineFixtures, failLoudSetupSeed)
-	addCommandPayloads(m, "TestDiffFailLoudUnsupportedOperatorsAndStages", failLoudOperatorStageFixtures, failLoudSetupSeed)
-	addExprPayloads(m, "TestDiffFailLoudDecimalMathOperators", failLoudDecimalMathFixtures)
+	addCommandPayloads(m, failLoudRecognizedCommandFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudAdminCommandFixtures, failLoudSetupNone)
+	addCommandPayloads(m, failLoudUnsupportedCommandOptionFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudFindBoundsFixtures, failLoudSetupFindBounds)
+	addCommandPayloads(m, failLoudCreateOptionFixtures, failLoudSetupNone)
+	addIndexPayloads(m, failLoudIndexOptionFixtures)
+	addCommandPayloads(m, failLoudCollectionCommandFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudExternalEngineFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudOperatorStageFixtures, failLoudSetupSeed)
+	addExprPayloads(m, failLoudDecimalMathFixtures)
 	return m
 }
 
-func addCommandPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudCommandFixture, setup failLoudSetup) {
+func addCommandPayloads(m map[string][]failLoudPayload, fixtures []failLoudCommandFixture, setup failLoudSetup) {
 	for _, fixture := range fixtures {
 		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
-			label: fixture.evidenceLabel(testName),
+			label: failLoudEvidenceLabel(fixture.name),
 			db:    fixture.db,
 			setup: setup,
 			cmd:   fixture.cmd,
@@ -266,11 +262,11 @@ func addCommandPayloads(m map[string][]failLoudPayload, testName string, fixture
 	}
 }
 
-func addIndexPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudIndexFixture) {
+func addIndexPayloads(m map[string][]failLoudPayload, fixtures []failLoudIndexFixture) {
 	for _, fixture := range fixtures {
 		fixture := fixture
 		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
-			label: fixture.evidenceLabel(testName),
+			label: failLoudEvidenceLabel(fixture.name),
 			setup: failLoudSetupNone,
 			cmd: func(coll string) bson.D {
 				return bD(bE("createIndexes", coll), bE("indexes", bson.A{fixture.idx}))
@@ -279,11 +275,11 @@ func addIndexPayloads(m map[string][]failLoudPayload, testName string, fixtures 
 	}
 }
 
-func addExprPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudExprFixture) {
+func addExprPayloads(m map[string][]failLoudPayload, fixtures []failLoudExprFixture) {
 	for _, fixture := range fixtures {
 		fixture := fixture
 		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
-			label: fixture.evidenceLabel(testName),
+			label: failLoudEvidenceLabel(fixture.name),
 			setup: failLoudSetupSeed,
 			cmd: func(coll string) bson.D {
 				pipeline := bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", fixture.expr))))}

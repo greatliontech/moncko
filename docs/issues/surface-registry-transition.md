@@ -113,7 +113,7 @@ execution mechanics in `internal/mongotest`.
 - [x] Add hermetic meta-tests for duplicate family declarations, missing evidence, stale evidence, enum
   values, issue-path notes, and bounded-double path constraints.
 - [x] Add a row-driven fail-loud conformance path in parallel with the existing fixture-driven tests.
-- [ ] Remove fail-loud fixture-driven selector loops once the row-driven path and the transition meta-test
+- [x] Remove fail-loud fixture-driven selector loops once the row-driven path and the transition meta-test
   have run together and no longer need the duplicate regression net.
 - [ ] Derive or validate the math/trig/decimal parity rapid operator sets from the declared surface rows
   they cite as evidence.
