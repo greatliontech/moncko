@@ -491,83 +491,125 @@ func runAdminCommandReply(t failer, c *mongo.Client, ctx context.Context, cmd bs
 	return res, 0, true
 }
 
-// TestDiffDropDatabase: dropDatabase removes a database (its reply, and the absence of every
-// collection's documents afterward) identically on both backends. Each subtest uses a dedicated
-// database so it does not disturb "d". Covers a single collection, multiple collections (all dropped),
-// an absent database (idempotent), and a re-drop (idempotent).
-func TestDiffDropDatabase(t *testing.T) {
+func TestDiffDropDatabaseOutcomeSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
-	seed := func(t *testing.T, db string, colls ...string) {
-		for _, c := range colls {
-			if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
-				t.Fatalf("oracle seed %s.%s: %v", db, c, err)
+	payloads := dropDatabaseOutcomePayloadsBySurface()
+	for _, row := range dropDatabaseOutcomeSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing dropDatabase outcome payload", describeSurface(row))
 			}
-			if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
-				t.Fatalf("moncko seed %s.%s: %v", db, c, err)
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runDropDatabaseOutcomePayload(t, b, ctx, row, payload)
+				})
 			}
+		})
+	}
+}
+
+func runDropDatabaseOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload dropDatabaseOutcomePayload) {
+	t.Helper()
+	if !isDropDatabaseOutcomeSurface(row) {
+		t.Fatalf("%s: incompatible dropDatabase outcome row", describeSurface(row))
+	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	seededCollections, drops := dropDatabaseOutcomeCase(t, payload)
+	db := "ddb_" + freshColl()
+	defer dropDatabaseBoth(b, db)
+	seedDropDatabaseOutcomeDB(t, b, ctx, db, seededCollections...)
+	for i := 0; i < drops; i++ {
+		compareDropDatabaseOutcome(t, b, ctx, payload.label, db)
+		compareDropDatabaseSeededCollectionsEmpty(t, b, ctx, payload.label, db, seededCollections...)
+	}
+}
+
+func dropDatabaseOutcomeCase(t *testing.T, payload dropDatabaseOutcomePayload) ([]string, int) {
+	t.Helper()
+	switch payload.evidenceCase {
+	case surface.EvidenceCaseDropDatabaseSingleCollection:
+		return []string{"c"}, 1
+	case surface.EvidenceCaseDropDatabaseMultipleCollections:
+		return []string{"a", "b", "c"}, 1
+	case surface.EvidenceCaseDropDatabaseAbsent:
+		return nil, 1
+	case surface.EvidenceCaseDropDatabaseRedrop:
+		return []string{"c"}, 2
+	default:
+		t.Fatalf("%s: unknown dropDatabase outcome case %q", payload.label, payload.evidenceCase)
+		return nil, 0
+	}
+}
+
+func seedDropDatabaseOutcomeDB(t *testing.T, b *backends, ctx context.Context, db string, colls ...string) {
+	t.Helper()
+	for _, c := range colls {
+		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("oracle seed %s.%s: %v", db, c, err)
+		}
+		if _, err := b.moncko.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
+			t.Fatalf("moncko seed %s.%s: %v", db, c, err)
 		}
 	}
-	drop := func(c *mongo.Client, db string) (bool, int32) {
-		err := c.Database(db).RunCommand(ctx, bD(bE("dropDatabase", 1))).Err()
-		if err == nil {
-			return true, 0
+}
+
+func compareDropDatabaseOutcome(t *testing.T, b *backends, ctx context.Context, label, db string) {
+	t.Helper()
+	o := runDatabaseCommandOutcome(t, b.oracle, ctx, db, bD(bE("dropDatabase", 1)))
+	m := runDatabaseCommandOutcome(t, b.moncko, ctx, db, bD(bE("dropDatabase", 1)))
+	if o.ok != m.ok || o.code != m.code {
+		t.Errorf("%s dropDatabase %s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, db, o.ok, o.code, m.ok, m.code)
+	}
+}
+
+func compareDropDatabaseSeededCollectionsEmpty(t *testing.T, b *backends, ctx context.Context, label, db string, colls ...string) {
+	t.Helper()
+	for _, coll := range colls {
+		if o, m := countDatabaseCollectionDocs(t, b.oracle, ctx, db, coll), countDatabaseCollectionDocs(t, b.moncko, ctx, db, coll); o != m || o != 0 {
+			t.Errorf("%s after dropDatabase %s, %s docs remain: oracle=%d moncko=%d", label, db, coll, o, m)
 		}
+	}
+}
+
+type commandOutcome struct {
+	ok   bool
+	code int32
+}
+
+func runDatabaseCommandOutcome(t failer, c *mongo.Client, ctx context.Context, db string, cmd bson.D) commandOutcome {
+	t.Helper()
+	guardOracle(t)
+	if err := c.Database(db).RunCommand(ctx, cmd).Err(); err != nil {
 		var ce mongo.CommandError
 		if errors.As(err, &ce) {
-			return false, ce.Code
+			return commandOutcome{code: ce.Code}
 		}
-		t.Fatalf("dropDatabase %s: %v", db, err)
-		return false, 0
+		fatalOp(t, "database command", err)
+		return commandOutcome{}
 	}
-	count := func(c *mongo.Client, db, coll string) int {
-		cur, err := c.Database(db).Collection(coll).Find(ctx, bson.D{})
-		if err != nil {
-			t.Fatalf("find %s.%s: %v", db, coll, err)
-		}
-		var out []bson.Raw
-		if err := cur.All(ctx, &out); err != nil {
-			t.Fatalf("cursor: %v", err)
-		}
-		return len(out)
-	}
-	// dropAndVerify drops db on both backends, asserts the replies agree, and asserts every named
-	// collection is empty on both afterward.
-	dropAndVerify := func(t *testing.T, db string, colls ...string) {
-		oo, oc := drop(b.oracle, db)
-		mo, mc := drop(b.moncko, db)
-		if oo != mo || oc != mc {
-			t.Errorf("dropDatabase %s: oracle ok=%v code=%d, moncko ok=%v code=%d", db, oo, oc, mo, mc)
-		}
-		for _, coll := range colls {
-			if o, m := count(b.oracle, db, coll), count(b.moncko, db, coll); o != m || o != 0 {
-				t.Errorf("after dropDatabase %s, %s docs remain: oracle=%d moncko=%d", db, coll, o, m)
-			}
-		}
-	}
+	return commandOutcome{ok: true}
+}
 
-	t.Run("single-collection", func(t *testing.T) {
-		db := "ddb_" + freshColl()
-		defer dropDatabaseBoth(b, db)
-		seed(t, db, "c")
-		dropAndVerify(t, db, "c")
-	})
-	t.Run("multiple-collections", func(t *testing.T) {
-		db := "ddb_" + freshColl()
-		defer dropDatabaseBoth(b, db)
-		seed(t, db, "a", "b", "c")
-		dropAndVerify(t, db, "a", "b", "c")
-	})
-	t.Run("absent-database", func(t *testing.T) {
-		dropAndVerify(t, "ddb_"+freshColl()) // never created → idempotent {ok} on both
-	})
-	t.Run("idempotent-redrop", func(t *testing.T) {
-		db := "ddb_" + freshColl()
-		defer dropDatabaseBoth(b, db)
-		seed(t, db, "c")
-		dropAndVerify(t, db, "c")
-		dropAndVerify(t, db, "c") // dropping the now-absent database is still ok
-	})
+func countDatabaseCollectionDocs(t failer, c *mongo.Client, ctx context.Context, db, coll string) int {
+	t.Helper()
+	guardOracle(t)
+	cur, err := c.Database(db).Collection(coll).Find(ctx, bson.D{})
+	if err != nil {
+		fatalOp(t, "find", err)
+		return 0
+	}
+	var out []bson.Raw
+	if err := cur.All(ctx, &out); err != nil {
+		fatalOp(t, "cursor", err)
+		return 0
+	}
+	return len(out)
 }
 
 func TestDiffListCollectionsReplySurfaceGuarantees(t *testing.T) {

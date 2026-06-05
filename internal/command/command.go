@@ -152,7 +152,7 @@ var commandSpecs = []commandSpec{
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
 		"expireAfterSeconds", "encryptedFields", "temp", "flags"), createCommandReplyParity()),
 	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"), dropCommandReplyParity()),
-	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
+	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet(), dropDatabaseOutcomeParity()),
 	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
 	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
 	strictSpec("renamecollection", (*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID"), renameCommandReplyParity()),
@@ -336,6 +336,25 @@ func dropCommandReplyParity() surface.Guarantee {
 		Evidence: surface.Evidence{
 			Runner: surface.EvidenceDropCommandReply,
 			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
+		},
+	}
+}
+
+func dropDatabaseOutcomeParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "database states command outcome and empty seeded collections",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareCommandOutcome,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceDropDatabaseOutcome,
+			Cases: []surface.EvidenceCase{
+				surface.EvidenceCaseDropDatabaseSingleCollection,
+				surface.EvidenceCaseDropDatabaseMultipleCollections,
+				surface.EvidenceCaseDropDatabaseAbsent,
+				surface.EvidenceCaseDropDatabaseRedrop,
+			},
 		},
 	}
 }

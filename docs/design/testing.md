@@ -85,6 +85,9 @@ Compare modes (refines `wire-command-store.md` §8 decision #4):
   count, field presence, BSON type, unlisted finite double paths, non-double values, arrays, and all
   structural properties exactly. Every use must name the low-bit source it is accepting; it is never a
   generic fuzzy mode.
+- **`commandOutcome`** — command success/failure parity plus the MongoDB command-error code on failure.
+  It deliberately does not compare success reply fields or error text. Row regions name any additional
+  command-specific state checks the runner performs (for example post-drop empty collections).
 - **`shape`** — per-field structural (type/constraint): for genuinely **generated** values (omitted
   `_id`→ObjectID, `$$NOW`/timestamps) *when generation is the behaviour under test*. Flagged per field;
   never blanket.

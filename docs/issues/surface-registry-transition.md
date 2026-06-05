@@ -100,6 +100,7 @@ const (
     EvidenceCursorBatch          EvidenceRunner = "cursorBatch"
     EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
     EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
+    EvidenceDropDatabaseOutcome  EvidenceRunner = "dropDatabaseOutcome"
     EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
     EvidenceMetaParseError       EvidenceRunner = "metaParseError"
     EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
@@ -110,6 +111,10 @@ const (
     EvidenceCaseAbsent                           EvidenceCase = "absent"
     EvidenceCaseEmpty                            EvidenceCase = "empty"
     EvidenceCaseWithDocs                         EvidenceCase = "withDocs"
+    EvidenceCaseDropDatabaseSingleCollection     EvidenceCase = "dropDatabaseSingleCollection"
+    EvidenceCaseDropDatabaseMultipleCollections  EvidenceCase = "dropDatabaseMultipleCollections"
+    EvidenceCaseDropDatabaseAbsent               EvidenceCase = "dropDatabaseAbsent"
+    EvidenceCaseDropDatabaseRedrop               EvidenceCase = "dropDatabaseRedrop"
     EvidenceCaseSortEmptySpec                    EvidenceCase = "sortEmptySpec"
     EvidenceCaseSortDuplicateKey                 EvidenceCase = "sortDuplicateKey"
     EvidenceCaseListCollectionsFull              EvidenceCase = "listCollectionsFull"
@@ -194,6 +199,9 @@ evidence one-to-one instead.
   (for example target state, name set, or admin command state), name the runner in `Evidence.Runner`, and
   declare any required target-state cases in `Evidence.Cases`. Do not add a generic command-reply selector
   that would pull list, DDL, rename, and scalar reply shapes into one runner.
+- Command outcome evidence uses `compare=commandOutcome` when the reply projection is success/failure plus
+  command error code only. Success reply fields are not compared unless the row uses a stricter compare mode;
+  any command-specific post-state checks must be named in the row region.
 - Query operator parity rows are keyed by the operator atom and by the command envelope that proves it,
   not by a global "query implemented" status. For generated filters, use regions such as `find generated
   filter`, `count generated filter`, `distinct generated filter`, and `$match generated filter`; the

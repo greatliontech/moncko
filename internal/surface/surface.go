@@ -59,6 +59,7 @@ const (
 	CompareLogicalOrdered            Compare = "logicalOrdered"
 	CompareLogicalSet                Compare = "logicalSet"
 	CompareBoundedDoubleApprox       Compare = "boundedDoubleApprox"
+	CompareCommandOutcome            Compare = "commandOutcome"
 	CompareErrorCode                 Compare = "errorCode"
 	CompareOracleOKMonckoUnsupported Compare = "oracleOKMonckoUnsupported"
 )
@@ -67,7 +68,7 @@ const (
 func (c Compare) Valid() bool {
 	switch c {
 	case CompareByteExact, CompareLogicalOrdered, CompareLogicalSet, CompareBoundedDoubleApprox,
-		CompareErrorCode, CompareOracleOKMonckoUnsupported:
+		CompareCommandOutcome, CompareErrorCode, CompareOracleOKMonckoUnsupported:
 		return true
 	default:
 		return false
@@ -129,6 +130,7 @@ const (
 	EvidenceCursorBatch          EvidenceRunner = "cursorBatch"
 	EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
 	EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
+	EvidenceDropDatabaseOutcome  EvidenceRunner = "dropDatabaseOutcome"
 	EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
 	EvidenceMetaParseError       EvidenceRunner = "metaParseError"
 	EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
@@ -139,7 +141,7 @@ const (
 func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
-		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply,
+		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListCollectionsReply,
 		EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity:
 		return true
 	default:
@@ -155,6 +157,10 @@ const (
 	EvidenceCaseAbsent                           EvidenceCase = "absent"
 	EvidenceCaseEmpty                            EvidenceCase = "empty"
 	EvidenceCaseWithDocs                         EvidenceCase = "withDocs"
+	EvidenceCaseDropDatabaseSingleCollection     EvidenceCase = "dropDatabaseSingleCollection"
+	EvidenceCaseDropDatabaseMultipleCollections  EvidenceCase = "dropDatabaseMultipleCollections"
+	EvidenceCaseDropDatabaseAbsent               EvidenceCase = "dropDatabaseAbsent"
+	EvidenceCaseDropDatabaseRedrop               EvidenceCase = "dropDatabaseRedrop"
 	EvidenceCaseSortEmptySpec                    EvidenceCase = "sortEmptySpec"
 	EvidenceCaseSortDuplicateKey                 EvidenceCase = "sortDuplicateKey"
 	EvidenceCaseListCollectionsFull              EvidenceCase = "listCollectionsFull"
@@ -172,6 +178,8 @@ const (
 func (c EvidenceCase) Valid() bool {
 	switch c {
 	case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs,
+		EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
+		EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop,
 		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
@@ -204,7 +212,7 @@ func (e Evidence) Valid() bool {
 		seen[c] = true
 	}
 	switch e.Runner {
-	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply:
+	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply:
 		return len(e.Cases) > 0
 	default:
 		return len(e.Cases) == 0
@@ -223,6 +231,14 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 	case EvidenceCreateCommandReply, EvidenceDropCommandReply:
 		switch c {
 		case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs:
+			return true
+		default:
+			return false
+		}
+	case EvidenceDropDatabaseOutcome:
+		switch c {
+		case EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
+			EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop:
 			return true
 		default:
 			return false
