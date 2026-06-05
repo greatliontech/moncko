@@ -124,18 +124,19 @@ func (p Placement) Valid() bool {
 type EvidenceRunner string
 
 const (
-	EvidenceFailLoud             EvidenceRunner = "failLoud"
-	EvidenceCommandError         EvidenceRunner = "commandError"
-	EvidenceStageParseError      EvidenceRunner = "stageParseError"
-	EvidenceCursorBatch          EvidenceRunner = "cursorBatch"
-	EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
-	EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
-	EvidenceDropDatabaseOutcome  EvidenceRunner = "dropDatabaseOutcome"
-	EvidenceListDatabasesOutcome EvidenceRunner = "listDatabasesOutcome"
-	EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
-	EvidenceMetaParseError       EvidenceRunner = "metaParseError"
-	EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
-	EvidenceExprParity           EvidenceRunner = "exprParity"
+	EvidenceFailLoud              EvidenceRunner = "failLoud"
+	EvidenceCommandError          EvidenceRunner = "commandError"
+	EvidenceStageParseError       EvidenceRunner = "stageParseError"
+	EvidenceCursorBatch           EvidenceRunner = "cursorBatch"
+	EvidenceCreateCommandReply    EvidenceRunner = "createCommandReply"
+	EvidenceDropCommandReply      EvidenceRunner = "dropCommandReply"
+	EvidenceDropDatabaseOutcome   EvidenceRunner = "dropDatabaseOutcome"
+	EvidenceLenientCommandOutcome EvidenceRunner = "lenientCommandOutcome"
+	EvidenceListDatabasesOutcome  EvidenceRunner = "listDatabasesOutcome"
+	EvidenceListCollectionsReply  EvidenceRunner = "listCollectionsReply"
+	EvidenceMetaParseError        EvidenceRunner = "metaParseError"
+	EvidenceRenameCommandReply    EvidenceRunner = "renameCommandReply"
+	EvidenceExprParity            EvidenceRunner = "exprParity"
 )
 
 // Valid reports whether r is one of the declared evidence runner enum values.
@@ -143,7 +144,7 @@ func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
 		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome,
-		EvidenceListDatabasesOutcome, EvidenceListCollectionsReply,
+		EvidenceLenientCommandOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply,
 		EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity:
 		return true
 	default:

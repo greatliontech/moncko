@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceLenientCommandOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -100,6 +100,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceFailLoud, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
 		t.Fatal("case-insensitive runner accepted evidence case")
+	}
+	if !(Evidence{Runner: EvidenceLenientCommandOutcome}).Valid() {
+		t.Fatal("lenient command outcome rejected empty evidence cases")
+	}
+	if (Evidence{Runner: EvidenceLenientCommandOutcome, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+		t.Fatal("lenient command outcome accepted evidence case")
 	}
 	if (Evidence{Runner: EvidenceDropCommandReply}).Valid() {
 		t.Fatal("case-required runner accepted empty evidence cases")

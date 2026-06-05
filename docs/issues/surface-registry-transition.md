@@ -101,6 +101,7 @@ const (
     EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
     EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
     EvidenceDropDatabaseOutcome  EvidenceRunner = "dropDatabaseOutcome"
+    EvidenceLenientCommandOutcome EvidenceRunner = "lenientCommandOutcome"
     EvidenceListDatabasesOutcome EvidenceRunner = "listDatabasesOutcome"
     EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
     EvidenceMetaParseError       EvidenceRunner = "metaParseError"

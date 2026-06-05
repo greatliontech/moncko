@@ -123,8 +123,8 @@ func lenientSpec(name string, h handlerFunc, guarantees ...surface.Guarantee) co
 // CommandNotSupported until they graduate to a real implementation.
 var commandSpecs = []commandSpec{
 	// handshake / diagnostic — implemented
-	lenientSpec("hello", (*Dispatcher).hello),    // strict:false: unknown handshake fields are tolerated
-	lenientSpec("ismaster", (*Dispatcher).hello), // legacy alias of hello; strict:false
+	lenientSpec("hello", (*Dispatcher).hello, lenientCommandOutcomeParity()),    // strict:false: unknown handshake fields are tolerated
+	lenientSpec("ismaster", (*Dispatcher).hello, lenientCommandOutcomeParity()), // legacy alias of hello; strict:false
 	strictSpec("ping", (*Dispatcher).ping, newFieldSet()),
 	strictSpec("endsessions", (*Dispatcher).endSessions, newFieldSet("endSessions")),
 	lenientSpec("buildinfo", (*Dispatcher).buildInfo), // no IDL
@@ -356,6 +356,17 @@ func dropDatabaseOutcomeParity() surface.Guarantee {
 				surface.EvidenceCaseDropDatabaseRedrop,
 			},
 		},
+	}
+}
+
+func lenientCommandOutcomeParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "unknown top-level field tolerated",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareCommandOutcome,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceLenientCommandOutcome},
 	}
 }
 

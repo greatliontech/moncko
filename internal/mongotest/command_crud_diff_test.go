@@ -398,23 +398,35 @@ func compareDropCommandReply(t *testing.T, b *backends, label, coll string) {
 	}
 }
 
-// TestDiffLenientUnknownField: hello/isMaster are strict:false and tolerate unknown top-level fields on
-// both backends. Strict command unknown-field rejection is row-driven by
-// TestDiffCommandErrorSurfaceGuarantees.
-func TestDiffLenientUnknownField(t *testing.T) {
+func TestDiffLenientCommandOutcomeSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
-	cases := map[string]bson.D{
-		"hello":    bD(bE("hello", 1), bE("nosuchfield", 1)),    // strict:false → tolerated on both
-		"isMaster": bD(bE("isMaster", 1), bE("nosuchfield", 1)), // strict:false → tolerated on both
-	}
-	for name, cmd := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, oc, ook := runCmd(t, b.oracle, cmd)
-			_, mc, mok := runCmd(t, b.moncko, cmd)
-			if !ook || !mok || oc != mc {
-				t.Errorf("%s unknown-field: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
+	payloads := lenientCommandOutcomePayloadsBySurface()
+	for _, row := range lenientCommandOutcomeSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing lenient command outcome payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runLenientCommandOutcomePayload(t, b, row, payload)
+				})
 			}
 		})
+	}
+}
+
+func runLenientCommandOutcomePayload(t *testing.T, b *backends, row surface.Guarantee, payload lenientCommandOutcomePayload) {
+	t.Helper()
+	if !isLenientCommandOutcomeSurface(row) {
+		t.Fatalf("%s: incompatible lenient command outcome row", describeSurface(row))
+	}
+	_, oc, ook := runCmd(t, b.oracle, payload.cmd)
+	_, mc, mok := runCmd(t, b.moncko, payload.cmd)
+	if !ook || !mok || oc != mc {
+		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
 	}
 }
 

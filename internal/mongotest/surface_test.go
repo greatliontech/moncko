@@ -155,6 +155,36 @@ func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestLenientCommandOutcomePayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range lenientCommandOutcomeSurfaceGuarantees() {
+		if !isLenientCommandOutcomeSurface(row) {
+			t.Fatalf("%s: incompatible lenient command outcome evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := lenientCommandOutcomePayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("lenient command outcome payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty lenient command outcome payload list", describeSurface(row))
+		}
+		for _, payload := range payloads {
+			if payload.label == "" || payload.cmd == nil {
+				t.Fatalf("%s: incomplete lenient command outcome payload %#v", describeSurface(row), payload)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing lenient command outcome payload", describeSurface(row))
+		}
+	}
+}
+
 func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range stageParseErrorSurfaceGuarantees() {
@@ -640,6 +670,10 @@ func commandErrorSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCommandError)
 }
 
+func lenientCommandOutcomeSurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceLenientCommandOutcome)
+}
+
 func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceStageParseError)
 }
@@ -665,6 +699,10 @@ func isStageParseErrorSurface(row surface.Guarantee) bool {
 	}
 	_, ok := stageParseErrorExpectedCases(row)
 	return ok
+}
+
+func isLenientCommandOutcomeSurface(row surface.Guarantee) bool {
+	return row.Evidence.Runner == surface.EvidenceLenientCommandOutcome && row.Atom.Family == surface.FamilyCommand && (row.Atom.Name == "hello" || row.Atom.Name == "ismaster") && row.Region == "unknown top-level field tolerated" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareCommandOutcome && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) == 0
 }
 
 func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
@@ -909,6 +947,7 @@ func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
+	addLenientCommandOutcomeEvidence(m)
 	addStageParseErrorEvidence(m)
 	addMetaParseErrorEvidence(m)
 	addCreateCommandReplyEvidence(m)
