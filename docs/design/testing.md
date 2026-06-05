@@ -82,6 +82,11 @@ Compare modes (refines `wire-command-store.md` §8 decision #4):
   never blanket.
 - **`errorCode`** — both backends error → compare the **mongo error code** (extracted from the driver's
   `CommandError`/`WriteError`), not the message text (text is non-contractual).
+- **`oracleOKMonckoUnsupported`** — the asymmetric fail-loud check: the oracle must succeed on the
+  exact command, and moncko must return `CommandNotSupported` (`115`). This is not parity; it proves a
+  MongoDB-valid surface is classified as explicitly unimplemented rather than silently succeeding or
+  degrading to unknown/malformed. Use small deterministic fixtures unless a constrained valid-shape
+  generator is needed for one unsupported family.
 - **envelope strip** (always) — cursor `id`, `$clusterTime`, `operationTime`, `topologyVersion`.
 
 **Never** generic payload normalization (it masks divergences). Inputs are controlled where possible
