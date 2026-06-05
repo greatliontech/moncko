@@ -19,7 +19,7 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
   draw order or generated distributions.
 - [ ] Add small corpus/document builders for repeated raw-document construction (`docWithID`,
   `rawDoc`, distinct-key corpus helpers) without collapsing domain-specific generators prematurely.
-- [ ] Consolidate outcome projection helpers where command replies share shape: insert/delete/update
+- [x] Consolidate outcome projection helpers where command replies share shape: insert/delete/update
   counts, command-error code, write-error codes.
 - [ ] Revisit generator families after compare/config cleanup: numeric scalar families, date corpus
   shapes, and small value arrays are candidates; domain-specific generators stay local until repeated

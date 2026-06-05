@@ -17,54 +17,87 @@ import (
 	"pgregory.net/rapid"
 )
 
+type writeCommandReply struct {
+	raw               bson.Raw
+	cmdErr            int32
+	writeErrCodes     []int32
+	failed            bool
+	hasWriteException bool
+}
+
+func runWriteCommand(t failer, c *mongo.Client, op string, cmd bson.D) writeCommandReply {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
+	if err == nil {
+		return writeCommandReply{raw: res}
+	}
+	// A reply carrying per-statement writeErrors (ok:1) surfaces as a WriteException; counts remain part
+	// of the raw reply projection. A command-level failure (ok:0) surfaces as a CommandError.
+	var we mongo.WriteException
+	if errors.As(err, &we) {
+		return writeCommandReply{raw: we.Raw, writeErrCodes: writeExceptionCodes(we), hasWriteException: true}
+	}
+	var ce mongo.CommandError
+	if errors.As(err, &ce) {
+		return writeCommandReply{failed: true, cmdErr: ce.Code}
+	}
+	fatalOp(t, op, err)
+	return writeCommandReply{}
+}
+
+func compareCommandFailure(t failer, label string, oracleFailed bool, oracleCode int32, monckoFailed bool, monckoCode int32) bool {
+	t.Helper()
+	if oracleFailed != monckoFailed {
+		t.Errorf("%s command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)", label, oracleFailed, oracleCode, monckoFailed, monckoCode)
+		return true
+	}
+	if oracleFailed {
+		if oracleCode != monckoCode {
+			t.Errorf("%s command error code differs: oracle=%d moncko=%d", label, oracleCode, monckoCode)
+		}
+		return true
+	}
+	return false
+}
+
+func compareWriteErrorCodes(t failer, label string, oracle, moncko []int32) {
+	t.Helper()
+	if !slices.Equal(oracle, moncko) {
+		t.Errorf("%s writeError codes differ: oracle=%v moncko=%v", label, oracle, moncko)
+	}
+}
+
 // runInsert sends a raw insert command (so ordered batches and explicit-_id documents the driver
 // helpers won't emit can be exercised) and projects the reply, distinguishing a command-level error
 // (ok:0), per-statement write errors (ok:1 + writeErrors, e.g. duplicate-_id 11000), and success.
 func runInsert(t failer, c *mongo.Client, coll string, docs []bson.Raw, ordered bool) insertOutcome {
 	t.Helper()
-	guardOracle(t)
 	payload := make(bson.A, len(docs))
 	for i, d := range docs {
 		payload[i] = d
 	}
 	cmd := bD(bE("insert", coll), bE("documents", payload), bE("ordered", ordered))
-	res, err := c.Database("d").RunCommand(context.Background(), cmd).Raw()
-	if err != nil {
-		var we mongo.WriteException
-		if errors.As(err, &we) {
-			out := insertOutcomeFromRaw(we.Raw)
-			out.errCodes = writeExceptionCodes(we)
-			return out
-		}
-		var ce mongo.CommandError
-		if errors.As(err, &ce) {
-			return insertOutcome{failed: true, cmdErr: ce.Code}
-		}
-		fatalOp(t, "insert", err)
-		return insertOutcome{}
+	reply := runWriteCommand(t, c, "insert", cmd)
+	if reply.failed {
+		return insertOutcome{failed: true, cmdErr: reply.cmdErr}
 	}
-	return insertOutcomeFromRaw(res)
+	out := insertOutcomeFromRaw(reply.raw)
+	if reply.hasWriteException {
+		out.errCodes = reply.writeErrCodes
+	}
+	return out
 }
 
 func compareInsertOutcome(t failer, oracle, moncko insertOutcome) {
 	t.Helper()
-	if oracle.failed != moncko.failed {
-		t.Errorf("insert command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
-		return
-	}
-	if oracle.failed {
-		if oracle.cmdErr != moncko.cmdErr {
-			t.Errorf("insert command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
-		}
+	if compareCommandFailure(t, "insert", oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr) {
 		return
 	}
 	if oracle.n != moncko.n {
 		t.Errorf("nInserted differs: oracle=%d moncko=%d", oracle.n, moncko.n)
 	}
-	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
-		t.Errorf("insert writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
-	}
+	compareWriteErrorCodes(t, "insert", oracle.errCodes, moncko.errCodes)
 }
 
 // TestDiffInsertRapid: a random batch of insertable documents (explicit Int32 _id drawn from a small
@@ -105,49 +138,27 @@ func TestDiffInsertRapid(t *testing.T) {
 // with ok:1 may still carry per-statement writeErrors.
 func runDelete(t failer, c *mongo.Client, coll string, deletes bson.A, ordered bool) deleteOutcome {
 	t.Helper()
-	guardOracle(t)
-	ctx := context.Background()
 	cmd := bD(bE("delete", coll), bE("deletes", deletes), bE("ordered", ordered))
-	res, err := c.Database("d").RunCommand(ctx, cmd).Raw()
-	if err != nil {
-		// A reply carrying per-statement writeErrors (ok:1) surfaces as a WriteException; a command-
-		// level failure (ok:0) surfaces as a CommandError. Counts remain part of the reply projection on
-		// both paths.
-		var we mongo.WriteException
-		if errors.As(err, &we) {
-			out := deleteOutcomeFromRaw(we.Raw)
-			out.errCodes = writeExceptionCodes(we)
-			return out
-		}
-		var ce mongo.CommandError
-		if errors.As(err, &ce) {
-			return deleteOutcome{failed: true, cmdErr: ce.Code}
-		}
-		fatalOp(t, "delete", err)
-		return deleteOutcome{}
+	reply := runWriteCommand(t, c, "delete", cmd)
+	if reply.failed {
+		return deleteOutcome{failed: true, cmdErr: reply.cmdErr}
 	}
-	return deleteOutcomeFromRaw(res)
+	out := deleteOutcomeFromRaw(reply.raw)
+	if reply.hasWriteException {
+		out.errCodes = reply.writeErrCodes
+	}
+	return out
 }
 
 func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
 	t.Helper()
-	if oracle.failed != moncko.failed {
-		t.Errorf("delete command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
-		return
-	}
-	if oracle.failed {
-		if oracle.cmdErr != moncko.cmdErr {
-			t.Errorf("delete command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
-		}
+	if compareCommandFailure(t, "delete", oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr) {
 		return
 	}
 	if oracle.n != moncko.n {
 		t.Errorf("nDeleted differs: oracle=%d moncko=%d", oracle.n, moncko.n)
 	}
-	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
-		t.Errorf("writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
-	}
+	compareWriteErrorCodes(t, "delete", oracle.errCodes, moncko.errCodes)
 }
 
 // seedDeleteCompareIn runs a generated delete (one statement) against a reused, freshly-cleared
@@ -585,45 +596,27 @@ func TestDiffListDatabases(t *testing.T) {
 // (ok:0), per-statement write errors (ok:1 + writeErrors), and success — paralleling runDelete.
 func runUpdate(t failer, c *mongo.Client, coll string, updates bson.A) updateOutcome {
 	t.Helper()
-	guardOracle(t)
-	res, err := c.Database("d").RunCommand(context.Background(), bD(bE("update", coll), bE("updates", updates))).Raw()
-	if err != nil {
-		var we mongo.WriteException
-		if errors.As(err, &we) {
-			out := updateOutcomeFromRaw(we.Raw)
-			out.errCodes = writeExceptionCodes(we)
-			return out
-		}
-		var ce mongo.CommandError
-		if errors.As(err, &ce) {
-			return updateOutcome{failed: true, cmdErr: ce.Code}
-		}
-		fatalOp(t, "update", err)
-		return updateOutcome{}
+	reply := runWriteCommand(t, c, "update", bD(bE("update", coll), bE("updates", updates)))
+	if reply.failed {
+		return updateOutcome{failed: true, cmdErr: reply.cmdErr}
 	}
-	return updateOutcomeFromRaw(res)
+	out := updateOutcomeFromRaw(reply.raw)
+	if reply.hasWriteException {
+		out.errCodes = reply.writeErrCodes
+	}
+	return out
 }
 
 func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
 	t.Helper()
-	if oracle.failed != moncko.failed {
-		t.Errorf("update command success differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr)
-		return
-	}
-	if oracle.failed {
-		if oracle.cmdErr != moncko.cmdErr {
-			t.Errorf("update command error code differs: oracle=%d moncko=%d", oracle.cmdErr, moncko.cmdErr)
-		}
+	if compareCommandFailure(t, "update", oracle.failed, oracle.cmdErr, moncko.failed, moncko.cmdErr) {
 		return
 	}
 	if oracle.n != moncko.n || oracle.nMod != moncko.nMod || oracle.upserted != moncko.upserted {
 		t.Errorf("update result differs: oracle(n=%d,nMod=%d,ups=%v) moncko(n=%d,nMod=%d,ups=%v)",
 			oracle.n, oracle.nMod, oracle.upserted, moncko.n, moncko.nMod, moncko.upserted)
 	}
-	if !slices.Equal(oracle.errCodes, moncko.errCodes) {
-		t.Errorf("update writeError codes differ: oracle=%v moncko=%v", oracle.errCodes, moncko.errCodes)
-	}
+	compareWriteErrorCodes(t, "update", oracle.errCodes, moncko.errCodes)
 }
 
 // seedUpdateCompareIn runs one generated update against a reused, freshly-cleared collection on both
