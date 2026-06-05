@@ -2,6 +2,7 @@ package mongotest
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -68,6 +69,33 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 	}
 }
 
+func TestFailLoudPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range failLoudSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	payloadsByKey := failLoudPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("fail-loud payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty fail-loud payload list", describeSurface(row))
+		}
+		for _, payload := range payloads {
+			if payload.label == "" || payload.cmd == nil {
+				t.Fatalf("%s: incomplete fail-loud payload %#v", describeSurface(row), payload)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing fail-loud payload", describeSurface(row))
+		}
+	}
+}
+
 func allSurfaceGuarantees() []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, fn := range []func() []surface.Guarantee{
@@ -78,6 +106,17 @@ func allSurfaceGuarantees() []surface.Guarantee {
 	} {
 		rows = append(rows, fn()...)
 	}
+	return rows
+}
+
+func failLoudSurfaceGuarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if row.Expectation == surface.ExpectationFailLoud && row.Compare == surface.CompareOracleOKMonckoUnsupported && row.Oracle == surface.OracleStandaloneOK {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
 	return rows
 }
 

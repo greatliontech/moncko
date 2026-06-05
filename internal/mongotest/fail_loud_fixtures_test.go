@@ -20,6 +20,28 @@ type failLoudCommandFixture struct {
 
 func (f failLoudCommandFixture) evidenceLabel(testName string) string { return testName + "/" + f.name }
 
+type failLoudSetup string
+
+const (
+	failLoudSetupNone       failLoudSetup = "none"
+	failLoudSetupSeed       failLoudSetup = "seed"
+	failLoudSetupFindBounds failLoudSetup = "find-bounds"
+)
+
+type failLoudPayload struct {
+	label string
+	db    string
+	setup failLoudSetup
+	cmd   func(string) bson.D
+}
+
+func (p failLoudPayload) database() string {
+	if p.db != "" {
+		return p.db
+	}
+	return "d"
+}
+
 var failLoudRecognizedCommandFixtures = []failLoudCommandFixture{
 	{name: "serverStatus", cmd: func(string) bson.D { return bD(bE("serverStatus", int32(1))) }, evidence: []surfaceRef{{surface.FamilyCommand, "serverStatus", "recognized command"}}},
 	{name: "connectionStatus", cmd: func(string) bson.D { return bD(bE("connectionStatus", int32(1))) }, evidence: []surfaceRef{{surface.FamilyCommand, "connectionStatus", "recognized command"}}},
@@ -211,38 +233,72 @@ func failLoudDecimal(s string) bson.Decimal128 {
 }
 
 func addFailLoudFixtureEvidence(m map[string][]string) {
-	addCommandFixtureEvidence(m, "TestDiffFailLoudRecognizedCommands", failLoudRecognizedCommandFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudAdminCommands", failLoudAdminCommandFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudUnsupportedCommandOptions", failLoudUnsupportedCommandOptionFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudUnsupportedFindBoundsOptions", failLoudFindBoundsFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudUnsupportedCreateOptions", failLoudCreateOptionFixtures)
-	addIndexFixtureEvidence(m, "TestDiffFailLoudUnsupportedIndexOptions", failLoudIndexOptionFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudCollectionCommands", failLoudCollectionCommandFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudExternalEngineSurfaces", failLoudExternalEngineFixtures)
-	addCommandFixtureEvidence(m, "TestDiffFailLoudUnsupportedOperatorsAndStages", failLoudOperatorStageFixtures)
-	addExprFixtureEvidence(m, "TestDiffFailLoudDecimalMathOperators", failLoudDecimalMathFixtures)
-}
-
-func addCommandFixtureEvidence(m map[string][]string, testName string, fixtures []failLoudCommandFixture) {
-	for _, fixture := range fixtures {
-		for _, ref := range fixture.evidence {
-			m[evidenceKey(ref.family, ref.name, ref.region)] = append(m[evidenceKey(ref.family, ref.name, ref.region)], fixture.evidenceLabel(testName))
+	for key, payloads := range failLoudPayloadsBySurface() {
+		for _, payload := range payloads {
+			m[key] = append(m[key], payload.label)
 		}
 	}
 }
 
-func addIndexFixtureEvidence(m map[string][]string, testName string, fixtures []failLoudIndexFixture) {
+func failLoudPayloadsBySurface() map[string][]failLoudPayload {
+	m := map[string][]failLoudPayload{}
+	addCommandPayloads(m, "TestDiffFailLoudRecognizedCommands", failLoudRecognizedCommandFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, "TestDiffFailLoudAdminCommands", failLoudAdminCommandFixtures, failLoudSetupNone)
+	addCommandPayloads(m, "TestDiffFailLoudUnsupportedCommandOptions", failLoudUnsupportedCommandOptionFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, "TestDiffFailLoudUnsupportedFindBoundsOptions", failLoudFindBoundsFixtures, failLoudSetupFindBounds)
+	addCommandPayloads(m, "TestDiffFailLoudUnsupportedCreateOptions", failLoudCreateOptionFixtures, failLoudSetupNone)
+	addIndexPayloads(m, "TestDiffFailLoudUnsupportedIndexOptions", failLoudIndexOptionFixtures)
+	addCommandPayloads(m, "TestDiffFailLoudCollectionCommands", failLoudCollectionCommandFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, "TestDiffFailLoudExternalEngineSurfaces", failLoudExternalEngineFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, "TestDiffFailLoudUnsupportedOperatorsAndStages", failLoudOperatorStageFixtures, failLoudSetupSeed)
+	addExprPayloads(m, "TestDiffFailLoudDecimalMathOperators", failLoudDecimalMathFixtures)
+	return m
+}
+
+func addCommandPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudCommandFixture, setup failLoudSetup) {
 	for _, fixture := range fixtures {
-		for _, ref := range fixture.evidence {
-			m[evidenceKey(ref.family, ref.name, ref.region)] = append(m[evidenceKey(ref.family, ref.name, ref.region)], fixture.evidenceLabel(testName))
-		}
+		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
+			label: fixture.evidenceLabel(testName),
+			db:    fixture.db,
+			setup: setup,
+			cmd:   fixture.cmd,
+		})
 	}
 }
 
-func addExprFixtureEvidence(m map[string][]string, testName string, fixtures []failLoudExprFixture) {
+func addIndexPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudIndexFixture) {
 	for _, fixture := range fixtures {
-		for _, ref := range fixture.evidence {
-			m[evidenceKey(ref.family, ref.name, ref.region)] = append(m[evidenceKey(ref.family, ref.name, ref.region)], fixture.evidenceLabel(testName))
-		}
+		fixture := fixture
+		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
+			label: fixture.evidenceLabel(testName),
+			setup: failLoudSetupNone,
+			cmd: func(coll string) bson.D {
+				return bD(bE("createIndexes", coll), bE("indexes", bson.A{fixture.idx}))
+			},
+		})
+	}
+}
+
+func addExprPayloads(m map[string][]failLoudPayload, testName string, fixtures []failLoudExprFixture) {
+	for _, fixture := range fixtures {
+		fixture := fixture
+		addFailLoudPayload(m, fixture.evidence, failLoudPayload{
+			label: fixture.evidenceLabel(testName),
+			setup: failLoudSetupSeed,
+			cmd: func(coll string) bson.D {
+				pipeline := bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", fixture.expr))))}
+				return bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+			},
+		})
+	}
+}
+
+func addFailLoudPayload(m map[string][]failLoudPayload, refs []surfaceRef, payload failLoudPayload) {
+	if len(refs) == 0 {
+		panic("mongotest: fail-loud fixture without surface evidence: " + payload.label)
+	}
+	for _, ref := range refs {
+		key := evidenceKey(ref.family, ref.name, ref.region)
+		m[key] = append(m[key], payload)
 	}
 }

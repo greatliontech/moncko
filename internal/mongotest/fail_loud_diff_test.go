@@ -55,6 +55,44 @@ func seedFailLoudCollection(t failer, b *backends, coll string) {
 	})
 }
 
+func TestDiffFailLoudSurfaceGuarantees(t *testing.T) {
+	b := dialBackends(t)
+	payloads := failLoudPayloadsBySurface()
+	for _, row := range failLoudSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing fail-loud payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runFailLoudPayload(t, b, payload)
+				})
+			}
+		})
+	}
+}
+
+func runFailLoudPayload(t *testing.T, b *backends, payload failLoudPayload) {
+	t.Helper()
+	coll := freshColl()
+	defer dropColl(b, coll)
+	switch payload.setup {
+	case failLoudSetupNone:
+	case failLoudSetupSeed:
+		seedFailLoudCollection(t, b, coll)
+	case failLoudSetupFindBounds:
+		seedFailLoudCollection(t, b, coll)
+		idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
+		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, idx), runCreateIndexes(t, b.moncko, coll, idx))
+	default:
+		t.Fatalf("%s: unknown fail-loud setup %q", payload.label, payload.setup)
+	}
+	assertOracleOKMonckoUnsupportedOnDB(t, b, payload.database(), payload.label, payload.cmd(coll))
+}
+
 func TestDiffFailLoudRecognizedCommands(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
