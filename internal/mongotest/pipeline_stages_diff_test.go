@@ -943,8 +943,7 @@ func compareCollectionByID(t failer, b *backends, coll string) {
 // compares the (empty) cursor result + error code, then reads the written collection back sorted by _id.
 // Covers the string / {db,coll} /
 // self forms with an optional $project, an empty source (target emptied), a duplicate-_id output (a
-// write error that must leave the target untouched), $out not last (40601), and the spec errors
-// (16990 / IDL 40414 / 40415). ---
+// write error that must leave the target untouched), and the spec errors (16990 / IDL 40414 / 40415). ---
 
 func TestDiffOut(t *testing.T) {
 	b := dialBackends(t)
@@ -1008,12 +1007,6 @@ func TestDiffOut(t *testing.T) {
 		insertBoth(t, b, tgt, []bson.Raw{doc(99, bE("old", int32(1)))}) // must survive the failed $out
 		pipe := bson.A{bD(bE("$project", bD(bE("_id", bD(bE("$literal", int32(0)))), bE("a", int32(1))))), bD(bE("$out", tgt))}
 		run(t, src, pipe, tgt) // both fail (duplicate _id); the target is left untouched on both
-	})
-	t.Run("not-last", func(t *testing.T) {
-		src := freshColl()
-		defer dropColl(b, src)
-		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$out", "x")), bD(bE("$match", bD()))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 	t.Run("spec-errors", func(t *testing.T) {
 		src := freshColl()

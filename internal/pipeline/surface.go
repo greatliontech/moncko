@@ -70,7 +70,9 @@ var stageSpecs = []stageSpec{
 	implementedStage("$sample"),
 	implementedStage("$redact"),
 	implementedStage("$documents", facetDisallowedStage, collectionlessStage),
-	implementedStage("$out", facetDisallowedStage, writeStage),
+	implementedStage("$out", facetDisallowedStage, writeStage, withGuarantees(
+		stageParseError("$out", "non-final position", surface.EvidenceCaseOutNonFinalPosition),
+	)),
 	implementedStage("$merge", facetDisallowedStage, writeStage),
 	implementedStage("$setWindowFields"),
 	implementedStage("$fill"),
