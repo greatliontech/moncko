@@ -64,13 +64,56 @@ Do not move oracle/test mechanics into production packages. If a generator range
 contract, expose it as data-only metadata from the owning production package; if it is sampling strategy,
 keep it in `internal/mongotest`.
 
-## Evidence encoding decision
+## Evidence binding decision
 
-Use concrete row-keyed evidence specs in `internal/mongotest`, not a universal executor interface in
-`internal/surface`. Evidence may be one-to-one with a row, or one spec may cover a set of rows selected
-from declarations.
+Use production-declared, data-only evidence bindings plus concrete evidence specs in `internal/mongotest`,
+not a universal executor interface in `internal/surface`. A `surface.Guarantee` row is the source of truth
+for what must be proved; its evidence binding names the runner family and any required semantic cases.
+`internal/mongotest` implements that runner and supplies BSON payloads, setup, live oracle execution, and
+compare helpers.
 
-The core shape is:
+The production-owned binding shape is:
+
+```go
+type Guarantee struct {
+    Atom        Atom
+    Region      string
+    Expectation Expectation
+    Compare     Compare
+    Oracle      Oracle
+    Placement   Placement
+    Evidence    Evidence
+}
+
+type Evidence struct {
+    Runner EvidenceRunner
+    Cases  []EvidenceCase // optional semantic cases the runner must cover, for example absent/empty/withDocs
+}
+
+type EvidenceRunner string
+type EvidenceCase string
+
+const (
+    EvidenceFailLoud         EvidenceRunner = "failLoud"
+    EvidenceCommandError     EvidenceRunner = "commandError"
+    EvidenceStageParseError  EvidenceRunner = "stageParseError"
+    EvidenceCursorBatch      EvidenceRunner = "cursorBatch"
+    EvidenceDropCommandReply EvidenceRunner = "dropCommandReply"
+    EvidenceExprParity       EvidenceRunner = "exprParity"
+)
+
+const (
+    EvidenceCaseAbsent   EvidenceCase = "absent"
+    EvidenceCaseEmpty    EvidenceCase = "empty"
+    EvidenceCaseWithDocs EvidenceCase = "withDocs"
+)
+```
+
+`internal/surface` owns the runner/case enum domains and `Valid()` checks. Runner-specific case sets stay
+data-only; for example `EvidenceDropCommandReply` may require `absent`, `empty`, and `withDocs`, while
+the BSON commands and target setup that realize those cases remain in `internal/mongotest`.
+
+The test-owned executable shape is:
 
 ```go
 type evidence struct {
@@ -80,7 +123,9 @@ type evidence struct {
 }
 ```
 
-Set-shaped evidence derives keys from declared rows instead of hard-coding the tested surface:
+Evidence specs attach to rows by `row.Evidence.Runner`, then validate any row-declared cases. They do not
+reconstruct runner membership from atom names, regions, placements, or ad-hoc test predicates. Set-shaped
+evidence derives keys from declared rows that name the same runner and compatible projection:
 
 ```go
 type exprEvidence struct {
@@ -93,7 +138,13 @@ type exprEvidence struct {
 func (e exprEvidence) keys(rows []surface.Guarantee) []string {
 	var keys []string
 	for _, row := range rows {
-		if row.Atom.Family == surface.FamilyExpr && row.Region == e.region && row.Compare == e.cmp {
+		if row.Atom.Family == surface.FamilyExpr &&
+			row.Evidence.Runner == surface.EvidenceExprParity &&
+			row.Region == e.region &&
+			row.Expectation == surface.ExpectationParity &&
+			row.Compare == e.cmp &&
+			row.Oracle == surface.OracleStandaloneOK &&
+			row.Placement == surface.PlacementEvalTime {
 			keys = append(keys, row.Key())
 		}
 	}
@@ -101,8 +152,10 @@ func (e exprEvidence) keys(rows []surface.Guarantee) []string {
 }
 ```
 
-This keeps the selector authoritative in production-owned `surface.Guarantee` rows while leaving test
-execution mechanics in `internal/mongotest`.
+This keeps both the selector and the required case coverage authoritative in production-owned
+`surface.Guarantee` rows while leaving executable test mechanics in `internal/mongotest`. A test-local
+predicate may validate that a row is compatible with a runner, but it must not be the source of truth for
+runner membership.
 
 ## Remaining evidence-shape decisions
 
@@ -111,19 +164,19 @@ Selectors therefore include the row family, expectation, compare mode, oracle po
 region. Do not use a broad placement as a proxy for a narrower runner; add a precise placement or make the
 evidence one-to-one instead.
 
-- Command error-code evidence uses `expectation=error-code`, `compare=errorCode`,
-  `oracle=standaloneRejects`, and `placement=commandError`. The evidence runner asserts both backends
-  reject and compares the MongoDB error code only. Top-level and nested command validation rows may share
-  this runner when their payloads are command-level failures.
-- Cursor command reply evidence uses `placement=cursorReply`. The runner compares batch documents
-  byte-exactly and compares cursor identity only as open/closed state; backend-specific cursor IDs are
-  command-envelope data and are never compared literally. Non-cursor command replies do not use this
-  placement.
-- Non-cursor command reply parity uses `placement=commandReply` and stays one-to-one until a homogeneous
-  runner family exists. A row for a command reply must name the tested projection in its region (for
-  example target state, name set, or admin command state) and its evidence must state the projection it
-  compares. Do not add a generic command-reply selector that would pull list, DDL, rename, and scalar reply
-  shapes into one runner.
+- Command error-code evidence uses a command-error runner with `expectation=error-code`,
+  `compare=errorCode`, `oracle=standaloneRejects`, and `placement=commandError`. The evidence runner
+  asserts both backends reject and compares the MongoDB error code only. Top-level and nested command
+  validation rows may share this runner when their payloads are command-level failures.
+- Cursor command reply evidence uses a cursor-reply runner with `placement=cursorReply`. The runner
+  compares batch documents byte-exactly and compares cursor identity only as open/closed state;
+  backend-specific cursor IDs are command-envelope data and are never compared literally. Non-cursor
+  command replies do not use this placement.
+- Non-cursor command reply parity uses `placement=commandReply` and one-to-one evidence runners until a
+  homogeneous runner family exists. A row for a command reply must name the tested projection in its region
+  (for example target state, name set, or admin command state), name the runner in `Evidence.Runner`, and
+  declare any required target-state cases in `Evidence.Cases`. Do not add a generic command-reply selector
+  that would pull list, DDL, rename, and scalar reply shapes into one runner.
 - Query operator parity rows are keyed by the operator atom and by the command envelope that proves it,
   not by a global "query implemented" status. For generated filters, use regions such as `find generated
   filter`, `count generated filter`, `distinct generated filter`, and `$match generated filter`; the
