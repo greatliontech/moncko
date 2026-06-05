@@ -18,7 +18,7 @@ of 16 metadata types (document_metadata_fields.cpp `kMetaNameToMetaType`). Each 
   `searchScore`, `searchScoreDetails`, `searchSequenceToken`, `timeseriesBucketMinTime`,
   `timeseriesBucketMaxTime`) evaluate to **missing**, matching both engines when no upstream source has
   attached metadata.
-- `score`/`scoreDetails` reject at parse with `FailedToParse` (9), matching stock MongoDB 8.0 where
+- `score`/`scoreDetails` reject at parse with `FailedToParse` (9), matching stock MongoDB 8.0.23 where
   `featureFlagRankFusionFull` defaults off.
 - Non-string arguments and unknown names follow MongoDB's parser errors (17307 / 17308).
 
@@ -28,7 +28,7 @@ This partial is intentionally source-free: moncko does not synthesize query-exec
 
 The behaviour for an *unavailable* metadata field is **not the same across mongod's two execution
 engines**, which is the fatal problem for moncko's single engine. Probed against the pinned oracle
-(mongo:8.0), projecting `{$project: {r: {$meta: T}}}` (SBE) vs. evaluating the same in a classic
+(mongo:8.0.23), projecting `{$project: {r: {$meta: T}}}` (SBE) vs. evaluating the same in a classic
 `{$expr: …}` (find/$match) gives, for the *same* `{$meta: T}`:
 
 | type(s) | SBE (`$project`) | classic (`$expr`) |

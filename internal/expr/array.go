@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Array expressions, grounded in expression.cpp v8.0: the accessors ($size/$arrayElemAt/$first/$last),
+// Array expressions, grounded in expression.cpp r8.0.23: the accessors ($size/$arrayElemAt/$first/$last),
 // membership/concat ($concatArrays/$in/$anyElementTrue/$allElementsTrue), and the manipulation/search
 // ops ($reverseArray/$slice/$indexOfArray). These are the EXPRESSION forms — distinct from the $size
 // query operator and the $first/$last $group accumulators (separate nodes). Null/missing propagation and

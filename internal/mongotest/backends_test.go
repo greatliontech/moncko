@@ -35,7 +35,7 @@ const oracleSeccompProfile = `{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"na
 
 var oracleURI string
 
-// TestMain stands up the oracle once for all conformance tests: a real mongo:8.0 (testcontainers,
+// TestMain stands up the oracle once for all conformance tests: a real mongo:8.0.23 (testcontainers,
 // digest-pinned), or the server at MONCKO_MONGO_URI if set (override for an already-running oracle).
 // It runs only under -tags conformance; the default hermetic suite has no TestMain.
 func TestMain(m *testing.M) {

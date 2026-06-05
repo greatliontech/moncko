@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// $zip ({inputs, useLongestLength?, defaults?}), grounded in expression.cpp v8.0. Transposes parallel
+// $zip ({inputs, useLongestLength?, defaults?}), grounded in expression.cpp r8.0.23. Transposes parallel
 // arrays: row r of the output is [inputs[0][r], inputs[1][r], ...]. A nullish input yields null; a
 // non-array input is 34468. The output length is the longest input (useLongestLength: true) or the
 // shortest (default false); a row past an input's end takes that input's default (null if none), and the

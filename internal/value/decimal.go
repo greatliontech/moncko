@@ -99,7 +99,7 @@ func (d Decimal) toFloat() float64 {
 	return f
 }
 
-// compareDecimals ports compare_numbers.h compareDecimals (v8.0): numeric order for finite/±Inf,
+// compareDecimals ports compare_numbers.h compareDecimals (r8.0.23): numeric order for finite/±Inf,
 // then NaN rules — a NaN sorts below every non-NaN, and NaN==NaN. (mongo calls Intel isGreater/
 // isLess first, which are false for NaN, then the NaN checks; finite/Inf is the exact value order.)
 func compareDecimals(l, r Decimal) int {
@@ -112,7 +112,7 @@ func compareDecimals(l, r Decimal) int {
 	return l.rat().Cmp(r.rat())
 }
 
-// compareDecimalToDouble ports compareDecimalToDouble (v8.0). mongo's round-toward-negative +
+// compareDecimalToDouble ports compareDecimalToDouble (r8.0.23). mongo's round-toward-negative +
 // inexact-flag trick computes the exact value order for finite operands, which is exactly an exact
 // rational comparison; NaN/±Inf get the same rules as compareDoubles (NaN lowest).
 func compareDecimalToDouble(d Decimal, f float64) int {

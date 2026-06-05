@@ -1,8 +1,8 @@
 # expr — aggregation-expression AST (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3. This is
-> architectural discovery grounded in the **mongo v8.0 source** (`~/repos/github.com/mongodb/mongo`,
-> branch `v8.0`) and cross-checked against the POC pitfall-log — **not** a port of either. Every
+> architectural discovery grounded in the **mongo r8.0.23 source** (`~/repos/github.com/mongodb/mongo`,
+> release ref `r8.0.23`) and cross-checked against the POC pitfall-log — **not** a port of either. Every
 > behavioural claim cites a source location (`file:line`); the differential is the final authority.
 > Open design questions are marked **OPEN** and resolved when `expr` is built, not here.
 
@@ -207,7 +207,7 @@ ledger + generator hook (§4).
 *(Resolved: §7 sharing mechanism — deferred-with-principle, start concrete / extract when earned;
 §8 interface — exported `Eval`/`Optimize` methods + `isExpr()` seal.)*
 
-## References (mongo v8.0)
+## References (mongo r8.0.23)
 
 - `src/mongo/db/pipeline/expression.h` — base class, registration macros, arity templates.
 - `src/mongo/db/pipeline/expression.cpp` — dispatch, parse-time validation, optimize, field paths.

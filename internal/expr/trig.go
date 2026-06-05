@@ -8,7 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Trigonometric expressions (expression_trigonometric.h v8.0) over int32/int64/double — bounded
+// Trigonometric expressions (expression_trigonometric.h r8.0.23) over int32/int64/double — bounded
 // ($sin/$cos/$tan/$asin/$acos/$atanh/$acosh), unbounded ($atan/$sinh/$cosh/$tanh/$asinh), the
 // two-argument $atan2, and the $degreesToRadians/$radiansToDegrees conversions. A decimal argument is
 // loud-unimplemented (the single-arg ops via singleNumericExpr, $atan2 via twoNumericExpr) — mongod's

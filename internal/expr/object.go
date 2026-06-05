@@ -8,7 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Object expressions ($mergeObjects/$objectToArray/$arrayToObject), grounded in expression.cpp v8.0
+// Object expressions ($mergeObjects/$objectToArray/$arrayToObject), grounded in expression.cpp r8.0.23
 // and accumulator_merge_objects.cpp. These are the EXPRESSION forms — $mergeObjects is distinct from
 // the $group accumulator (and the expression form uses the classic 40400, not the accumulator's SBE
 // 5911200). All argument-error codes are the classic ones and verified identical on the SBE aggregate

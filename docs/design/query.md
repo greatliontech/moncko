@@ -1,7 +1,7 @@
 # query — match-expression AST (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3.3 and
-> [`expr.md`](expr.md). Grounded in the **mongo v8.0 source** (`src/mongo/db/matcher/`) and
+> [`expr.md`](expr.md). Grounded in the **mongo r8.0.23 source** (`src/mongo/db/matcher/`) and
 > cross-checked against the POC pitfall-log — **not** a port. Behavioural claims cite `file:line`; the
 > differential is the final authority. This layer reuses `expr.md`'s lifecycle and interface
 > decisions — this doc records what is **different** in the matcher.
@@ -149,7 +149,7 @@ constructs — backreferences, lookaround, the `x` flag — are an accepted opte
 `expr.md` §7 — deferred-with-principle: one facility shared by `expr`+`query`, start concrete,
 extract a declarative spec only when several real operators prove it.)*
 
-## References (mongo v8.0)
+## References (mongo r8.0.23)
 
 - `src/mongo/db/matcher/expression.h` — base `MatchExpression`, `MatchType`, `MatchCategory`, optimize.
 - `src/mongo/db/matcher/expression_parser.cpp` — parse loop, dual dispatch, error codes.

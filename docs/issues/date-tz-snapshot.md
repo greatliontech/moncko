@@ -9,7 +9,7 @@ The date operators (`$year`/`$hour`/… extractors, and the later `$date*` arith
 resolve a named timezone with Go's `time` package: a UTC offset (`±HH`/`±HHMM`/`±HH:MM`, parsed
 exactly as `TimeZoneDatabase::parseUtcOffset`) or an IANA zone via `time.LoadLocation`, backed by the
 embedded `time/tzdata` snapshot. mongod resolves against the tz database **bundled in its timelib
-build** (a frozen snapshot — timelib lib 2022.10 with a recent tzdata bundle in mongo:8.0).
+build** (a frozen snapshot — timelib lib 2022.10 with a recent tzdata bundle in mongo:8.0.23).
 
 For the **UTC zone** the two are byte-identical across the entire `int64`-millis range (verified —
 this is pure proleptic-Gregorian arithmetic). For **named/offset zones** in the **modern range** they

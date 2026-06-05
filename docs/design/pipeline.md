@@ -1,7 +1,7 @@
 # pipeline — aggregation-stage AST (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3.3 and
-> [`expr.md`](expr.md)/[`query.md`](query.md). Grounded in the **mongo v8.0 source**
+> [`expr.md`](expr.md)/[`query.md`](query.md). Grounded in the **mongo r8.0.23 source**
 > (`src/mongo/db/pipeline/`) and cross-checked against the POC pitfall-log — **not** a port.
 > Behavioural claims cite `file:line`; the differential is the authority. Per the project directive,
 > this defines the **whole** stage surface (every stage, accumulator, window-function, and the
@@ -157,7 +157,7 @@ proves the duplication.
 3. First stage slice — `$match`/`$project`/`$sort`/`$limit`/`$skip`/`$count` is the natural seed
    (reuses query+expr+value); confirm.
 
-## References (mongo v8.0)
+## References (mongo r8.0.23)
 - `src/mongo/db/pipeline/document_source.h` — `DocumentSource`, `GetNextResult`, registration, `StageConstraints`, `optimizeAt`.
 - `src/mongo/db/pipeline/pipeline.{h,cpp}` — `Pipeline`, `SourceContainer`, `optimizePipeline`, `stitch`, `validateCommon`.
 - `src/mongo/db/pipeline/document_source_*.{h,cpp}` — the individual stages.

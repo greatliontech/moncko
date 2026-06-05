@@ -146,7 +146,7 @@ func genGroupSpec(t *rapid.T) any {
 			bD(bE("_id", "$g"), bE("c", int32(5))),                                   // 40234 accumulator not object
 			bD(bE("_id", "$g"), bE("c", bD(bE("$sum", int32(1)), bE("$min", "$v")))), // 40238 two accumulators
 			bD(bE("_id", "$g"), bE("c", bD(bE("$nope", int32(1))))),                  // 15952 unknown accumulator
-			bD(bE("_id", "$g"), bE("c", bD(bE("$concatArrays", "$v")))),              // 15952 (array expression, not an accumulator in v8.0)
+			bD(bE("_id", "$g"), bE("c", bD(bE("$concatArrays", "$v")))),              // 15952 (array expression, not an accumulator in 8.0.23)
 			bD(bE("_id", "$g"), bE("c", bD(bE("$setUnion", "$v")))),                  // 15952 (likewise)
 			bD(bE("_id", "$g"), bE("c", bD(bE("$count", int32(1))))),                 // 14 $count takes no args
 		}).Draw(t, "gbad")
@@ -1520,8 +1520,8 @@ func genWindowPercentileDoc(t *rapid.T, id, s int) bson.Raw {
 
 // genWindowPercentileField builds a $percentile (random p) or $median output body with a random window
 // (the full bounded + unbounded pool — both executors share the exact nearest-rank getValue). The
-// percentiles stay STRICTLY below 1.0: the pinned mongo:8.0 release computes the window percentile via
-// computeTrueRank without the p>=1.0 → n-1 guard (added later on v8.0), so p==1.0 reads one past the end
+// percentiles stay STRICTLY below 1.0: the pinned mongo:8.0.23 release computes the window percentile via
+// computeTrueRank without the p>=1.0 → n-1 guard (added after r8.0.23), so p==1.0 reads one past the end
 // of its sorted multiset and returns DBL_MIN garbage (non-deterministic UB), whereas moncko returns the
 // spec-correct max. That single boundary is excluded from the differential; every p in [0, 1) is exact.
 func genWindowPercentileField(t *rapid.T, median bool) bson.D {
@@ -2627,13 +2627,13 @@ func TestDiffGroupStdDevRapid(t *testing.T) {
 	})
 }
 
-// --- $percentile/$median differential. v8.0 uses the t-digest "approximate" method, but for the small
+// --- $percentile/$median differential. 8.0.23 uses the t-digest "approximate" method, but for the small
 // groups a $group sees (far below the t-digest compaction delta) every value stays its own weight-1
 // centroid, so the result is the EXACT nearest-rank percentile (sorted[ceil(n*p)-1], p<=0→min), and the
 // selected value (coerced to double) is byte-identical to the oracle, so it is compared exactly
 // (logicalSpec()). $percentile returns an array (one value per p; N nulls if the group has no
-// numeric value); $median a scalar (null if empty). p stays strictly in [0, 1): the pinned mongo:8.0
-// release computes percentiles via computeTrueRank without the p>=1.0 → n-1 guard added later on v8.0, so
+// numeric value); $median a scalar (null if empty). p stays strictly in [0, 1): the pinned mongo:8.0.23
+// release computes percentiles via computeTrueRank without the p>=1.0 → n-1 guard added after r8.0.23, so
 // p==1.0 reads one past the end and returns DBL_MIN garbage — for $group too, not just window $percentile
 // (the old relative-tolerance compare masked it, since DBL_MIN ≈ 0). moncko returns the spec-correct max;
 // that single boundary is excluded from the differential. ---
@@ -2681,7 +2681,7 @@ func genPercentileSpec(t *rapid.T) any {
 		return bD(bE("_id", id), bE("r", bD(bE("$median", bD(bE("input", "$x"), bE("method", "approximate"))))))
 	}
 	p := rapid.SampledFrom([]bson.A{
-		{0.5}, {0.25, 0.75}, {0.0, 0.5, 0.9}, {0.1, 0.9}, {0.99}, {0.0}, // p<1.0: p==1.0 is the mongo:8.0 DBL_MIN bug
+		{0.5}, {0.25, 0.75}, {0.0, 0.5, 0.9}, {0.1, 0.9}, {0.99}, {0.0}, // p<1.0: p==1.0 is the mongo:8.0.23 DBL_MIN bug
 	}).Draw(t, "pcp")
 	return bD(bE("_id", id), bE("r", bD(bE("$percentile", bD(bE("input", "$x"), bE("p", p), bE("method", "approximate"))))))
 }

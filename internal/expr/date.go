@@ -11,7 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// date.go — the date component extractors (DateExpressionAcceptingTimeZone, expression.h v8.0):
+// date.go — the date component extractors (DateExpressionAcceptingTimeZone, expression.h r8.0.23):
 // $year $month $dayOfMonth $hour $minute $second $millisecond $dayOfWeek $dayOfYear $week
 // $isoDayOfWeek $isoWeek $isoWeekYear. Each takes a date argument (optionally inside a
 // {date, timezone} object) and reports one calendar component. mongod evaluates these through

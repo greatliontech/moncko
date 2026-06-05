@@ -86,7 +86,7 @@ func isPercentile(k accumKind) bool {
 }
 
 // accKinds maps an implemented accumulator name to its kind. knownAccs additionally names the real
-// v8.0 accumulators moncko recognises but has not implemented (loud-failed as CommandNotSupported,
+// 8.0.23 accumulators moncko recognises but has not implemented (loud-failed as CommandNotSupported,
 // distinct from mongod's 15952 for an unknown operator).
 var accKinds = map[string]accumKind{
 	"$sum": accSum, "$avg": accAvg, "$min": accMin, "$max": accMax,
@@ -98,9 +98,9 @@ var accKinds = map[string]accumKind{
 	"$percentile": accPercentile, "$median": accMedian,
 }
 
-// knownAccs names the real v8.0 accumulators moncko recognises but has not implemented (loud-failed as
+// knownAccs names the real 8.0.23 accumulators moncko recognises but has not implemented (loud-failed as
 // CommandNotSupported, distinct from 15952 for a genuinely unknown operator). $concatArrays/$setUnion
-// are deliberately absent: they are array EXPRESSIONS in v8.0, not accumulators (added as accumulators
+// are deliberately absent: they are array EXPRESSIONS in 8.0.23, not accumulators (added as accumulators
 // only in a later release), so as group operators they are unknown (15952), like any other non-operator.
 var knownAccs = map[string]bool{
 	"$accumulator": true,
@@ -374,7 +374,7 @@ func fieldPathExpr(field string) (expr.Expr, error) {
 }
 
 // parsePercentileMedian parses a $percentile {input, p, method} or $median {input, method} statement
-// (accumulator_percentile.cpp / .idl, a strict struct). v8.0 supports only method "approximate"
+// (accumulator_percentile.cpp / .idl, a strict struct). 8.0.23 supports only method "approximate"
 // (BadValue otherwise). The struct is strict: an unrecognised field is 40415 and a missing required
 // field is 40414 (checked after the field loop). The method validator runs while iterating, so a bad
 // method outranks a missing field; 'p' contents are validated after the IDL parse (parseP). $median
@@ -510,7 +510,7 @@ func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
 	}
 }
 
-// validateAccN coerces and validates an N-accumulator's 'n'. mongo 8.0 runs these accumulators through
+// validateAccN coerces and validates an N-accumulator's 'n'. mongo 8.0.23 runs these accumulators through
 // the SBE $group path, which requires 'n' to be losslessly coercible to a positive 64-bit integer and
 // reports a single 7548606 for a constant 'n' that is non-numeric, fractional, or non-positive
 // (sbe_stage_builder_accumulator.cpp) — not the classic interpreter's distinct codes.
@@ -985,7 +985,7 @@ func (a *stdDevAcc) result() value.Value {
 }
 
 // percentileAcc implements $percentile (an array result, one value per requested p) and $median (a
-// single value, p=[0.5]) — accumulator_percentile.cpp. v8.0 uses the t-digest "approximate" method,
+// single value, p=[0.5]) — accumulator_percentile.cpp. 8.0.23 uses the t-digest "approximate" method,
 // but for the group sizes a $group sees (far below the t-digest delta) no centroid is ever compacted,
 // so every value stays its own weight-1 centroid and the result is the EXACT nearest-rank percentile:
 // the value at computeTrueRank(n, p) in the sorted finite inputs (p>=1 → max, p<=0 → min). Inputs are

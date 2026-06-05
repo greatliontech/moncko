@@ -11,7 +11,7 @@ import (
 )
 
 // projExec is a compiled single-document reshape — $project / $addFields / $set / $unset. It mirrors
-// mongo v8.0's projection executors (projection_node.cpp + {inclusion,exclusion,add_fields}_
+// mongo r8.0.23's projection executors (projection_node.cpp + {inclusion,exclusion,add_fields}_
 // projection_executor.cpp), which share one ProjectionNode tree and differ only in a handful of
 // per-mode behaviours. The three modes:
 //

@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// $map, $filter, and $reduce (expression.cpp v8.0). Each introduces loop variable(s): $map/$filter a
+// $map, $filter, and $reduce (expression.cpp r8.0.23). Each introduces loop variable(s): $map/$filter a
 // single $$<as> (default $$this), $reduce the pair $$this (element) and $$value (accumulator). They
 // extend the parse-time variable scope and eval-time EvalCtx binding that $let established. All force the
 // classic engine (sbeCompatibility=notCompatible in mongod), so their classic argument-error codes hold

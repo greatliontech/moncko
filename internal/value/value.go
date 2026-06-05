@@ -5,7 +5,7 @@ package value
 // to this package (isValue), so a type switch over the kinds is exhaustive.
 //
 // Missing is its own kind, distinct from Null — it models mongo's default-constructed Value (the
-// "absent" state, value.h v8.0), load-bearing across $ifNull / $eq[missing,null] / {f:null} /
+// "absent" state, value.h r8.0.23), load-bearing across $ifNull / $eq[missing,null] / {f:null} /
 // $$REMOVE / the stage tombstone. IsMissing reports it; its Type() is an internal sentinel.
 type Value interface {
 	Type() Type

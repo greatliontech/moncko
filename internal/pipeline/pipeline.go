@@ -2001,7 +2001,7 @@ func isOperatorDoc(rv bson.RawValue) bool {
 	return err == nil && len(elems) > 0 && strings.HasPrefix(elems[0].Key(), "$")
 }
 
-// knownStages is every real v8.0 aggregation stage moncko recognizes but has not implemented yet (so it
+// knownStages is every real 8.0.23 aggregation stage moncko recognizes but has not implemented yet (so it
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{

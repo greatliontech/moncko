@@ -10,10 +10,10 @@ import (
 )
 
 // createOptions is the COMPLETE set of collection-defining options the create command accepts in the
-// pinned oracle (mongo v8.0 src/mongo/db/commands/create.idl). moncko models none of them yet, so any
+// pinned oracle (mongo r8.0.23 src/mongo/db/commands/create.idl). moncko models none of them yet, so any
 // present makes create loud-fail (unimplemented-loud) — never silently ignored, which would be a
 // silent wrong result. A plain create (none present) makes an empty collection. The list is complete
-// for the pinned v8.0 IDL and is re-verified when the oracle digest bumps; `note` is omitted on
+// for the pinned 8.0.23 IDL and is re-verified when the oracle digest bumps; `note` is omitted on
 // purpose (informational string, accepted-and-ignored by mongod, so ignoring it is parity).
 var createOptions = []string{
 	"capped", "size", "max", "validator", "validationLevel", "validationAction",

@@ -17,7 +17,7 @@ func oidHex(t *testing.T, s string) ObjectID {
 }
 
 // TestHashIndexKeyVectors hard-verifies HashIndexKey against mongod's own ExpressionToHashedIndexKey
-// unit-test vectors (expression_test.cpp, v8.0) — these ARE the BSONElementHasher::hash64 contract.
+// unit-test vectors (expression_test.cpp, r8.0.23) — these ARE the BSONElementHasher::hash64 contract.
 func TestHashIndexKeyVectors(t *testing.T) {
 	cases := []struct {
 		name string

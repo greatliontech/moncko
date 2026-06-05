@@ -1,12 +1,12 @@
 # Source-surface audit — silent accepts and registry drift
 
-Lands: when the audited MongoDB 8.0 source-surface gaps below are implemented or made loud as assigned,
+Lands: when the audited MongoDB 8.0.23 source-surface gaps below are implemented or made loud as assigned,
 the already-loud registry drift is explicitly classified, and a source-derived scope/meta-test prevents
 the same class of drift
 
 ## Why this exists
 
-An audit against the MongoDB 8.0 source checkout (`/home/nikolas/repos/github.com/mongodb/mongo`) found
+An audit against the MongoDB 8.0.23 source checkout (`/home/nikolas/repos/github.com/mongodb/mongo`) found
 that moncko's top-level feature names usually either implement behavior or fail loudly, but several
 MongoDB-recognized command options, nested statement fields, and stage forms are currently reachable and
 accepted without being honored. Those are correctness defects: a caller can receive `{ok: 1}` for an input
@@ -18,7 +18,7 @@ recognized-unimplemented / explicitly excluded.
 
 ## Source anchors checked
 
-Use the local MongoDB 8.0 source checkout at `/home/nikolas/repos/github.com/mongodb/mongo` for this
+Use the local MongoDB 8.0.23 source checkout at `/home/nikolas/repos/github.com/mongodb/mongo` for this
 issue. Do not use web/manual references for these source-surface checks; the local checkout is the
 audited reference.
 
@@ -121,7 +121,7 @@ than silent accepts but indicate the scope ledger is incomplete.
 - [ ] Every item above is implemented or made loud as assigned; every `Classify loudly` item is explicitly
   classified. Each item has a regression, conformance, or scope/meta-test.
 - [ ] Add a source-derived scope/meta-test that checks the command field sets, nested statement parsers,
-  stage registry, query registry, and expression registry against the MongoDB 8.0 source-derived
+  stage registry, query registry, and expression registry against the MongoDB 8.0.23 source-derived
   catalogue.
 - [ ] Promote any still-load-bearing rationale into the relevant spec/code comments and delete this
   issue.

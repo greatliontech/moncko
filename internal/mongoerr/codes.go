@@ -1,4 +1,4 @@
-// Code generated from mongo v8.0 src/mongo/base/error_codes.yml; DO NOT EDIT.
+// Code generated from mongo r8.0.23 src/mongo/base/error_codes.yml; DO NOT EDIT.
 // Regenerate: for each `{code: N,name: X}` entry in that file, emit `CodeX Code = N` and a
 // `codeNames[CodeX] = "X"` entry (the two blocks below).
 //

@@ -9,7 +9,7 @@
 ## 1. What it is
 
 `internal/mongotest` (test-only, architecture §4): the machinery that **proves** moncko's fidelity by
-running the same operations against real `mongo:8.0` and against moncko and comparing. It is a
+running the same operations against real `mongo:8.0.23` and against moncko and comparing. It is a
 *verification* context — it asserts the spec set, it does not define behaviour (the differential *is*
 the spec, architecture §1).
 
@@ -39,7 +39,7 @@ harness as `query`/`expr`/`pipeline`/`command` are built.
 Two `*mongo.Client`:
 - **moncko** — `options.Client().SetDialer(monckoDialer)` where `monckoDialer.DialContext` returns one
   end of moncko's `net.Pipe` (served in-process). No socket.
-- **oracle** — real `mongo:8.0`, **testcontainers pinned by image digest** (enforces architecture §0's
+- **oracle** — real `mongo:8.0.23`, **testcontainers pinned by image digest** (enforces architecture §0's
   pinned-oracle invariant — a floating tag silently moves the spec), with a `MONCKO_MONGO_URI`
   **override** for an already-running server (fast local iteration). *(This resolves the turn-1 oracle
   fork: testcontainers-digest-pinned by default, env-URI override.)*
@@ -168,6 +168,6 @@ timestamp/error-text/server-field-order), no less (no loosening that hides a rea
 ## References
 - `mongo-driver/v2` — `options.Client().SetDialer`/`ContextDialer`, `CommandError`/`WriteError` (code extraction).
 - `pgregory.net/rapid` — property generators + state machines (shrinking).
-- testcontainers-go — `mongo:8.0` pinned by digest.
+- testcontainers-go — `mongo:8.0.23` pinned by digest.
 - POC pitfall-log (old repo, re-derive not port): conformance spec (contract-relevant projection,
   conformance-vs-lib-choice methodology) and conformance-reset symmetric-drop note (symmetric reset).

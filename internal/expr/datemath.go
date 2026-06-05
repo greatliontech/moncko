@@ -9,7 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// datemath.go — the date arithmetic operators (expression.cpp + date_time_support.cpp v8.0):
+// datemath.go — the date arithmetic operators (expression.cpp + date_time_support.cpp r8.0.23):
 // $dateAdd / $dateSubtract (ExpressionDateArithmetics), $dateDiff (ExpressionDateDiff), and $dateTrunc
 // (ExpressionDateTrunc). These port timelib's dateAdd / dateDiff / truncateDate one-to-one onto Go's
 // time package, reusing wallToInstant (date.go) for the wall-clock→instant step so curated

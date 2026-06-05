@@ -11,7 +11,7 @@ import (
 // parseExprOp dispatches a single-$-field operator object ({$op: <arg>}) to its node (the §3.2
 // dispatch table as a switch). op includes the leading '$' (the element key). The implemented set is
 // comparison / boolean / conditional / $let / $literal (M.3 core, expr.md §9); every other operator
-// the v8.0 source registers is recognized → loud Unimplemented (the trichotomy's unimplemented-loud,
+// the r8.0.23 source registers is recognized → loud Unimplemented (the trichotomy's unimplemented-loud,
 // a temporary state en route to parity); an unregistered name is the 168 parse error mongo raises.
 func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	switch op {
@@ -1007,7 +1007,7 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 	return node, nil
 }
 
-// unimplementedExprOps is every aggregation-expression operator the v8.0 source registers that M.3
+// unimplementedExprOps is every aggregation-expression operator the r8.0.23 source registers that M.3
 // does not yet implement (names without the '$'). Recognized → loud Unimplemented, so an unknown name
 // (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
 // $_internal* are excluded.

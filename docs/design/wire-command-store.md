@@ -1,7 +1,7 @@
 # wire / command / store — the drivable boundary (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §4. Grounded
-> in the **mongo v8.0 source** (`src/mongo/rpc/`, `src/mongo/db/commands/`, `src/mongo/db/query/`) and
+> in the **mongo r8.0.23 source** (`src/mongo/rpc/`, `src/mongo/db/commands/`, `src/mongo/db/query/`) and
 > the **mongo Go driver** (`mongo-driver/v2`), cross-checked against the POC pitfall-log (its
 > `wire-codec.md` / `connection-handshake.md` / `commands-cursors.md` are driver-verified
 > corner-maps, **re-verified not ported** per D6). The differential is the final authority.
@@ -19,13 +19,13 @@ The seam that makes the engine drivable by a MongoDB driver (architecture §4):
 
 **The linchpin:** `wire`'s transport is a `ContextDialer` returning one end of a `net.Pipe`, served
 per-connection by a goroutine — **no real socket**. So the Cut C differential is two `*mongo.Client`s
-over the *identical* driver: one dials real `mongo:8.0` (TCP), one dials moncko's pipe. The symmetric
+over the *identical* driver: one dials real `mongo:8.0.23` (TCP), one dials moncko's pipe. The symmetric
 two-client differential is the natural shape once this lands (it dissolves the turn-1 foreclosure
 worry).
 
-## 2. The contract — full parity with a `mongo:8.0` **standalone**
+## 2. The contract — full parity with a `mongo:8.0.23` **standalone**
 
-Our oracle is `mongo:8.0` run as a **standalone, no `--auth`** (`docker run mongo:8.0`). **That config
+Our oracle is `mongo:8.0.23` run as a **standalone, no `--auth`** (`docker run mongo:8.0.23`). **That config
 defines the surface.** This is the non-arbitrary scope boundary: behaviours a standalone-no-auth
 mongod does not perform are *out because the oracle itself does not perform them* (the differential
 would fail to even set them up), not because we chose to cap. Full parity, bounded by the oracle.
@@ -122,7 +122,7 @@ A cursor registry maps `cursorId (int64) → cursor state {ns, remaining iterato
   `batchSize` docs (if given) else the default **101 documents** *or* the **16 MiB** message cap,
   whichever first. If the iterator is exhausted by the first batch (or `singleBatch:true`) →
   `cursor.id = 0` (closed inline); else register a non-zero `id`. Modern `find` command `limit` is
-  parsed as a non-negative `safeInt64` by mongo 8.0 IDL; negative legacy-query limits are not accepted
+  parsed as a non-negative `safeInt64` by mongo 8.0.23 IDL; negative legacy-query limits are not accepted
   here.
   Reply: `{cursor:{id, ns, firstBatch:[…]}, ok:1}` (`db/query/cursor_response.h:169`).
 - **`getMore {getMore:id, collection, batchSize?}`** → next batch (fill until `batchSize` else 16 MiB
@@ -208,7 +208,7 @@ per-field **structural compare-mode** asserts shape (type/constraints), flagged 
    define how much of `explain` is parity vs structurally-stubbed (it is a defined command, not
    skipped).
 
-## References (mongo v8.0 + driver)
+## References (mongo r8.0.23 + driver)
 - `src/mongo/rpc/{message.h,op_msg.h,protocol.h}` — framing, OP_MSG, opcodes.
 - `src/mongo/db/commands.h` — `Command`, `CommandRegistry`, `findCommand`.
 - `src/mongo/db/query/cursor_response.h` — cursor reply shape.

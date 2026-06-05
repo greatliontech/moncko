@@ -104,11 +104,11 @@ const (
 	CodeAccFieldOperator      Code = 40236   // the field name cannot be an operator name
 	CodeAccUnary              Code = 40237   // the accumulator is a unary operator (argument cannot be an array)
 	CodeAccOneField           Code = 40238   // the field must specify exactly one accumulator
-	CodeMergeObjectsNonObject Code = 5911200 // $mergeObjects requires object inputs (the SBE $group path mongo 8.0 takes; the classic path is 40400)
+	CodeMergeObjectsNonObject Code = 5911200 // $mergeObjects requires object inputs (the SBE $group path mongo 8.0.23 takes; the classic path is 40400)
 
 	// N-accumulators $minN/$maxN/$firstN/$lastN. The parse-time codes are the classic ones
 	// (accumulator_multi.cpp parseArgs/parse*N); the 'n' VALUE check is deferred to the SBE $group path
-	// mongo 8.0 uses (sbe_stage_builder_accumulator.cpp), which collapses non-numeric/fractional/
+	// mongo 8.0.23 uses (sbe_stage_builder_accumulator.cpp), which collapses non-numeric/fractional/
 	// non-positive n to a single 7548606 for a constant n (the classic 5787902/5787903/5787908 are the
 	// non-SBE path, which 8.0 does not take for these accumulators).
 	CodeNAccMinMaxSpec    Code = 5787900 // $minN/$maxN specification must be an object
@@ -137,7 +137,7 @@ const (
 	CodeSortKeyBadDirection  Code = 15975   // sort key ordering must be 1 (ascending) or -1 (descending)
 	CodeSortKeyDuplicate     Code = 7472500 // sort key must not contain duplicate keys
 
-	// $percentile/$median (accumulator_percentile.cpp + accumulator_percentile.idl, strict). v8.0
+	// $percentile/$median (accumulator_percentile.cpp + accumulator_percentile.idl, strict). 8.0.23
 	// accepts only method "approximate" (BadValue otherwise); the spec is a strict IDL struct, so a
 	// missing required field is CodeIDLFailedToParse (40414) and an unknown field CodeIDLUnknownField
 	// (40415). The 'p' array is validated after the IDL parse.

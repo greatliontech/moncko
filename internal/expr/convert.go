@@ -15,7 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// convert.go — $convert and the $to* shorthands (ExpressionConvert + its ConversionTable, v8.0). A
+// convert.go — $convert and the $to* shorthands (ExpressionConvert + its ConversionTable, r8.0.23). A
 // conversion is looked up in convTable by (inputType, targetType) and applied; a ConversionFailure
 // (code 241) is caught by onError; a nullish input returns onNull; a nullish 'to' returns null.
 //

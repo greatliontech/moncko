@@ -168,11 +168,11 @@ type windowEntry struct {
 	orig int
 }
 
-// validWindowOps is the full set of v8.0 window-function names (the parserMap keys assembled from the
+// validWindowOps is the full set of 8.0.23 window-function names (the parserMap keys assembled from the
 // REGISTER_*_WINDOW_FUNCTION registrations). A $-prefixed output operator outside this set is mongod's
 // FailedToParse "Unrecognized window function" (9); one inside it that moncko has not implemented yet
 // is the loud CommandNotSupported (115). $mergeObjects is deliberately absent — it is an accumulator
-// and an expression in v8.0 but NOT a window function, so {$mergeObjects: …} in a window output is 9.
+// and an expression in 8.0.23 but NOT a window function, so {$mergeObjects: …} in a window output is 9.
 var validWindowOps = map[string]bool{
 	"$sum": true, "$avg": true, "$min": true, "$max": true, "$push": true, "$addToSet": true,
 	"$stdDevPop": true, "$stdDevSamp": true, "$count": true, "$covariancePop": true, "$covarianceSamp": true,

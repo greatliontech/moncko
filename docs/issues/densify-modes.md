@@ -11,7 +11,7 @@ pattern, walks it maintaining a per-partition last-value table, runs `checkFirst
 coincidence check — is what suppresses a generated point at an on-step real, the port reproduces mongod's
 data-dependent anchor chain and its quirks (e.g. the partitioned-`full` duplicate) byte-for-byte.
 
-**Done** (differentially verified by `TestDiffDensify` against mongo:8.0 at rapid @2000): every bounds mode
+**Done** (differentially verified by `TestDiffDensify` against mongo:8.0.23 at rapid @2000): every bounds mode
 (explicit / partition / full, partitioned or not, including the partitioned-`full` duplicate quirk); every
 numeric type (int32 / int64 / double, including the fractional-double anchor chain); date densification with
 both fixed-duration (ms…week) and calendar (month/quarter/year) units; and full parse/validation of every

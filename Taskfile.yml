@@ -60,7 +60,7 @@ tasks:
       - task: test
 
   conformance:
-    desc: Differential conformance vs a real mongo:8.0 oracle (AVX-512 glibc workaround applied; CHECKS/SEED/GLIBC_TUNABLES overridable)
+    desc: Differential conformance vs a real mongo:8.0.23 oracle (AVX-512 glibc workaround applied; CHECKS/SEED/GLIBC_TUNABLES overridable)
     env:
       # Empty (GLIBC_TUNABLES=) makes the harness launch the image pristine.
       MONCKO_ORACLE_GLIBC_TUNABLES: '{{.GLIBC_TUNABLES}}'

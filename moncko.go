@@ -1,5 +1,5 @@
 // Package moncko is an in-process MongoDB mock you can trust: drop it in where a real mongod would
-// be, and it behaves identically — or it fails loudly. It targets MongoDB 8.0 LTS and is verified by
+// be, and it behaves identically — or it fails loudly. It targets MongoDB 8.0.23 and is verified by
 // a differential against the real server (see docs/design/). This package is the public surface; the
 // engine lives under internal/.
 package moncko

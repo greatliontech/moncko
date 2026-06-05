@@ -9,7 +9,7 @@ import (
 )
 
 // Set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset), grounded in
-// expression.cpp v8.0. Set membership and dedup use the default value comparator — value.Compare /
+// expression.cpp r8.0.23. Set membership and dedup use the default value comparator — value.Compare /
 // value.Equal, which is cross-type numeric (1 == 1.0 == NumberLong(1)) and the same order $sort uses.
 // $setUnion and $setIntersection return their result SORTED (mongod builds a std::set<Value> ordered by
 // that comparator); $setDifference preserves first-occurrence order from its left operand. All argument

@@ -589,7 +589,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		}
 		// push_node.cpp performPush: insert the $each values at $position, then $sort the whole array,
 		// then $slice it. nModified follows the operator's structural effect, NOT a byte comparison
-		// (verified against mongo:8.0): a non-empty $each is a modification (even when $slice trims it
+		// (verified against mongo:8.0.23): a non-empty $each is a modification (even when $slice trims it
 		// straight back), a $sort over a non-empty array is a modification (even with no reorder), and a
 		// $slice is a modification only when it actually trims. A $sort/$slice over an empty array, or a
 		// $slice that does not trim, is a no-op.

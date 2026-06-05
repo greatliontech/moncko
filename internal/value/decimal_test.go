@@ -17,11 +17,11 @@ func dec(t *testing.T, s string) Decimal {
 	return Decimal{H: h, L: l}
 }
 
-// TestDecimalCompare hard-verifies the decimal ordering edges against the v8.0 compare_numbers.h
+// TestDecimalCompare hard-verifies the decimal ordering edges against the r8.0.23 compare_numbers.h
 // semantics: representation-independent value equality, NaN below all (NaN==NaN), ±Inf, -0==+0,
 // and exact cross-type comparison with int/long/double (incl. the inexact-double boundary). Each
 // case asserts forward, reverse (=-want), and Equal. (The live differential additionally checks
-// these against real mongo:8.0.)
+// these against real mongo:8.0.23.)
 func TestDecimalCompare(t *testing.T) {
 	cases := []struct {
 		name string
