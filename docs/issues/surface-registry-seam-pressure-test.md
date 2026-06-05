@@ -103,15 +103,20 @@ Where:
 | Evidence | conformance fixture, rapid test, unit/meta-test | Every guarantee claim needs executable evidence |
 | Implementation note | optional `docs/issues/<file>.md` | Tracks why the current executable guarantee is fail-loud or weaker than byte-exact; it is not a guarantee row |
 
-This means the production registry and conformance ledger are related but not identical:
+This means surface declarations are shared execution model, not a test-only ledger:
 
-- Owning production packages expose atoms and static classification next to the dispatch/parser seam.
-- `internal/mongotest` owns guarantee rows, oracle fixtures, compare modes, and evidence labels.
-- A row key is `(atom, region)`, not only `atom`.
-- A meta-test rejects duplicate rows and requires every claimed fail-loud atom to have either an
-  `oracleOKMonckoUnsupported` fixture or a same-code standalone oracle rejection row.
-- Parser/dispatch registries can land as metadata first; replacing parser switches is a later step only
-  where it makes the production code simpler.
+- `internal/surface` owns data-only types for atoms, regions, expectations, compare modes, oracle
+  posture, placement, and optional notes.
+- Each owning family package declares its own surface atoms and guarantee rows next to the dispatch/parser
+  seam.
+- Production consumes the same family declarations for recognition, dispatch, option rejection, placement
+  checks, or runtime fail-loud decisions where that is the smallest correct implementation shape.
+- Tests aggregate the same family declarations and attach executable evidence: conformance fixture labels,
+  rapid test names, or unit/meta-test names.
+- A guarantee row key is `(atom, region)`, not only `atom`.
+- A meta-test rejects duplicate rows and requires every declared guarantee row to have executable evidence.
+- Parser/dispatch registries can start as metadata only where immediately replacing the switch would make
+  behavior riskier, but the target remains production-consuming declarations, not a parallel test ledger.
 
 ## Family pressure-test findings
 
@@ -124,21 +129,27 @@ This means the production registry and conformance ledger are related but not id
 | Expressions | `parseExprOp` switch plus `unimplementedExprOps` | Fits expression atoms, but guarantees need regions because parse-time implemented ops can still be runtime fail-loud for decimal inputs |
 | Pipeline stages | `implementedStages`, `knownStages`, placement maps | Fits stage atoms with flags for implemented, known-unimplemented, facet-disallowed, write-stage, collectionless source, and update-allowed; preserve unknown vs unimplemented vs placement errors |
 | Index spec / key kinds | `parseIndexSpec`, text key detection, unsupported index options | Fits index-field and index-key atoms; keep parsing/emitted-document ordering bespoke to avoid changing index reply parity |
-| Guarantee ledger | `internal/mongotest/*_diff_test.go`, compare helpers, fail-loud fixtures | Ledger lives in conformance code and points at test evidence; it models guarantee rows and complement accounting rather than production dispatch |
+| Guarantee evidence | `internal/mongotest/*_diff_test.go`, compare helpers, fail-loud fixtures | Tests attach executable evidence to family-declared guarantee rows; they do not own a parallel guarantee model |
 
 ## Shape decision
 
 The smallest shape that survives the full matrix is:
 
 ```text
-Atom:       family + name + optional owner/context
-Region:     named input/context partition
-Expectation: parity | fail-loud | error-code
-Compare:    byteExact | logicalOrdered | logicalSet | boundedDoubleApprox | errorCode | oracleOKMonckoUnsupported
-Oracle:     standaloneOK | standaloneRejects
-Placement:  commandError | writeError | parseTime | evalTime | liteParse | containerRestriction
-Evidence:   test/fixture label
-Note:       optional docs/issues/<file>.md rationale for current non-byte/non-parity implementation state
+internal/surface:
+  Atom:       family + name + optional owner/context
+  Region:     named input/context partition
+  Expectation: parity | fail-loud | error-code
+  Compare:    byteExact | logicalOrdered | logicalSet | boundedDoubleApprox | errorCode | oracleOKMonckoUnsupported
+  Oracle:     standaloneOK | standaloneRejects
+  Placement:  commandError | writeError | parseTime | evalTime | liteParse | containerRestriction
+  Note:       optional docs/issues/<file>.md rationale for current non-byte/non-parity implementation state
+
+family package:
+  Surface declarations: atoms + guarantee rows + parser/dispatch metadata where production needs it
+
+internal/mongotest:
+  Evidence: executable test/fixture labels keyed by atom + region
 ```
 
 `deferred` is not part of this guarantee model. It is an implementation-tracking state in issue docs. A
@@ -161,23 +172,28 @@ Rows for one atom must be either a whole-surface row or a set of explicit region
 accounted for by another row. That is how a byte-faithful rapid test can stay narrow without silently
 claiming the full MongoDB-valid range.
 
-The shape deliberately avoids global mutable registration. Package-local registries own atoms; explicit
-aggregation in tests owns coverage.
+The shape deliberately avoids global mutable registration. Family packages expose explicit slices/functions
+that return `internal/surface` declarations. A small aggregator can collect those declarations for tests,
+but declarations remain owned by the family that implements the surface.
 
 ## Implementation checklist from pressure test
 
-- [ ] Define minimal data-only atom and guarantee-row types; keep evidence/test semantics out of
-  production packages.
-- [ ] Add package-local command atoms for dispatch, plus option/nested-option/index atoms where the
-  existing lists already exist.
-- [ ] Add query path/pathless atom views without replacing parser switches in the first cut.
-- [ ] Add expression atom views and guarantee regions for known partitioned math/decimal cases.
-- [ ] Add pipeline stage atom views for recognition and placement flags without replacing stage parser
-  switches in the first cut.
-- [ ] Move fail-loud fixtures into ledger rows keyed by `(atom, region)`, preserving current executable
-  fixtures.
-- [ ] Add a hermetic meta-test for duplicate rows, missing fail-loud fixtures or same-code oracle
-  rejection rows, and bounded compare path constraints.
+- [ ] Create `internal/surface` with minimal data-only types for atoms, guarantee rows, compare modes,
+  oracle posture, placement, and optional implementation notes.
+- [ ] Add package-local command declarations for dispatch, plus option/nested-option/index declarations
+  where the existing lists already exist; build production dispatch/rejection from those declarations
+  where doing so preserves current error ordering.
+- [ ] Add query path/pathless declarations next to parser seams; use them for recognition metadata first,
+  and for parser dispatch only where it reduces duplication without changing `$regex`/`$options` behavior.
+- [ ] Add expression declarations and guarantee regions for known partitioned math/decimal cases; keep
+  parse-time implemented vs runtime fail-loud regions distinct.
+- [ ] Add pipeline stage declarations for recognition and placement flags; use them for known/implemented,
+  facet-disallowed, write-stage, collectionless, and update-allowed checks before replacing parser
+  switches.
+- [ ] Attach `internal/mongotest` executable evidence rows to family-declared guarantees, preserving
+  current fail-loud fixtures and rapid test labels.
+- [ ] Add hermetic meta-tests for duplicate family declarations, missing evidence for declared guarantee
+  rows, and bounded compare path constraints.
 - [ ] Keep byte-faithful sibling tests and add explicit complement rows instead of widening their input
   envelopes beyond the byte-faithful region.
 - [ ] After registry-backed meta-tests pass, delete or retarget this issue doc by promoting the rationale
