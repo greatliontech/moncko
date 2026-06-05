@@ -37,6 +37,18 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 			return nil, mongoerr.Unimplemented("find option " + opt)
 		}
 	}
+	skip, _, err := nonNegativeSafeInt64Arg(req.Body, "skip")
+	if err != nil {
+		return nil, err
+	}
+	limit, _, err := nonNegativeSafeInt64Arg(req.Body, "limit")
+	if err != nil {
+		return nil, err
+	}
+	cursorOpts, err := findCursorOptions(req.Body)
+	if err != nil {
+		return nil, err
+	}
 
 	ns := nsOf(req.Body, req.Command)
 	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
@@ -51,14 +63,6 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 			return nil, err
 		}
 	}
-	skip, _, err := intArg(req.Body, "skip")
-	if err != nil {
-		return nil, err
-	}
-	limit, _, err := intArg(req.Body, "limit")
-	if err != nil {
-		return nil, err
-	}
 	docs = skipLimit(docs, skip, limit)
 	if proj != nil { // projection applies after sort/skip/limit, to the result documents
 		if docs, err = proj(docs); err != nil {
@@ -66,7 +70,22 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 		}
 	}
 
-	return d.firstCursorReply(req.Body, ns, docs)
+	return d.firstCursorReply(ns, docs, cursorOpts), nil
+}
+
+func findCursorOptions(body bson.Raw) (firstCursorOptions, error) {
+	opts := firstCursorOptions{batchSize: defaultBatchSize}
+	if bs, ok, err := nonNegativeSafeInt64Arg(body, "batchSize"); err != nil {
+		return opts, err
+	} else if ok {
+		opts.batchSize = bs
+	}
+	if singleBatch, ok, err := boolArg(body, "singleBatch"); err != nil {
+		return opts, err
+	} else if ok {
+		opts.closeAfterFirst = singleBatch
+	}
+	return opts, nil
 }
 
 // match returns the stored documents in ns that satisfy the matcher. Each candidate is decoded to a

@@ -120,8 +120,10 @@ error for update/delete.
 A cursor registry maps `cursorId (int64) → cursor state {ns, remaining iterator, batchSize, createdAt}`.
 - **`find`/`aggregate`** produce a result iterator, then emit the **first batch**: fill until
   `batchSize` docs (if given) else the default **101 documents** *or* the **16 MiB** message cap,
-  whichever first. If the iterator is exhausted by the first batch (or `singleBatch:true`/`limit`
-  negative) → `cursor.id = 0` (closed inline); else register a non-zero `id`.
+  whichever first. If the iterator is exhausted by the first batch (or `singleBatch:true`) →
+  `cursor.id = 0` (closed inline); else register a non-zero `id`. Modern `find` command `limit` is
+  parsed as a non-negative `safeInt64` by mongo 8.0 IDL; negative legacy-query limits are not accepted
+  here.
   Reply: `{cursor:{id, ns, firstBatch:[…]}, ok:1}` (`db/query/cursor_response.h:169`).
 - **`getMore {getMore:id, collection, batchSize?}`** → next batch (fill until `batchSize` else 16 MiB
   cap), `{cursor:{id, ns, nextBatch:[…]}}`; `id=0` when the iterator drains.

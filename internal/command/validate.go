@@ -1,8 +1,12 @@
 package command
 
 import (
+	"math"
+	"strings"
+
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/wire"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // fieldSet is a set of accepted field names.
@@ -28,6 +32,8 @@ var genericArgs = newFieldSet(
 	"expectPrefix", "requestGossipRoutingCache", "startOrContinueTransaction",
 )
 
+var commandSafeInt64MaxTimeMS = newFieldSet("aggregate", "count", "find", "getmore")
+
 // validateFields enforces mongod's strict per-command field parsing: a top-level field that is not the
 // command-name field, a generic command argument, or one of the command's own fields is rejected as
 // an unknown field (IDLUnknownField, 40415). Strict command wrappers call this before parsing detailed
@@ -39,10 +45,68 @@ func validateFields(req *wire.Request, fields fieldSet) error {
 	}
 	for _, e := range elems {
 		key := e.Key()
-		if key == req.Command || genericArgs[key] || fields[key] {
+		if key == req.Command || fields[key] {
+			continue
+		}
+		if genericArgs[key] {
+			if err := validateGenericArg(req.Command, req.Body, key); err != nil {
+				return err
+			}
 			continue
 		}
 		return mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field '%s.%s' is an unknown field.", req.Command, key)
+	}
+	return nil
+}
+
+func validateLenientGenericArgs(body bson.Raw) error {
+	elems, err := body.Elements()
+	if err != nil {
+		return mongoerr.New(mongoerr.CodeBadValue, "malformed command document")
+	}
+	for _, e := range elems {
+		if !genericArgs[e.Key()] {
+			continue
+		}
+		if err := validateGenericArg("", body, e.Key()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateGenericArg(command string, body bson.Raw, key string) error {
+	switch key {
+	case "maxTimeMS":
+		if commandSafeInt64MaxTimeMS[strings.ToLower(command)] {
+			_, _, err := nonNegativeSafeInt64Arg(body, key)
+			return err
+		}
+		return validateMaxTimeMS(body, key, math.MaxInt32)
+	case "maxTimeMSOpOnly":
+		return validateMaxTimeMS(body, key, int64(math.MaxInt32)+100)
+	default:
+		return nil
+	}
+}
+
+func validateMaxTimeMS(body bson.Raw, key string, max int64) error {
+	rv, err := body.LookupErr(key)
+	if err != nil {
+		return nil
+	}
+	if !rv.IsNumber() {
+		return mongoerr.Newf(mongoerr.CodeBadValue, "%s must be a number", key)
+	}
+	n := safeNumberLong(rv)
+	if n < 0 || n > max {
+		return mongoerr.Newf(mongoerr.CodeBadValue, "%d value for %s is out of range [0, %d]", n, key, max)
+	}
+	if rv.Type == bson.TypeDouble {
+		d := rv.Double()
+		if math.Floor(d) != d {
+			return mongoerr.Newf(mongoerr.CodeBadValue, "%s has non-integral value", key)
+		}
 	}
 	return nil
 }

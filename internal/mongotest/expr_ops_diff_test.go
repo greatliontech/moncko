@@ -1323,7 +1323,11 @@ func TestDiffGetSetFieldRapid(t *testing.T) {
 			}
 			d.Set("dd", sub)
 			d.Set("fn", value.Str(rapid.SampledFrom([]string{"a", "b", "c", "z"}).Draw(t, "fn")))
-			d.Set("x", genValue(0).Draw(t, "x")) // a scalar (used as a non-object input / a set value)
+			x := genValue(0).Draw(t, "x") // a scalar (used as a non-object input / a set value)
+			if ts, ok := x.(value.Timestamp); ok && ts.T == 0 && ts.I == 0 {
+				x = value.Timestamp{T: 0, I: 1} // top-level Timestamp(0,0) is server-generated payload.
+			}
+			d.Set("x", x)
 			raw, err := d.ToRaw()
 			if err != nil {
 				panic(err)

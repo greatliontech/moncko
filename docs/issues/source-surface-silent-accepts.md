@@ -18,6 +18,10 @@ recognized-unimplemented / explicitly excluded.
 
 ## Source anchors checked
 
+Use the local MongoDB 8.0 source checkout at `/home/nikolas/repos/github.com/mongodb/mongo` for this
+issue. Do not use web/manual references for these source-surface checks; the local checkout is the
+audited reference.
+
 - Command fields/options: MongoDB `generic_argument.idl`, `find_command.idl`, `aggregate_command.idl`,
   `count_command.idl`, `getmore_command.idl`, and `write_ops.idl`; moncko `internal/command`.
 - Aggregation stages/forms: MongoDB `document_source*.cpp`, `sort_pattern.cpp`,
@@ -43,13 +47,13 @@ These are validation or cursor semantics that can be matched directly.
 
 ### Command and cursor validation
 
-- [ ] Honor `find.singleBatch`. Reproducer:
+- [x] Honor `find.singleBatch`. Reproducer:
   `db.runCommand({find: "c", batchSize: 1, singleBatch: true})` over multiple documents should close the
   cursor inline (`cursor.id: 0`), but moncko can register a live cursor.
-- [ ] Honor `aggregate.cursor.batchSize`. Reproducer:
+- [x] Honor `aggregate.cursor.batchSize`. Reproducer:
   `db.runCommand({aggregate: "c", pipeline: [], cursor: {batchSize: 1}})` should limit the first batch.
-- [ ] Validate generic `maxTimeMS` as MongoDB does instead of accepting invalid values by name only.
-- [ ] Validate `find.skip`, `find.limit`, `find.batchSize`, `count.skip`, and `getMore.batchSize` so
+- [x] Validate generic `maxTimeMS` as MongoDB does instead of accepting invalid values by name only.
+- [x] Validate `find.skip`, `find.limit`, `find.batchSize`, `count.skip`, and `getMore.batchSize` so
   invalid values cannot become no-op, unlimited, or default behavior.
 
 ### Nested write statement strictness

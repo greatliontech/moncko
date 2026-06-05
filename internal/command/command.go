@@ -65,7 +65,14 @@ func strictCommand(h handlerFunc, fields fieldSet) handlerFunc {
 	}
 }
 
-func lenientCommand(h handlerFunc) handlerFunc { return h }
+func lenientCommand(h handlerFunc) handlerFunc {
+	return func(d *Dispatcher, req *wire.Request) (bson.D, error) {
+		if err := validateLenientGenericArgs(req.Body); err != nil {
+			return nil, err
+		}
+		return h(d, req)
+	}
+}
 
 // commands is the dispatch table: each recognized command (lower-cased wire name) → its handler method
 // with the relevant validation envelope. A name absent here is not a real MongoDB command (CommandNotFound).
@@ -87,7 +94,7 @@ var commands = map[string]handlerFunc{
 		"let", "term", "readOnce", "allowSpeculativeMajorityRead", "$_requestResumeToken", "$_resumeAfter",
 		"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
 		"mirrored", "sampleId", "includeQueryStatsMetrics")),
-	"getmore":         strictCommand((*Dispatcher).getMore, newFieldSet("collection", "batchSize", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")),
+	"getmore":         strictCommand((*Dispatcher).getMore, newFieldSet("collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")),
 	"killcursors":     strictCommand((*Dispatcher).killCursors, newFieldSet("cursors")),
 	"count":           strictCommand((*Dispatcher).count, newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId")),
 	"distinct":        strictCommand((*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),

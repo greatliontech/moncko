@@ -36,10 +36,13 @@ func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
+	if limit == -1<<63 {
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "limit value for count cannot be min long")
+	}
 	if limit < 0 {
 		limit = -limit // for counts, limit and -limit mean the same thing (countParseLimit)
 	}
-	skip, _, err := intArg(req.Body, "skip")
+	skip, _, err := nonNegativeSafeInt64Arg(req.Body, "skip")
 	if err != nil {
 		return nil, err
 	}

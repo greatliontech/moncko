@@ -22,6 +22,10 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 			return nil, mongoerr.Unimplemented("aggregate option " + opt)
 		}
 	}
+	cursorOpts, err := aggregateCursorOptions(req.Body)
+	if err != nil {
+		return nil, err
+	}
 	db := strVal(req.Body, "$db")
 	pipelineRV := req.Body.Lookup("pipeline")
 	pipe, err := pipeline.Parse(pipeline.Context{Store: d.store, DB: db}, pipelineRV)
@@ -49,5 +53,32 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.firstCursorReply(req.Body, ns, rawOut)
+	return d.firstCursorReply(ns, rawOut, cursorOpts), nil
+}
+
+func aggregateCursorOptions(body bson.Raw) (firstCursorOptions, error) {
+	opts := firstCursorOptions{batchSize: defaultBatchSize}
+	rv, err := body.LookupErr("cursor")
+	if err != nil {
+		return opts, nil
+	}
+	doc, ok := rv.DocumentOK()
+	if !ok {
+		return opts, mongoerr.New(mongoerr.CodeTypeMismatch, "cursor field must be missing or an object")
+	}
+	elems, err := bson.Raw(doc).Elements()
+	if err != nil {
+		return opts, mongoerr.New(mongoerr.CodeBadValue, "malformed cursor document")
+	}
+	for _, e := range elems {
+		if e.Key() != "batchSize" {
+			return opts, mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field 'cursor.%s' is an unknown field.", e.Key())
+		}
+	}
+	if bs, ok, err := nonNegativeSafeInt64Arg(bson.Raw(doc), "batchSize"); err != nil {
+		return opts, err
+	} else if ok {
+		opts.batchSize = bs
+	}
+	return opts, nil
 }

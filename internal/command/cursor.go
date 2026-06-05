@@ -26,6 +26,11 @@ type cursorState struct {
 	remaining []bson.Raw
 }
 
+type firstCursorOptions struct {
+	batchSize       int64
+	closeAfterFirst bool
+}
+
 func newCursorRegistry() *cursorRegistry {
 	return &cursorRegistry{cursors: map[int64]*cursorState{}}
 }
@@ -43,7 +48,7 @@ func (r *cursorRegistry) register(ns string, docs []bson.Raw) int64 {
 // take returns the next batch for cursor id (up to limit documents / maxBatchBytes), its namespace,
 // whether the cursor is still alive afterward, and whether the id was found. An exhausted cursor is
 // removed.
-func (r *cursorRegistry) take(id int64, limit int) (batch []bson.Raw, ns string, alive, found bool) {
+func (r *cursorRegistry) take(id int64, limit int64) (batch []bson.Raw, ns string, alive, found bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cur, ok := r.cursors[id]
@@ -70,14 +75,21 @@ func (r *cursorRegistry) remove(id int64) bool {
 	return false
 }
 
+func (r *cursorRegistry) exists(id int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.cursors[id]
+	return ok
+}
+
 // splitBatch returns the first batch (up to limit documents, and up to maxBatchBytes cumulative) and
-// the remainder.
-func splitBatch(docs []bson.Raw, limit int) (batch, rest []bson.Raw) {
-	if limit <= 0 || limit > len(docs) {
-		limit = len(docs)
+// the remainder. A negative limit means no document-count cap; zero is an explicit empty batch.
+func splitBatch(docs []bson.Raw, limit int64) (batch, rest []bson.Raw) {
+	if limit < 0 || limit > int64(len(docs)) {
+		limit = int64(len(docs))
 	}
 	n, bytes := 0, 0
-	for n < limit {
+	for int64(n) < limit {
 		bytes += len(docs[n])
 		if n > 0 && bytes > maxBatchBytes {
 			break
@@ -87,29 +99,15 @@ func splitBatch(docs []bson.Raw, limit int) (batch, rest []bson.Raw) {
 	return docs[:n], docs[n:]
 }
 
-// batchLimit returns the requested first-batch document count: the command's batchSize, else 101.
-func batchLimit(body bson.Raw) (int, error) {
-	if bs, ok, err := intArg(body, "batchSize"); err != nil {
-		return 0, err
-	} else if ok && bs > 0 {
-		return int(bs), nil
-	}
-	return defaultBatchSize, nil
-}
-
 // firstCursorReply emits a firstBatch cursor reply for find/aggregate, registering a live cursor only
-// when documents remain after the first batch.
-func (d *Dispatcher) firstCursorReply(body bson.Raw, ns string, docs []bson.Raw) (bson.D, error) {
-	limit, err := batchLimit(body)
-	if err != nil {
-		return nil, err
-	}
-	first, rest := splitBatch(docs, limit)
+// when documents remain after the first batch and the command did not request a single batch.
+func (d *Dispatcher) firstCursorReply(ns string, docs []bson.Raw, opts firstCursorOptions) bson.D {
+	first, rest := splitBatch(docs, opts.batchSize)
 	id := int64(0)
-	if len(rest) > 0 {
+	if len(rest) > 0 && !opts.closeAfterFirst {
 		id = d.cursors.register(ns, rest)
 	}
-	return cursorReply("firstBatch", id, ns, first), nil
+	return cursorReply("firstBatch", id, ns, first)
 }
 
 // cursorReply builds {cursor: {<batchField>: [...], id, ns}, ok: 1}. The batch documents are raw BSON,
@@ -146,11 +144,22 @@ func (d *Dispatcher) getMore(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit, _, err := intArg(req.Body, "batchSize")
+	limit, ok, err := nonNegativeSafeInt64Arg(req.Body, "batchSize")
 	if err != nil {
 		return nil, err
 	}
-	batch, ns, alive, found := d.cursors.take(id, int(limit))
+	if !ok || limit == 0 {
+		limit = -1
+	}
+	if _, hasMaxTimeMS, err := safeInt64Arg(req.Body, "maxTimeMS"); err != nil {
+		return nil, err
+	} else if hasMaxTimeMS {
+		if !d.cursors.exists(id) {
+			return nil, mongoerr.CursorNotFound(id)
+		}
+		return nil, mongoerr.New(mongoerr.CodeBadValue, "cannot set maxTimeMS on getMore command for a non-awaitData cursor")
+	}
+	batch, ns, alive, found := d.cursors.take(id, limit)
 	if !found {
 		return nil, mongoerr.CursorNotFound(id)
 	}
