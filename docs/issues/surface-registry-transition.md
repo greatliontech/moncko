@@ -49,6 +49,61 @@ Tests consume declarations; they do not redefine the guarantee list.
   proves it catches selector regressions. Removal is allowed only after a meta-test proves the row-driven
   selector covers the same declared keys.
 
+## Ownership decision
+
+- `internal/surface` owns the row schema and typed production registry mechanics: atoms, regions,
+  expectations, compare modes, oracle posture, placement, row keys, and `Registry[T]`.
+- Production packages own declarations for the surfaces they implement: atom names, regions, guarantee
+  rows, parser/dispatch metadata, and any data-only semantic boundaries needed to describe a row.
+- `internal/mongotest` owns executable evidence: BSON payloads, rapid generators, oracle setup, seeded
+  collections, index/database/cursor setup, compare helpers, bounded-double paths, and live execution.
+- Meta-tests enforce the bridge: every declared row has evidence, every evidence key names a declared row,
+  and row-driven live tests select rows from production declarations.
+
+Do not move oracle/test mechanics into production packages. If a generator range is part of the semantic
+contract, expose it as data-only metadata from the owning production package; if it is sampling strategy,
+keep it in `internal/mongotest`.
+
+## Evidence encoding decision
+
+Use concrete row-keyed evidence specs in `internal/mongotest`, not a universal executor interface in
+`internal/surface`. Evidence may be one-to-one with a row, or one spec may cover a set of rows selected
+from declarations.
+
+The core shape is:
+
+```go
+type evidence struct {
+	key   string
+	label string
+	run   func(t *testing.T, b *backends, row surface.Guarantee)
+}
+```
+
+Set-shaped evidence derives keys from declared rows instead of hard-coding the tested surface:
+
+```go
+type exprEvidence struct {
+	label  string
+	region string
+	cmp    surface.Compare
+	run    func(t *testing.T, b *backends, row surface.Guarantee)
+}
+
+func (e exprEvidence) keys(rows []surface.Guarantee) []string {
+	var keys []string
+	for _, row := range rows {
+		if row.Atom.Family == surface.FamilyExpr && row.Region == e.region && row.Compare == e.cmp {
+			keys = append(keys, row.Key())
+		}
+	}
+	return keys
+}
+```
+
+This keeps the selector authoritative in production-owned `surface.Guarantee` rows while leaving test
+execution mechanics in `internal/mongotest`.
+
 ## Open transition checks
 
 - [x] Create `internal/surface` and typed package-local registries.
