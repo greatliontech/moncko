@@ -286,13 +286,7 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 				cmd = append(cmd, bE("new", true))
 			}
 			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-			compareMutationPostState(t,
-				"post-findAndModify",
-				runFindAllByID(t, b.oracle, coll),
-				runFindAllByID(t, b.moncko, coll),
-				docs,
-				logicalSpec(constructedDocPathsFromFindAndModify(cmd)...),
-			)
+			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, logicalSpec(constructedDocPathsFromFindAndModify(cmd)...))
 		})
 	})
 }
@@ -330,13 +324,7 @@ func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
 				cmd = append(cmd, bE("new", true))
 			}
 			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-			compareMutationPostState(t,
-				"post-findAndModify",
-				runFindAllByID(t, b.oracle, coll),
-				runFindAllByID(t, b.moncko, coll),
-				docs,
-				logicalSpec(constructedDocPathsFromFindAndModify(cmd)...),
-			)
+			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, logicalSpec(constructedDocPathsFromFindAndModify(cmd)...))
 		})
 	})
 }

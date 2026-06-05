@@ -19,8 +19,8 @@ import (
 //
 // For the UTC zone the two are byte-identical across the entire int64-millis range — including year
 // 0, year 10000, and the int64 extremes — so UTC needs no date-range curation. For a named/offset
-// zone, the offset arithmetic is byte-exact and modern-range IANA offsets match the oracle; the
-// residual gaps are pre-~1990 historical DST edges where Go's bundled tz snapshot differs from mongod's
+// zone, the offset arithmetic is byte-exact and curated modern-range IANA offsets match the oracle; the
+// residual gaps are historical/transition edges where Go's bundled tz snapshot differs from mongod's
 // timelib bundle, plus identifier-set membership at IANA-version boundaries. The differential bounds
 // named-zone parity to the curated modern zone/date envelope.
 //

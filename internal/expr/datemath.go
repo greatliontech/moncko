@@ -12,9 +12,10 @@ import (
 // datemath.go — the date arithmetic operators (expression.cpp + date_time_support.cpp v8.0):
 // $dateAdd / $dateSubtract (ExpressionDateArithmetics), $dateDiff (ExpressionDateDiff), and $dateTrunc
 // (ExpressionDateTrunc). These port timelib's dateAdd / dateDiff / truncateDate one-to-one onto Go's
-// time package, reusing wallToInstant (date.go) for the wall-clock→instant step so named-DST-zone
-// results match the oracle exactly. Pre-1990 historical-zone divergence applies where Go's bundled IANA
-// snapshot differs from mongod's timelib snapshot; the differentials curate named-zone dates to >=1990.
+// time package, reusing wallToInstant (date.go) for the wall-clock→instant step so curated
+// named-DST-zone results match the oracle exactly. Historical/transition-zone divergence applies where
+// Go's bundled IANA snapshot differs from mongod's timelib snapshot; the differentials curate named zones
+// to a verified zone/date envelope.
 
 // --- time unit & day-of-week parsing ---
 

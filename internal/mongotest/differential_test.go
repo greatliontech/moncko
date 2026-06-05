@@ -125,6 +125,11 @@ func runFindAllByID(t failer, c *mongo.Client, coll string) findResult {
 	return runFind(t, c, coll, bD(), byID)
 }
 
+func compareFindAllByID(t failer, b *backends, coll string, spec compareSpec) {
+	t.Helper()
+	compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), spec)
+}
+
 // compareResults asserts the two outcomes are differentially equal: same success-vs-failure, then
 // documents compared by spec in order (the cursor envelope is excluded — only the documents are
 // compared) or an identical error code. A divergence here is a real moncko↔mongo difference.
@@ -232,6 +237,11 @@ func compareMutationPostState(t failer, label string, oracle, moncko findResult,
 			t.Errorf("%s doc %d differs:\n oracle: %s\n moncko: %s", label, i, oracle.docs[i].String(), moncko.docs[i].String())
 		}
 	}
+}
+
+func compareMutationPostStateByID(t failer, label string, b *backends, coll string, originals []bson.Raw, spec compareSpec) {
+	t.Helper()
+	compareMutationPostState(t, label, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), originals, spec)
 }
 
 func rawDocsByID(docs []bson.Raw) map[string]bson.Raw {

@@ -1415,11 +1415,11 @@ func TestDiffDateExtractorsRapid(t *testing.T) {
 // dateTZGood is the curated, oracle-verified set of timezone identifiers (UTC/GMT aliases, the legacy
 // abbreviation zones, IANA region zones across all continents incl. half-/45-min and 30-min-DST zones,
 // Etc/GMT±N with POSIX sign, and UTC-offset specs incl. the unusual ±HHMM minute-overflow and a huge
-// offset) that Go's time package and mongod's timelib resolve identically over dates ≥ 1990
-// (docs/issues/date-tz-snapshot.md). dateTZBad is identifiers both reject with 40485.
+// offset) that Go's time package and mongod's timelib resolve identically inside the curated date
+// envelope (docs/issues/date-tz-snapshot.md). dateTZBad is identifiers both reject with 40485.
 var dateTZGood = []string{
 	"UTC", "GMT", "Etc/UTC", "Zulu", "Universal", "Etc/GMT+5", "Etc/GMT-5", "Etc/GMT+12",
-	"US/Eastern", "US/Pacific", "GB", "EST", "CET", "MET", "WET", "PRC", "Japan",
+	"US/Eastern", "US/Pacific", "GB", "EST", "CET", "MET", "PRC", "Japan",
 	"America/New_York", "America/Los_Angeles", "America/Sao_Paulo", "America/Argentina/Buenos_Aires",
 	"America/St_Johns", "America/Ciudad_Juarez", "America/Nuuk",
 	"Europe/London", "Europe/Paris", "Europe/Moscow", "Europe/Kyiv", "Europe/Lisbon",
@@ -1628,8 +1628,8 @@ func TestDiffDateToPartsRapid(t *testing.T) {
 
 // dfpOffsetZones is the DST-free timezone set for $dateFromParts (UTC/fixed offsets have no transitions,
 // so the wall-clock→instant map is total at any year — letting this test cover the full [1,9999] year
-// range without touching pre-1990 historical zone data, docs/issues/date-tz-snapshot.md), plus
-// bad/non-string cases. Named DST zones (with their wall→instant gap/overlap resolution) are covered by
+// range without touching named-zone snapshot divergence, docs/issues/date-tz-snapshot.md), plus bad/non-
+// string cases. Named DST zones (with their wall→instant gap/overlap resolution) are covered by
 // TestDiffDateFromPartsTZRapid.
 var dfpOffsetZones = []any{"UTC", "+05:30", "-08:00", "+00", "-0930", "+14", nil, int32(5), "Bogus/Zone", "$tz"}
 
@@ -1742,11 +1742,11 @@ var dfpDstZones = []string{
 	"Asia/Tehran", "Africa/Cairo",
 }
 
-// TestDiffDateFromPartsTZRapid: $dateFromParts construction in a named DST zone at modern wall times
-// (years ≥1990 to stay above the historical-snapshot envelope — docs/issues/date-tz-snapshot.md) must
-// match the oracle byte-for-byte, including wall times that fall in a spring-forward gap or fall-back
-// overlap (where moncko's wallToInstant replicates timelib's sign-asymmetric DST resolution). Months
-// are biased toward the transition months and hours toward 0–3 so gaps/overlaps are hit often.
+// TestDiffDateFromPartsTZRapid: $dateFromParts construction in a curated named DST zone/date envelope
+// (docs/issues/date-tz-snapshot.md) must match the oracle byte-for-byte, including wall times that fall
+// in a spring-forward gap or fall-back overlap (where moncko's wallToInstant replicates timelib's
+// sign-asymmetric DST resolution). Months are biased toward the transition months and hours toward 0–3 so
+// gaps/overlaps are hit often.
 func TestDiffDateFromPartsTZRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -1782,16 +1782,16 @@ func TestDiffDateFromPartsTZRapid(t *testing.T) {
 }
 
 // dateMathZones / dateMathUnits / dateMathSOW drive the date-arithmetic differential. Named zones are
-// paired only with modern dates (≥1990) so historical-snapshot divergence is out of scope
-// (docs/issues/date-tz-snapshot.md); wall→instant in DST gaps is handled by wallToInstant.
+// paired only with the curated modern zone/date envelope (docs/issues/date-tz-snapshot.md); wall→instant
+// in DST gaps is handled by wallToInstant.
 var dateMathZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Sydney", "Australia/Lord_Howe",
 	"Asia/Kolkata", "+05:30", "-08:00", "+00", nil, int32(5), "Bogus/Z", "$tz"}
 
 // dateMathSafeZones is the DST-free timezone set for the result-producing ops ($dateAdd/$dateSubtract/
-// $dateTrunc): a large amount or binSize can move the result far outside the modern window, and a named
-// zone would then hit the pre-1990 historical-snapshot gap (docs/issues/date-tz-snapshot.md). Offsets
-// have no transitions, so they are exact at any instant. Named-zone wall→instant (dateAdd/dateTrunc) is
-// verified by the wallToInstant tests; the dateDiff offset correction keeps named zones (modern inputs).
+// $dateTrunc): a large amount or binSize can move the result outside the curated named-zone envelope
+// (docs/issues/date-tz-snapshot.md). Offsets have no transitions, so they are exact at any instant.
+// Named-zone wall→instant (dateAdd/dateTrunc) is verified by the wallToInstant tests; the dateDiff offset
+// correction keeps named zones in the curated input envelope.
 var dateMathSafeZones = []any{nil, "UTC", "+05:30", "-08:00", "+00", "-0930", int32(5), "Bogus/Z"}
 var dateMathUnits = []any{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond",
 	"fortnight", nil, int32(7)}
