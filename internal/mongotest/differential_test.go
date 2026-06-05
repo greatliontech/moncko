@@ -459,10 +459,15 @@ func seedBoth(t failer, b *backends, docs []bson.Raw) string {
 	return coll
 }
 
-func withSeededColl(t failer, b *backends, coll string, docs []bson.Raw, run func()) {
+func clearAndSeedColl(t failer, b *backends, coll string, docs []bson.Raw) {
 	t.Helper()
 	clearColl(t, b, coll)
 	insertBoth(t, b, coll, docs)
+}
+
+func withSeededColl(t failer, b *backends, coll string, docs []bson.Raw, run func()) {
+	t.Helper()
+	clearAndSeedColl(t, b, coll, docs)
 	run()
 }
 
@@ -488,8 +493,7 @@ func clearColl(t failer, b *backends, coll string) {
 // one regardless of -rapid.checks.
 func seedAndCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, opts ...options.Lister[options.FindOptions]) {
 	t.Helper()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, docs)
+	clearAndSeedColl(t, b, coll, docs)
 	compareResults(t, runFind(t, b.oracle, coll, filter, opts...), runFind(t, b.moncko, coll, filter, opts...), byteExactSpec())
 }
 

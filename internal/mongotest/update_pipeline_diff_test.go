@@ -572,8 +572,7 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			clearColl(t, b, coll)
-			insertBoth(t, b, coll, []bson.Raw{c.doc})
+			clearAndSeedColl(t, b, coll, []bson.Raw{c.doc})
 			updates := bson.A{bD(bE("q", bD(bE("_id", int32(0)))), bE("u", c.u), bE("multi", false), bE("upsert", false))}
 			oracle := runUpdate(t, b.oracle, coll, updates)
 			moncko := runUpdate(t, b.moncko, coll, updates)

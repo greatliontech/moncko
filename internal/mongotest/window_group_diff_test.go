@@ -1027,8 +1027,7 @@ func TestDiffWindowLinearFillDecimal(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			clearColl(t, b, coll)
-			insertBoth(t, b, coll, c.docs)
+			clearAndSeedColl(t, b, coll, c.docs)
 			cmd := bD(
 				bE("aggregate", coll),
 				bE("pipeline", bson.A{
@@ -1787,8 +1786,7 @@ func TestDiffWindowExpMovingAvgDecimal(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			clearColl(t, b, coll)
-			insertBoth(t, b, coll, c.docs)
+			clearAndSeedColl(t, b, coll, c.docs)
 			cmd := bD(
 				bE("aggregate", coll),
 				bE("pipeline", bson.A{

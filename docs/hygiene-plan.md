@@ -15,7 +15,7 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
   `compareResultsApprox`, mutation post-state checks) onto the compare-mode/config type.
 - [x] Keep passthrough documents byte-exact by construction in the compare config; require explicit
   constructed-path entries for any nested field-order relaxation.
-- [ ] Centralize common sorted post-state reads and seed/reset wrappers where they do not change rapid
+- [x] Centralize common sorted post-state reads and seed/reset wrappers where they do not change rapid
   draw order or generated distributions.
 - [ ] Add small corpus/document builders for repeated raw-document construction (`docWithID`,
   `rawDoc`, distinct-key corpus helpers) without collapsing domain-specific generators prematurely.

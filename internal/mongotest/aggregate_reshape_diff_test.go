@@ -88,8 +88,7 @@ func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
+	clearAndSeedColl(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
 
 	noMatchSwitch := func(then any) bson.D {
 		return bD(bE("$switch", bD(bE("branches", bson.A{
@@ -132,8 +131,7 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
+	clearAndSeedColl(t, b, coll, []bson.Raw{vdoc(0, value.Int32(1))})
 
 	noMatchSwitch := bD(bE("$switch", bD(bE("branches", bson.A{
 		bD(bE("case", bD(bE("$eq", bson.A{"$v", int32(99)}))), bE("then", true)),
@@ -926,8 +924,7 @@ func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {
 		d.Set("z", value.Int32(1))
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$unset", bson.A{"b.x", "z"}))}), bE("cursor", bD()))
 	oracle := runAggregate(t, b.oracle, cmd)
 	moncko := runAggregate(t, b.moncko, cmd)
@@ -976,8 +973,7 @@ func TestDiffProjectFastPathOutputStaysRawAcrossStages(t *testing.T) {
 		d.Set("a", value.Int32(2))
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
 		bD(bE("$unset", "a")),
@@ -1036,8 +1032,7 @@ func TestDiffProjectMaterializedStateSurvivesAggregateStages(t *testing.T) {
 		d.Set("b", bdoc)
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$set", bD(bE("a", int32(1))))),
 		bD(bE("$match", bD(bE("a", int32(1))))),
@@ -1096,8 +1091,7 @@ func TestDiffProjectMaterializedStateSurvivesUnwind(t *testing.T) {
 		d.Set("arr", arrDoc)
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$set", bD(bE("a", int32(1))))),
 		bD(bE("$unwind", "$arr")),
@@ -1156,8 +1150,7 @@ func TestDiffProjectMaterializedStateSurvivesRedact(t *testing.T) {
 		d.Set("b", bdoc)
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$set", bD(bE("a", int32(1))))),
 		bD(bE("$redact", "$$KEEP")),
@@ -1216,8 +1209,7 @@ func TestDiffProjectMaterializedStateSurvivesSample(t *testing.T) {
 		d.Set("b", bdoc)
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$set", bD(bE("a", int32(1))))),
 		bD(bE("$sample", bD(bE("size", int32(1))))),
@@ -1483,8 +1475,7 @@ func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
 		d.Set("b", bdoc)
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$densify", bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(1), int32(2)})))))),
 		bD(bE("$unset", "b.x")),
@@ -1614,8 +1605,7 @@ func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T
 		d.Append("a", value.Int32(1))
 		return rawDoc(d)
 	}()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{doc})
+	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 		bD(bE("$set", bD(bE("x", int32(1))))),
 		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),

@@ -491,8 +491,7 @@ func genArrayFilterUpdate(t *rapid.T) (bson.D, bson.A) {
 // cleared collection on both backends and asserts the full outcome and the resulting collection.
 func seedArrayFilterCompare(t failer, b *backends, coll string, docs []bson.Raw, u bson.D, af bson.A, multi bool) {
 	t.Helper()
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, docs)
+	clearAndSeedColl(t, b, coll, docs)
 	stmt := bD(bE("q", bD()), bE("u", u), bE("multi", multi))
 	if len(af) > 0 {
 		stmt = append(stmt, bE("arrayFilters", af))
@@ -765,8 +764,7 @@ func TestDiffIndexes(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{idDoc(0), idDoc(1), idDoc(2)})
+	clearAndSeedColl(t, b, coll, []bson.Raw{idDoc(0), idDoc(1), idDoc(2)})
 
 	scenarios := []struct {
 		specs bson.A
@@ -1267,8 +1265,7 @@ func TestDiffCurrentDate(t *testing.T) {
 		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "timestamp")))))), bson.TypeTimestamp},
 	}
 	for _, c := range valid {
-		clearColl(t, b, coll)
-		insertBoth(t, b, coll, seed)
+		clearAndSeedColl(t, b, coll, seed)
 		upd := bson.A{bD(bE("q", bD()), bE("u", c.spec), bE("multi", true))}
 		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
 		compareFieldType(t, b, coll, "f", c.want)
@@ -1279,8 +1276,7 @@ func TestDiffCurrentDate(t *testing.T) {
 		bD(bE("$currentDate", bD(bE("f", bD(bE("nope", int32(1))))))), // unrecognized option
 		bD(bE("$currentDate", bD(bE("f", int32(5))))),                 // non-bool/object value
 	} {
-		clearColl(t, b, coll)
-		insertBoth(t, b, coll, seed)
+		clearAndSeedColl(t, b, coll, seed)
 		upd := bson.A{bD(bE("q", bD()), bE("u", bad), bE("multi", true))}
 		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
 	}
