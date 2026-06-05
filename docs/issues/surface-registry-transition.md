@@ -104,6 +104,40 @@ func (e exprEvidence) keys(rows []surface.Guarantee) []string {
 This keeps the selector authoritative in production-owned `surface.Guarantee` rows while leaving test
 execution mechanics in `internal/mongotest`.
 
+## Remaining evidence-shape decisions
+
+Set-shaped evidence must select only rows whose runner shape and compare projection are homogeneous.
+Selectors therefore include the row family, expectation, compare mode, oracle posture, placement, and
+region. Do not use a broad placement as a proxy for a narrower runner; add a precise placement or make the
+evidence one-to-one instead.
+
+- Command error-code evidence uses `expectation=error-code`, `compare=errorCode`,
+  `oracle=standaloneRejects`, and `placement=commandError`. The evidence runner asserts both backends
+  reject and compares the MongoDB error code only. Top-level and nested command validation rows may share
+  this runner when their payloads are command-level failures.
+- Cursor command reply evidence uses `placement=cursorReply`. The runner compares batch documents
+  byte-exactly and compares cursor identity only as open/closed state; backend-specific cursor IDs are
+  command-envelope data and are never compared literally. Non-cursor command replies do not use this
+  placement.
+- Non-cursor command reply parity stays one-to-one until a homogeneous runner family exists. A row for a
+  command reply must name the tested projection in its region (for example target state, name set, or
+  admin command state) and its evidence must state the projection it compares. Do not add a generic
+  command-reply selector that would pull list, DDL, rename, and scalar reply shapes into one runner.
+- Query operator parity rows are keyed by the operator atom and by the command envelope that proves it,
+  not by a global "query implemented" status. For generated filters, use regions such as `find generated
+  filter`, `count generated filter`, `distinct generated filter`, and `$match generated filter`; the
+  compare mode is the projection used by that evidence command. A generator may cover many operator rows,
+  but its sampled operator set is derived from or checked against rows with the exact same region and
+  compare mode. Invalid generated spellings such as `$nosuchop` are not rows for a recognized operator;
+  they are evidence for the owning parser/registry fallback. Before a generator containing invalid
+  spellings is counted as fully row-driven, the owning package must declare a fallback row for that family
+  and envelope (for example query path/pathless unknown-operator or pipeline unknown-stage fallback), and
+  the generator evidence must attach to that row as well as to recognized operator rows.
+- Pipeline/stage parity rows follow the same envelope rule. A stage sampled by an aggregate first-batch
+  generator uses a region naming that generator/envelope and `placement=cursorReply`; parse-time or
+  container-restriction rows use their actual error placement. A stage row is declared only for a stage and
+  region the evidence generator can force or validate; broad "implemented stage" rows are not evidence.
+
 ## Open transition checks
 
 - [x] Create `internal/surface` and typed package-local registries.
