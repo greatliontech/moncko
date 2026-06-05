@@ -64,8 +64,8 @@ These are validation or cursor semantics that can be matched directly.
 
 ### Aggregation parser validation
 
-- [ ] Reject `$sort: {}` instead of accepting it as a no-op.
-- [ ] Reject duplicate keys in raw `$sort` specs.
+- [x] Reject `$sort: {}` instead of accepting it as a no-op.
+- [x] Reject duplicate keys in raw `$sort` specs.
 - [ ] Reject `$project` objects that mix expression-looking and projection fields as a subprojection.
   Reproducer: `db.c.aggregate([{$project: {a: {$add: [1, 2], b: 1}}}])` should not silently treat `$add`
   as a path.

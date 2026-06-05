@@ -27,6 +27,7 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mo
 	}
 	paths := make([][]string, 0, len(elems))
 	desc := make([]bool, 0, len(elems))
+	seen := map[string]bool{}
 	for _, e := range elems {
 		dir, err := integralSortValue(e.Value(), e.Key())
 		if err != nil {
@@ -35,6 +36,10 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mo
 		if dir != 1 && dir != -1 {
 			return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
 		}
+		if seen[e.Key()] {
+			return nil, nil, mongoerr.Newf(mongoerr.CodeSortKeyDuplicate, "$sort key must not contain duplicate keys (duplicate: '%s')", e.Key())
+		}
+		seen[e.Key()] = true
 		paths = append(paths, strings.Split(e.Key(), "."))
 		desc = append(desc, dir == -1)
 	}
@@ -57,6 +62,17 @@ func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mo
 		return nil
 	}
 	return less, check, nil
+}
+
+func validateSortStageNonEmpty(sortSpec bson.Raw) error {
+	elems, err := sortSpec.Elements()
+	if err != nil {
+		return mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
+	}
+	if len(elems) == 0 {
+		return mongoerr.New(mongoerr.CodeSortStageEmpty, "$sort stage must have at least one sort key")
+	}
+	return nil
 }
 
 func integralSortValue(rv bson.RawValue, key string) (int64, error) {

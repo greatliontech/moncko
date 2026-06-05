@@ -58,6 +58,7 @@ const (
 	CodeUnknownStage      Code = 40324 // unrecognized pipeline stage name (aggregate lite-parser path)
 	CodeSkipNegative      Code = 15956 // argument to $skip cannot be negative
 	CodeLimitNotPositive  Code = 15958 // the $limit must be positive
+	CodeSortStageEmpty    Code = 15976 // $sort stage must have at least one sort key
 	CodeCountFieldType    Code = 40156 // $count field must be a non-empty string
 	CodeCountFieldDollar  Code = 40158 // $count field cannot be $-prefixed
 	CodeCountFieldNul     Code = 40159 // $count field cannot contain a NUL

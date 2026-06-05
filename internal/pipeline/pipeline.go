@@ -323,7 +323,11 @@ func parseDocStreamStage(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch 
 		}
 		return pipelineStage{name: name, op: op}, true, nil
 	case "$sort":
-		less, check, err := sortLess(subDocOf(spec))
+		sortSpec := subDocOf(spec)
+		if err := validateSortStageNonEmpty(sortSpec); err != nil {
+			return pipelineStage{}, true, err
+		}
+		less, check, err := sortLess(sortSpec)
 		if err != nil {
 			return pipelineStage{}, true, err
 		}
@@ -618,7 +622,11 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		}
 		return func(docs []bson.Raw) ([]bson.Raw, error) { return d2match(docs, matcher) }, nil
 	case "$sort":
-		less, check, err := sortLess(subDocOf(spec))
+		sortSpec := subDocOf(spec)
+		if err := validateSortStageNonEmpty(sortSpec); err != nil {
+			return nil, err
+		}
+		less, check, err := sortLess(sortSpec)
 		if err != nil {
 			return nil, err
 		}
