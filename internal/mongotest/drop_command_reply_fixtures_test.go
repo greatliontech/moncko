@@ -2,23 +2,15 @@ package mongotest
 
 import "github.com/greatliontech/moncko/internal/surface"
 
-type dropCommandReplySetup string
-
-const (
-	dropCommandReplyAbsent   dropCommandReplySetup = "absent"
-	dropCommandReplyEmpty    dropCommandReplySetup = "empty"
-	dropCommandReplyWithDocs dropCommandReplySetup = "withDocs"
-)
-
 type dropCommandReplyFixture struct {
-	name     string
-	setup    dropCommandReplySetup
-	evidence []surfaceRef
+	name         string
+	evidenceCase surface.EvidenceCase
+	evidence     []surfaceRef
 }
 
 type dropCommandReplyPayload struct {
-	label string
-	setup dropCommandReplySetup
+	label        string
+	evidenceCase surface.EvidenceCase
 }
 
 func dropCommandReplyEvidenceLabel(name string) string {
@@ -26,9 +18,9 @@ func dropCommandReplyEvidenceLabel(name string) string {
 }
 
 var dropCommandReplyFixtures = []dropCommandReplyFixture{
-	{name: "absent", setup: dropCommandReplyAbsent, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
-	{name: "empty", setup: dropCommandReplyEmpty, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
-	{name: "with docs", setup: dropCommandReplyWithDocs, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
+	{name: "absent", evidenceCase: surface.EvidenceCaseAbsent, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
+	{name: "empty", evidenceCase: surface.EvidenceCaseEmpty, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
+	{name: "with docs", evidenceCase: surface.EvidenceCaseWithDocs, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "target states ns/nIndexesWas reply and empty post-state"}}},
 }
 
 func addDropCommandReplyEvidence(m map[string][]string) {
@@ -43,8 +35,8 @@ func dropCommandReplyPayloadsBySurface() map[string][]dropCommandReplyPayload {
 	m := map[string][]dropCommandReplyPayload{}
 	for _, fixture := range dropCommandReplyFixtures {
 		addDropCommandReplyPayload(m, fixture.evidence, dropCommandReplyPayload{
-			label: dropCommandReplyEvidenceLabel(fixture.name),
-			setup: fixture.setup,
+			label:        dropCommandReplyEvidenceLabel(fixture.name),
+			evidenceCase: fixture.evidenceCase,
 		})
 	}
 	return m

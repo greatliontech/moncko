@@ -35,6 +35,16 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 		if !row.Placement.Valid() {
 			t.Fatalf("%s: invalid placement %q", describeSurface(row), row.Placement)
 		}
+		if !row.Evidence.Valid() {
+			t.Fatalf("%s: invalid evidence binding %#v", describeSurface(row), row.Evidence)
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, evidenceCase := range row.Evidence.Cases {
+			if seenCases[evidenceCase] {
+				t.Fatalf("%s: duplicate evidence case %q", describeSurface(row), evidenceCase)
+			}
+			seenCases[evidenceCase] = true
+		}
 		if row.Issue != "" && !strings.HasPrefix(row.Issue, "docs/issues/") {
 			t.Fatalf("%s: issue note must be a docs/issues path, got %q", describeSurface(row), row.Issue)
 		}
@@ -76,6 +86,9 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 func TestFailLoudPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range failLoudSurfaceGuarantees() {
+		if row.Expectation != surface.ExpectationFailLoud || row.Compare != surface.CompareOracleOKMonckoUnsupported || row.Oracle != surface.OracleStandaloneOK {
+			t.Fatalf("%s: incompatible fail-loud evidence binding", describeSurface(row))
+		}
 		declared[row.Key()] = row
 	}
 	payloadsByKey := failLoudPayloadsBySurface()
@@ -103,6 +116,9 @@ func TestFailLoudPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range commandErrorSurfaceGuarantees() {
+		if row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementCommandError {
+			t.Fatalf("%s: incompatible command error evidence binding", describeSurface(row))
+		}
 		declared[row.Key()] = row
 	}
 	payloadsByKey := commandErrorPayloadsBySurface()
@@ -142,6 +158,9 @@ func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range stageParseErrorSurfaceGuarantees() {
+		if !isStageParseErrorSurface(row) {
+			t.Fatalf("%s: incompatible stage parse error evidence binding", describeSurface(row))
+		}
 		declared[row.Key()] = row
 	}
 	payloadsByKey := stageParseErrorPayloadsBySurface()
@@ -153,12 +172,29 @@ func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 		if len(payloads) == 0 {
 			t.Fatalf("%s: empty stage parse error payload list", describeSurface(row))
 		}
+		wantCases, ok := stageParseErrorExpectedCases(row)
+		if !ok {
+			t.Fatalf("%s: missing stage parse expected code", describeSurface(row))
+		}
 		if _, ok := stageParseErrorExpectedCode(row); !ok {
 			t.Fatalf("%s: missing stage parse expected code", describeSurface(row))
 		}
+		seenCases := map[surface.EvidenceCase]bool{}
 		for _, payload := range payloads {
-			if payload.label == "" || len(payload.pipeline) == 0 {
+			if payload.label == "" || len(payload.pipeline) == 0 || !payload.evidenceCase.Valid() || payload.expectedCode == 0 {
 				t.Fatalf("%s: incomplete stage parse error payload %#v", describeSurface(row), payload)
+			}
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected stage parse evidence case %q", describeSurface(row), payload.evidenceCase)
+			}
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate stage parse evidence case %q", describeSurface(row), payload.evidenceCase)
+			}
+			seenCases[payload.evidenceCase] = true
+		}
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing stage parse evidence case %q", describeSurface(row), evidenceCase)
 			}
 		}
 	}
@@ -172,6 +208,9 @@ func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range dropCommandReplySurfaceGuarantees() {
+		if !isDropCommandReplySurface(row) {
+			t.Fatalf("%s: incompatible drop command reply evidence binding", describeSurface(row))
+		}
 		declared[row.Key()] = row
 	}
 	payloadsByKey := dropCommandReplyPayloadsBySurface()
@@ -183,26 +222,26 @@ func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 		if len(payloads) == 0 {
 			t.Fatalf("%s: empty drop command reply payload list", describeSurface(row))
 		}
-		wantSetups, ok := dropCommandReplyExpectedSetups(row)
+		wantCases, ok := dropCommandReplyExpectedCases(row)
 		if !ok {
-			t.Fatalf("%s: missing drop command reply setup contract", describeSurface(row))
+			t.Fatalf("%s: missing drop command reply case contract", describeSurface(row))
 		}
-		seenSetups := map[dropCommandReplySetup]bool{}
+		seenCases := map[surface.EvidenceCase]bool{}
 		for _, payload := range payloads {
-			if payload.label == "" || payload.setup == "" {
+			if payload.label == "" || !payload.evidenceCase.Valid() {
 				t.Fatalf("%s: incomplete drop command reply payload %#v", describeSurface(row), payload)
 			}
-			if !wantSetups[payload.setup] {
-				t.Fatalf("%s: unexpected drop command reply setup %q", describeSurface(row), payload.setup)
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected drop command reply case %q", describeSurface(row), payload.evidenceCase)
 			}
-			if seenSetups[payload.setup] {
-				t.Fatalf("%s: duplicate drop command reply setup %q", describeSurface(row), payload.setup)
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate drop command reply case %q", describeSurface(row), payload.evidenceCase)
 			}
-			seenSetups[payload.setup] = true
+			seenCases[payload.evidenceCase] = true
 		}
-		for setup := range wantSetups {
-			if !seenSetups[setup] {
-				t.Fatalf("%s: missing drop command reply setup %q", describeSurface(row), setup)
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing drop command reply case %q", describeSurface(row), evidenceCase)
 			}
 		}
 	}
@@ -216,6 +255,9 @@ func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range cursorBatchSurfaceGuarantees() {
+		if row.Expectation != surface.ExpectationParity || row.Compare != surface.CompareByteExact || row.Oracle != surface.OracleStandaloneOK || row.Placement != surface.PlacementCursorReply {
+			t.Fatalf("%s: incompatible cursor batch evidence binding", describeSurface(row))
+		}
 		declared[row.Key()] = row
 	}
 	payloadsByKey := cursorBatchPayloadsBySurface()
@@ -273,7 +315,7 @@ func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: expr parity evidence for undeclared row %q", spec.label, key)
 			}
-			if row.Expectation != surface.ExpectationParity || row.Compare != spec.compare || row.Oracle != surface.OracleStandaloneOK {
+			if row.Evidence.Runner != surface.EvidenceExprParity || row.Expectation != surface.ExpectationParity || row.Compare != spec.compare || row.Oracle != surface.OracleStandaloneOK || row.Placement != surface.PlacementEvalTime {
 				t.Fatalf("%s: row has incompatible guarantee: %s", spec.label, describeSurface(row))
 			}
 			if prev := covered[key]; prev != "" {
@@ -283,7 +325,7 @@ func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 		}
 	}
 	for _, row := range allSurfaceGuarantees() {
-		if row.Atom.Family != surface.FamilyExpr || row.Expectation != surface.ExpectationParity {
+		if row.Evidence.Runner != surface.EvidenceExprParity {
 			continue
 		}
 		if covered[row.Key()] == "" {
@@ -306,31 +348,21 @@ func allSurfaceGuarantees() []surface.Guarantee {
 }
 
 func failLoudSurfaceGuarantees() []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, row := range allSurfaceGuarantees() {
-		if row.Expectation == surface.ExpectationFailLoud && row.Compare == surface.CompareOracleOKMonckoUnsupported && row.Oracle == surface.OracleStandaloneOK {
-			rows = append(rows, row)
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
-	return rows
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceFailLoud)
 }
 
 func commandErrorSurfaceGuarantees() []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, row := range allSurfaceGuarantees() {
-		if row.Expectation == surface.ExpectationError && row.Compare == surface.CompareErrorCode && row.Oracle == surface.OracleStandaloneRejects && row.Placement == surface.PlacementCommandError {
-			rows = append(rows, row)
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
-	return rows
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCommandError)
 }
 
 func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceStageParseError)
+}
+
+func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, row := range allSurfaceGuarantees() {
-		if isStageParseErrorSurface(row) {
+		if row.Evidence.Runner == runner {
 			rows = append(rows, row)
 		}
 	}
@@ -339,69 +371,53 @@ func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
 }
 
 func isStageParseErrorSurface(row surface.Guarantee) bool {
-	if row.Atom.Family != surface.FamilyStage || row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementParseTime {
+	if row.Evidence.Runner != surface.EvidenceStageParseError || row.Atom.Family != surface.FamilyStage || row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementParseTime {
 		return false
 	}
-	switch row.Atom.Name {
-	case "$sort":
-		_, ok := stageParseErrorExpectedCode(row)
-		return ok
-	default:
-		return false
-	}
+	_, ok := stageParseErrorExpectedCases(row)
+	return ok
 }
 
 func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
-	if row.Atom.Family != surface.FamilyStage {
+	cases, ok := stageParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
 		return 0, false
 	}
-	switch row.Atom.Name {
-	case "$sort":
-		switch row.Region {
-		case "empty sort spec":
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseSortEmptySpec:
 			return mongoerr.CodeSortStageEmpty, true
-		case "duplicate sort key":
+		case surface.EvidenceCaseSortDuplicateKey:
 			return mongoerr.CodeSortKeyDuplicate, true
 		}
 	}
 	return 0, false
 }
 
-func dropCommandReplySurfaceGuarantees() []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, row := range allSurfaceGuarantees() {
-		if isDropCommandReplySurface(row) {
-			rows = append(rows, row)
-		}
+func stageParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceStageParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
-	return rows
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
+func dropCommandReplySurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceDropCommandReply)
 }
 
 func isDropCommandReplySurface(row surface.Guarantee) bool {
-	return row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "drop" && row.Region == "target states ns/nIndexesWas reply and empty post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply
+	return row.Evidence.Runner == surface.EvidenceDropCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "drop" && row.Region == "target states ns/nIndexesWas reply and empty post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
 }
 
-func dropCommandReplyExpectedSetups(row surface.Guarantee) (map[dropCommandReplySetup]bool, bool) {
+func dropCommandReplyExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
 	if !isDropCommandReplySurface(row) {
 		return nil, false
 	}
-	return map[dropCommandReplySetup]bool{
-		dropCommandReplyAbsent:   true,
-		dropCommandReplyEmpty:    true,
-		dropCommandReplyWithDocs: true,
-	}, true
+	return evidenceCaseSet(row.Evidence.Cases), true
 }
 
 func cursorBatchSurfaceGuarantees() []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, row := range allSurfaceGuarantees() {
-		if row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCursorReply {
-			rows = append(rows, row)
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
-	return rows
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCursorBatch)
 }
 
 func describeSurface(g surface.Guarantee) string {
@@ -434,6 +450,14 @@ func surfaceBoundedDoublePaths() map[string][]string {
 
 func evidenceKey(family surface.Family, name, region string) string {
 	return surface.Guarantee{Atom: surface.Atom{Family: family, Name: name}, Region: region}.Key()
+}
+
+func evidenceCaseSet(cases []surface.EvidenceCase) map[surface.EvidenceCase]bool {
+	m := map[surface.EvidenceCase]bool{}
+	for _, evidenceCase := range cases {
+		m[evidenceCase] = true
+	}
+	return m
 }
 
 type exprParityEvidenceSpec struct {

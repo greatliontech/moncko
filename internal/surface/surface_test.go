@@ -5,7 +5,7 @@ import "testing"
 func TestRegistryDispatchAndMetadata(t *testing.T) {
 	reg := NewRegistry[string](FamilyExpr, func(name string) error { return errString(name) }, []Entry[string]{
 		{Name: "$b", Exec: "bee"},
-		{Name: "$a", Exec: "aye", Guarantees: []Guarantee{{Region: "all", Expectation: ExpectationParity, Compare: CompareByteExact, Oracle: OracleStandaloneOK, Placement: PlacementEvalTime}}},
+		{Name: "$a", Exec: "aye", Guarantees: []Guarantee{{Region: "all", Expectation: ExpectationParity, Compare: CompareByteExact, Oracle: OracleStandaloneOK, Placement: PlacementEvalTime, Evidence: Evidence{Runner: EvidenceExprParity}}}},
 	})
 	if got := reg.Names(); len(got) != 2 || got[0] != "$a" || got[1] != "$b" {
 		t.Fatalf("Names() = %v", got)
@@ -72,6 +72,43 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if Placement("bogus").Valid() {
 		t.Fatal("bogus placement reported valid")
+	}
+
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceDropCommandReply, EvidenceExprParity} {
+		if !v.Valid() {
+			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
+		}
+	}
+	if EvidenceRunner("bogus").Valid() {
+		t.Fatal("bogus evidence runner reported valid")
+	}
+
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey} {
+		if !v.Valid() {
+			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
+		}
+	}
+	if EvidenceCase("bogus").Valid() {
+		t.Fatal("bogus evidence case reported valid")
+	}
+
+	if !(Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+		t.Fatal("valid evidence reported invalid")
+	}
+	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{"bogus"}}).Valid() {
+		t.Fatal("invalid evidence case reported valid")
+	}
+	if (Evidence{Runner: EvidenceFailLoud, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+		t.Fatal("case-insensitive runner accepted evidence case")
+	}
+	if (Evidence{Runner: EvidenceDropCommandReply}).Valid() {
+		t.Fatal("case-required runner accepted empty evidence cases")
+	}
+	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
+		t.Fatal("drop command reply accepted stage parse evidence case")
+	}
+	if (Evidence{Runner: EvidenceStageParseError, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec, EvidenceCaseSortEmptySpec}}).Valid() {
+		t.Fatal("duplicate evidence case reported valid")
 	}
 }
 

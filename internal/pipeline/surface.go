@@ -44,8 +44,8 @@ var allowedUpdatePipelineStages = stageMap(func(spec stageSpec) bool { return sp
 var stageSpecs = []stageSpec{
 	implementedStage("$match"),
 	implementedStage("$sort", withGuarantees(
-		errorCode("$sort", "empty sort spec", surface.PlacementParseTime),
-		errorCode("$sort", "duplicate sort key", surface.PlacementParseTime),
+		stageParseError("$sort", "empty sort spec", surface.EvidenceCaseSortEmptySpec),
+		stageParseError("$sort", "duplicate sort key", surface.EvidenceCaseSortDuplicateKey),
 	)),
 	implementedStage("$limit"),
 	implementedStage("$skip"),
@@ -215,16 +215,18 @@ func failLoud(name, region string) surface.Guarantee {
 		Compare:     surface.CompareOracleOKMonckoUnsupported,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementParseTime,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
 	}
 }
 
-func errorCode(name, region string, placement surface.Placement) surface.Guarantee {
+func stageParseError(name, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Guarantee{
 		Atom:        surface.Atom{Family: surface.FamilyStage, Name: name},
 		Region:      region,
 		Expectation: surface.ExpectationError,
 		Compare:     surface.CompareErrorCode,
 		Oracle:      surface.OracleStandaloneRejects,
-		Placement:   placement,
+		Placement:   surface.PlacementParseTime,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceStageParseError, Cases: []surface.EvidenceCase{evidenceCase}},
 	}
 }

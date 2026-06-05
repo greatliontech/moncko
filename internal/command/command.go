@@ -151,8 +151,7 @@ var commandSpecs = []commandSpec{
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
 		"expireAfterSeconds", "encryptedFields", "temp", "flags")),
-	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"),
-		commandReplyParity("target states ns/nIndexesWas reply and empty post-state")),
+	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"), dropCommandReplyParity()),
 	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
 	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
 	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
@@ -309,16 +308,21 @@ func cursorReplyParity(family surface.Family, name, region string) surface.Guara
 		Compare:     surface.CompareByteExact,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementCursorReply,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceCursorBatch},
 	}
 }
 
-func commandReplyParity(region string) surface.Guarantee {
+func dropCommandReplyParity() surface.Guarantee {
 	return surface.Guarantee{
-		Region:      region,
+		Region:      "target states ns/nIndexesWas reply and empty post-state",
 		Expectation: surface.ExpectationParity,
 		Compare:     surface.CompareByteExact,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementCommandReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceDropCommandReply,
+			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
+		},
 	}
 }
 
@@ -330,6 +334,7 @@ func errorCode(family surface.Family, name, region string) surface.Guarantee {
 		Compare:     surface.CompareErrorCode,
 		Oracle:      surface.OracleStandaloneRejects,
 		Placement:   surface.PlacementCommandError,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceCommandError},
 	}
 }
 
@@ -341,6 +346,7 @@ func failLoud(family surface.Family, name, region string) surface.Guarantee {
 		Compare:     surface.CompareOracleOKMonckoUnsupported,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementCommandError,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
 	}
 }
 

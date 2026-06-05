@@ -1,19 +1,24 @@
 package mongotest
 
 import (
+	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/surface"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type stageParseErrorFixture struct {
-	name     string
-	pipeline bson.A
-	evidence []surfaceRef
+	name         string
+	pipeline     bson.A
+	evidenceCase surface.EvidenceCase
+	expectedCode mongoerr.Code
+	evidence     []surfaceRef
 }
 
 type stageParseErrorPayload struct {
-	label    string
-	pipeline bson.A
+	label        string
+	pipeline     bson.A
+	evidenceCase surface.EvidenceCase
+	expectedCode mongoerr.Code
 }
 
 func stageParseErrorEvidenceLabel(name string) string {
@@ -21,8 +26,8 @@ func stageParseErrorEvidenceLabel(name string) string {
 }
 
 var stageParseErrorFixtures = []stageParseErrorFixture{
-	{name: "sort empty", pipeline: bson.A{bD(bE("$sort", bD()))}, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "empty sort spec"}}},
-	{name: "sort duplicate key", pipeline: bson.A{bD(bE("$sort", bD(bE("a", int32(1)), bE("a", int32(-1)))))}, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "duplicate sort key"}}},
+	{name: "sort empty", pipeline: bson.A{bD(bE("$sort", bD()))}, evidenceCase: surface.EvidenceCaseSortEmptySpec, expectedCode: mongoerr.CodeSortStageEmpty, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "empty sort spec"}}},
+	{name: "sort duplicate key", pipeline: bson.A{bD(bE("$sort", bD(bE("a", int32(1)), bE("a", int32(-1)))))}, evidenceCase: surface.EvidenceCaseSortDuplicateKey, expectedCode: mongoerr.CodeSortKeyDuplicate, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "duplicate sort key"}}},
 }
 
 func addStageParseErrorEvidence(m map[string][]string) {
@@ -37,8 +42,10 @@ func stageParseErrorPayloadsBySurface() map[string][]stageParseErrorPayload {
 	m := map[string][]stageParseErrorPayload{}
 	for _, fixture := range stageParseErrorFixtures {
 		addStageParseErrorPayload(m, fixture.evidence, stageParseErrorPayload{
-			label:    stageParseErrorEvidenceLabel(fixture.name),
-			pipeline: fixture.pipeline,
+			label:        stageParseErrorEvidenceLabel(fixture.name),
+			pipeline:     fixture.pipeline,
+			evidenceCase: fixture.evidenceCase,
+			expectedCode: fixture.expectedCode,
 		})
 	}
 	return m

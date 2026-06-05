@@ -306,6 +306,9 @@ func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee
 	if !isDropCommandReplySurface(row) {
 		t.Fatalf("%s: incompatible drop command reply row", describeSurface(row))
 	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
 	coll := freshColl()
 	defer dropColl(b, coll)
 	setupCollState(t, b, coll, dropCommandReplyCollState(t, payload))
@@ -315,15 +318,15 @@ func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee
 
 func dropCommandReplyCollState(t *testing.T, payload dropCommandReplyPayload) collState {
 	t.Helper()
-	switch payload.setup {
-	case dropCommandReplyAbsent:
+	switch payload.evidenceCase {
+	case surface.EvidenceCaseAbsent:
 		return collAbsent
-	case dropCommandReplyEmpty:
+	case surface.EvidenceCaseEmpty:
 		return collEmpty
-	case dropCommandReplyWithDocs:
+	case surface.EvidenceCaseWithDocs:
 		return collWithDocs
 	default:
-		t.Fatalf("%s: unknown drop command reply setup %q", payload.label, payload.setup)
+		t.Fatalf("%s: unknown drop command reply case %q", payload.label, payload.evidenceCase)
 		return collAbsent
 	}
 }

@@ -118,6 +118,101 @@ func (p Placement) Valid() bool {
 	}
 }
 
+// EvidenceRunner names the test-owned runner family that must provide executable evidence for a row.
+// Runner names are data-only selectors; executable mechanics stay in internal/mongotest.
+type EvidenceRunner string
+
+const (
+	EvidenceFailLoud         EvidenceRunner = "failLoud"
+	EvidenceCommandError     EvidenceRunner = "commandError"
+	EvidenceStageParseError  EvidenceRunner = "stageParseError"
+	EvidenceCursorBatch      EvidenceRunner = "cursorBatch"
+	EvidenceDropCommandReply EvidenceRunner = "dropCommandReply"
+	EvidenceExprParity       EvidenceRunner = "exprParity"
+)
+
+// Valid reports whether r is one of the declared evidence runner enum values.
+func (r EvidenceRunner) Valid() bool {
+	switch r {
+	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
+		EvidenceDropCommandReply, EvidenceExprParity:
+		return true
+	default:
+		return false
+	}
+}
+
+// EvidenceCase names a semantic case a runner must cover for a row. Cases are intentionally data-only;
+// mongotest owns the concrete setup that realizes them.
+type EvidenceCase string
+
+const (
+	EvidenceCaseAbsent           EvidenceCase = "absent"
+	EvidenceCaseEmpty            EvidenceCase = "empty"
+	EvidenceCaseWithDocs         EvidenceCase = "withDocs"
+	EvidenceCaseSortEmptySpec    EvidenceCase = "sortEmptySpec"
+	EvidenceCaseSortDuplicateKey EvidenceCase = "sortDuplicateKey"
+)
+
+// Valid reports whether c is one of the declared evidence case enum values.
+func (c EvidenceCase) Valid() bool {
+	switch c {
+	case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs,
+		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Evidence binds a guarantee row to the test-owned runner that must prove it and to any semantic cases
+// that runner must cover.
+type Evidence struct {
+	Runner EvidenceRunner
+	Cases  []EvidenceCase
+}
+
+// Valid reports whether e names a declared runner and runner-compatible cases.
+func (e Evidence) Valid() bool {
+	if !e.Runner.Valid() {
+		return false
+	}
+	seen := map[EvidenceCase]bool{}
+	for _, c := range e.Cases {
+		if !c.Valid() || seen[c] || !e.Runner.allowsCase(c) {
+			return false
+		}
+		seen[c] = true
+	}
+	switch e.Runner {
+	case EvidenceStageParseError, EvidenceDropCommandReply:
+		return len(e.Cases) > 0
+	default:
+		return len(e.Cases) == 0
+	}
+}
+
+func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
+	switch r {
+	case EvidenceStageParseError:
+		switch c {
+		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey:
+			return true
+		default:
+			return false
+		}
+	case EvidenceDropCommandReply:
+		switch c {
+		case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs:
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
 // Guarantee is one executable guarantee for a named input/context region of a surface atom. Issue is an
 // optional implementation note explaining why the current executable guarantee is weaker than byte-exact
 // parity or remains fail-loud; it is not test evidence.
@@ -128,6 +223,7 @@ type Guarantee struct {
 	Compare     Compare
 	Oracle      Oracle
 	Placement   Placement
+	Evidence    Evidence
 	Issue       string
 }
 

@@ -324,6 +324,7 @@ func parity(name, region string, cmp surface.Compare) surface.Guarantee {
 		Compare:     cmp,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementEvalTime,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceExprParity},
 	}
 }
 
@@ -335,6 +336,7 @@ func failLoud(name, region string, placement surface.Placement, issue string) su
 		Compare:     surface.CompareOracleOKMonckoUnsupported,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   placement,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
 		Issue:       issue,
 	}
 }

@@ -106,6 +106,12 @@ func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee,
 	if !ok {
 		t.Fatalf("%s: missing expected code", describeSurface(row))
 	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	if payload.expectedCode != expectedCode {
+		t.Fatalf("%s: payload expected code %d disagrees with row code %d", payload.label, payload.expectedCode, expectedCode)
+	}
 	coll := freshColl()
 	defer dropColl(b, coll)
 	cmd := bD(bE("aggregate", coll), bE("pipeline", payload.pipeline), bE("cursor", bD()))

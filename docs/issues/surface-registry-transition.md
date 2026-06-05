@@ -103,15 +103,19 @@ const (
 )
 
 const (
-    EvidenceCaseAbsent   EvidenceCase = "absent"
-    EvidenceCaseEmpty    EvidenceCase = "empty"
-    EvidenceCaseWithDocs EvidenceCase = "withDocs"
+    EvidenceCaseAbsent           EvidenceCase = "absent"
+    EvidenceCaseEmpty            EvidenceCase = "empty"
+    EvidenceCaseWithDocs         EvidenceCase = "withDocs"
+    EvidenceCaseSortEmptySpec    EvidenceCase = "sortEmptySpec"
+    EvidenceCaseSortDuplicateKey EvidenceCase = "sortDuplicateKey"
 )
 ```
 
-`internal/surface` owns the runner/case enum domains and `Valid()` checks. Runner-specific case sets stay
-data-only; for example `EvidenceDropCommandReply` may require `absent`, `empty`, and `withDocs`, while
-the BSON commands and target setup that realize those cases remain in `internal/mongotest`.
+`internal/surface` owns the runner/case enum domains and runner-scoped `Valid()` checks. Runners that do
+not consume semantic cases reject non-empty `Cases`; case-aware runners require cases and accept only their
+own case enum subset. Runner-specific case sets stay data-only; for example `EvidenceDropCommandReply` may
+require `absent`, `empty`, and `withDocs`, while the BSON commands and target setup that realize those
+cases remain in `internal/mongotest`.
 
 The test-owned executable shape is:
 

@@ -161,5 +161,6 @@ func failLoud(name, region string) surface.Guarantee {
 		Compare:     surface.CompareOracleOKMonckoUnsupported,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementParseTime,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
 	}
 }
