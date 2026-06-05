@@ -1,0 +1,202 @@
+// Package surface defines data-only declarations for MongoDB surface atoms and the executable
+// guarantees moncko claims for named input regions. Owning implementation packages declare these rows;
+// tests attach evidence to the same rows.
+package surface
+
+import "sort"
+
+// Family identifies the production surface family an atom belongs to. The same spelling can have
+// different semantics in different families, such as expr:$sum vs a group accumulator $sum.
+type Family string
+
+const (
+	FamilyCommand       Family = "command"
+	FamilyOption        Family = "option"
+	FamilyNestedOption  Family = "nested-option"
+	FamilyIndexOption   Family = "index-option"
+	FamilyIndexKey      Family = "index-key"
+	FamilyQueryPath     Family = "query-path"
+	FamilyQueryPathless Family = "query-pathless"
+	FamilyExpr          Family = "expr"
+	FamilyStage         Family = "stage"
+)
+
+// Atom is a production-recognized surface element. Owner is optional context for atoms whose name is
+// not globally descriptive on its own.
+type Atom struct {
+	Family Family
+	Name   string
+	Owner  string
+}
+
+// Key returns the stable atom key used by meta-tests and evidence maps.
+func (a Atom) Key() string { return string(a.Family) + "\x00" + a.Owner + "\x00" + a.Name }
+
+// Expectation is the executable outcome class for one atom+region row.
+type Expectation string
+
+const (
+	ExpectationParity   Expectation = "parity"
+	ExpectationFailLoud Expectation = "fail-loud"
+	ExpectationError    Expectation = "error-code"
+)
+
+// Compare is the comparison mode under which a guarantee row is asserted.
+type Compare string
+
+const (
+	CompareByteExact                 Compare = "byteExact"
+	CompareLogicalOrdered            Compare = "logicalOrdered"
+	CompareLogicalSet                Compare = "logicalSet"
+	CompareBoundedDoubleApprox       Compare = "boundedDoubleApprox"
+	CompareErrorCode                 Compare = "errorCode"
+	CompareOracleOKMonckoUnsupported Compare = "oracleOKMonckoUnsupported"
+)
+
+// Oracle records the oracle posture for the executable row. This package currently models the
+// standalone mongo:8.0.23 oracle used by conformance.
+type Oracle string
+
+const (
+	OracleStandaloneOK      Oracle = "standaloneOK"
+	OracleStandaloneRejects Oracle = "standaloneRejects"
+)
+
+// Placement records where an error guarantee is observed.
+type Placement string
+
+const (
+	PlacementCommandError         Placement = "commandError"
+	PlacementWriteError           Placement = "writeError"
+	PlacementParseTime            Placement = "parseTime"
+	PlacementEvalTime             Placement = "evalTime"
+	PlacementLiteParse            Placement = "liteParse"
+	PlacementContainerRestriction Placement = "containerRestriction"
+)
+
+// Guarantee is one executable guarantee for a named input/context region of a surface atom. Issue is an
+// optional implementation note explaining why the current executable guarantee is weaker than byte-exact
+// parity or remains fail-loud; it is not test evidence.
+type Guarantee struct {
+	Atom        Atom
+	Region      string
+	Expectation Expectation
+	Compare     Compare
+	Oracle      Oracle
+	Placement   Placement
+	Issue       string
+}
+
+// Key returns the stable row key. Rows are unique by atom+region.
+func (g Guarantee) Key() string { return g.Atom.Key() + "\x00" + g.Region }
+
+// Entry is one named production surface entry with its family-typed executable payload. Exec is opaque to
+// this package; owning family packages dispatch and call it with their own concrete type.
+type Entry[T any] struct {
+	Name       string
+	Atom       Atom
+	Exec       T
+	Guarantees []Guarantee
+}
+
+// Catalogue is the non-generic metadata view used by tests and docs tooling. Execution remains typed via
+// Registry[T].
+type Catalogue interface {
+	Family() Family
+	Names() []string
+	Guarantees() []Guarantee
+}
+
+// Registry is a static, typed dispatch table for one family-owned production surface. It intentionally
+// has no global registration side effect; callers aggregate registries explicitly.
+type Registry[T any] struct {
+	family  Family
+	unknown func(string) error
+	entries map[string]Entry[T]
+}
+
+// NewRegistry builds a typed registry. It panics on malformed entries because registries are package-level
+// production declarations and duplicate names would make dispatch ambiguous.
+func NewRegistry[T any](family Family, unknown func(string) error, entries []Entry[T]) Registry[T] {
+	if family == "" {
+		panic("surface: empty registry family")
+	}
+	if unknown == nil {
+		panic("surface: nil registry unknown function")
+	}
+	m := make(map[string]Entry[T], len(entries))
+	for _, entry := range entries {
+		if entry.Name == "" {
+			panic("surface: empty entry name")
+		}
+		if entry.Atom.Family == "" {
+			entry.Atom.Family = family
+		}
+		if entry.Atom.Family != family {
+			panic("surface: entry family mismatch for " + entry.Name)
+		}
+		if entry.Atom.Name == "" {
+			entry.Atom.Name = entry.Name
+		}
+		if _, ok := m[entry.Name]; ok {
+			panic("surface: duplicate entry name " + entry.Name)
+		}
+		m[entry.Name] = entry
+	}
+	return Registry[T]{family: family, unknown: unknown, entries: m}
+}
+
+// Dispatch returns the typed executable payload for name, or the registry's family-specific unknown error.
+func (r Registry[T]) Dispatch(name string) (T, error) {
+	if entry, ok := r.entries[name]; ok {
+		return entry.Exec, nil
+	}
+	var zero T
+	return zero, r.unknown(name)
+}
+
+// Entry returns the full entry for name.
+func (r Registry[T]) Entry(name string) (Entry[T], bool) {
+	entry, ok := r.entries[name]
+	return entry, ok
+}
+
+// Has reports whether name belongs to this surface.
+func (r Registry[T]) Has(name string) bool {
+	_, ok := r.entries[name]
+	return ok
+}
+
+// Family returns the registry family.
+func (r Registry[T]) Family() Family { return r.family }
+
+// Names returns the registered names in deterministic order.
+func (r Registry[T]) Names() []string {
+	out := make([]string, 0, len(r.entries))
+	for name := range r.entries {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Guarantees returns all guarantee rows declared on the registry entries.
+func (r Registry[T]) Guarantees() []Guarantee {
+	var rows []Guarantee
+	for _, name := range r.Names() {
+		entry := r.entries[name]
+		for _, row := range entry.Guarantees {
+			if row.Atom.Family == "" {
+				row.Atom.Family = entry.Atom.Family
+			}
+			if row.Atom.Name == "" {
+				row.Atom.Name = entry.Atom.Name
+			}
+			if row.Atom.Owner == "" {
+				row.Atom.Owner = entry.Atom.Owner
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}

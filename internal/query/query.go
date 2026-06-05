@@ -169,61 +169,11 @@ type pathParser func(path string, rv bson.RawValue) (MatchExpr, error)
 // $op is the "unknown operator" error. This switch is the path-operator surface (the eventual
 // scope-ledger source).
 func parsePathOp(op, path string, rv bson.RawValue) (MatchExpr, error) {
-	switch op {
-	case "$eq":
-		return cmpParser(opEQ)(path, rv)
-	case "$gt":
-		return cmpParser(opGT)(path, rv)
-	case "$gte":
-		return cmpParser(opGTE)(path, rv)
-	case "$lt":
-		return cmpParser(opLT)(path, rv)
-	case "$lte":
-		return cmpParser(opLTE)(path, rv)
-	case "$ne":
-		return neParser(path, rv)
-	case "$in":
-		return inParser(false)(path, rv)
-	case "$nin":
-		return inParser(true)(path, rv)
-	case "$exists":
-		return existsParser(path, rv)
-	case "$not":
-		return notParser(path, rv)
-	case "$size":
-		return parseSize(path, rv)
-	case "$mod":
-		return parseMod(path, rv)
-	case "$type":
-		return parseType(path, rv)
-	case "$all":
-		return parseAll(path, rv)
-	case "$elemMatch":
-		return parseElemMatch(path, rv)
-	case "$bitsAllSet":
-		return parseBits(bitsAllSet)(path, rv)
-	case "$bitsAnySet":
-		return parseBits(bitsAnySet)(path, rv)
-	case "$bitsAllClear":
-		return parseBits(bitsAllClear)(path, rv)
-	case "$bitsAnyClear":
-		return parseBits(bitsAnyClear)(path, rv)
-	case "$regex":
-		return parseRegex(path, rv, bson.RawValue{}) // a lone $regex; $regex+$options is paired in parseSub
-	case "$options":
-		return nil, mongoerr.New(mongoerr.CodeBadValue, "$options needs a $regex")
-	case "$geoWithin", "$geoIntersects", "$geoNear", "$near", "$nearSphere", "$within",
-		"$_internalEqHash", "$_internalExprEq", "$_internalExprGt", "$_internalExprGte",
-		"$_internalExprLt", "$_internalExprLte", "$_internalSchemaAllElemMatchFromIndex",
-		"$_internalSchemaBinDataEncryptedType", "$_internalSchemaBinDataSubType",
-		"$_internalSchemaEq", "$_internalSchemaFmod", "$_internalSchemaMatchArrayIndex",
-		"$_internalSchemaMaxItems", "$_internalSchemaMaxLength", "$_internalSchemaMinItems",
-		"$_internalSchemaMinLength", "$_internalSchemaObjectMatch", "$_internalSchemaType",
-		"$_internalSchemaUniqueItems":
-		return nil, mongoerr.Unimplemented(op)
-	default:
-		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)
+	parse, err := pathRegistry().Dispatch(op)
+	if err != nil {
+		return nil, err
 	}
+	return parse(path, rv)
 }
 
 func cmpParser(op cmpOp) pathParser {
@@ -335,29 +285,11 @@ func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
 // vars (nil at top level) carries a $lookup sub-pipeline's correlated variables down to the $expr
 // seam and through the $and/$or/$nor recursion, so a nested {$expr: …$$v…} resolves the binding.
 func parsePathless(op string, rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (MatchExpr, error) {
-	switch op {
-	case "$and":
-		return listParser(kindAnd, rv, vars, sbeExpr)
-	case "$or":
-		return listParser(kindOr, rv, vars, sbeExpr)
-	case "$nor":
-		return listParser(kindNor, rv, vars, sbeExpr)
-	case "$comment":
-		return matchAll(), nil // no-op
-	case "$expr":
-		e, err := expr.ParseWith(rv, vars)
-		if err != nil {
-			return nil, err
-		}
-		return &exprMatch{e: e, vars: vars, sbeExpr: sbeExpr}, nil
-	case "$alwaysFalse", "$alwaysTrue", "$sampleRate", "$where", "$text", "$jsonSchema",
-		"$db", "$id", "$ref", "$_internalBucketGeoWithin", "$_internalPath",
-		"$_internalSchemaAllowedProperties", "$_internalSchemaCond", "$_internalSchemaMaxProperties",
-		"$_internalSchemaMinProperties", "$_internalSchemaRootDocEq", "$_internalSchemaXor":
-		return nil, mongoerr.Unimplemented(op)
-	default:
-		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown top level operator: %s", op)
+	parse, err := pathlessRegistry().Dispatch(op)
+	if err != nil {
+		return nil, err
 	}
+	return parse(rv, vars, sbeExpr)
 }
 
 // exprMatch is the $expr seam into the aggregation-expression engine (architecture §3.3): it

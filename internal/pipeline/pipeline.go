@@ -162,30 +162,21 @@ func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error)
 	stages := make([]pipelineStage, 0, len(stageObjs))
 	countDocumentsShape := isCountDocumentsShape(stageObjs)
 	for _, so := range stageObjs {
-		fields, _ := so.Elements()
+		fields, err := so.Elements()
+		if err != nil {
+			return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed pipeline stage")
+		}
 		if len(fields) != 1 {
-			st, err := parseStage(pc, so)
-			if err != nil {
-				return nil, err
-			}
-			stages = append(stages, pipelineStage{op: rawStageOp(st), rawBoundary: true})
-			continue
+			return nil, mongoerr.New(mongoerr.CodeStageOneField, "A pipeline stage specification object must contain exactly one field.")
 		}
 		name := fields[0].Key()
 		spec := fields[0].Value()
 		sbeMatch := countDocumentsShape && len(stages) == 0 && name == "$match"
-		if st, ok, err := parseDocStreamStage(pc, name, spec, sbeMatch); ok || err != nil {
-			if err != nil {
-				return nil, err
-			}
-			stages = append(stages, st)
-			continue
-		}
-		st, err := parseStage(pc, so)
+		st, err := parseStageByName(pc, name, spec, sbeMatch)
 		if err != nil {
 			return nil, err
 		}
-		stages = append(stages, pipelineStage{name: name, op: rawStageOp(st), rawBoundary: true})
+		stages = append(stages, st)
 	}
 	// Pass 3 (position): a collectionless source ($documents) is only valid as the FIRST stage and a
 	// write stage ($out/$merge) only as the LAST (pipeline.cpp validateCommon, PositionRequirement
@@ -204,6 +195,14 @@ func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error)
 		}
 	}
 	return stages, nil
+}
+
+func parseStageByName(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch bool) (pipelineStage, error) {
+	parse, err := stagesRegistry().Dispatch(name)
+	if err != nil {
+		return pipelineStage{}, err
+	}
+	return parse(pc, spec, sbeMatch)
 }
 
 func rawStageOp(st stageFn) docStreamOp {
@@ -571,55 +570,7 @@ func parseDocStage(pc *pipeCtx, name string, spec bson.RawValue) (docStage, erro
 	}
 }
 
-// writeStages are the pipeline write stages ($out/$merge): PositionRequirement::kLast, and disallowed
-// inside a $lookup/$unionWith/$facet sub-pipeline (see parseStage's subContainer guard + facetDisallowed).
-var writeStages = map[string]bool{"$out": true, "$merge": true}
-
-// implementedStages are the pipeline stages moncko executes (the rest of the real stages loud-fail via
-// knownStages, and an unregistered name is 40324).
-var implementedStages = map[string]bool{
-	"$match": true, "$sort": true, "$limit": true, "$skip": true, "$count": true,
-	"$addFields": true, "$set": true, "$project": true, "$unset": true, "$group": true, "$unwind": true,
-	"$replaceRoot": true, "$replaceWith": true, "$unionWith": true, "$facet": true, "$lookup": true,
-	"$graphLookup": true, "$bucket": true, "$bucketAuto": true, "$sortByCount": true, "$sample": true,
-	"$redact": true, "$documents": true, "$out": true, "$merge": true, "$setWindowFields": true,
-	"$fill": true, "$densify": true,
-}
-
-// facetDisallowed are the stages mongod forbids inside a $facet sub-pipeline (StageConstraints
-// FacetRequirement::kNotAllowed) — output stages, initial sources, and $facet itself (no nesting). A
-// sub-pipeline containing one is 40600. (Of the stages moncko implements, only $facet is disallowed;
-// the rest of this set is unimplemented anyway, so listing it keeps the error code faithful to mongod
-// rather than degrading to the loud-unimplemented path.)
-var facetDisallowed = map[string]bool{
-	"$facet": true, "$out": true, "$merge": true, "$collStats": true, "$indexStats": true,
-	"$planCacheStats": true, "$currentOp": true, "$geoNear": true, "$documents": true,
-	"$changeStream": true, "$listSessions": true, "$listLocalSessions": true, "$listCatalog": true,
-	"$queryStats": true, "$listSampledQueries": true, "$listSearchIndexes": true, "$vectorSearch": true,
-	"$changeStreamSplitLargeEvent": true, "$operationMetrics": true, "$querySettings": true,
-	"$search": true, "$searchBeta": true,
-	"$_internalAllCollectionStats": true, "$_internalApplyOplogUpdate": true,
-	"$_internalChangeStreamAddPostImage": true, "$_internalChangeStreamAddPreImage": true,
-	"$_internalChangeStreamCheckInvalidate": true, "$_internalChangeStreamCheckResumability": true,
-	"$_internalChangeStreamCheckTopologyChange": true, "$_internalChangeStreamHandleTopologyChange": true,
-	"$_internalChangeStreamOplogMatch": true, "$_internalChangeStreamTransform": true,
-	"$_internalChangeStreamUnwindTransaction": true, "$_internalConvertBucketIndexStats": true,
-	"$_internalFindAndModifyImageLookup": true, "$_internalListCollections": true,
-	"$_internalSearchIdLookup": true, "$_internalSearchMongotRemote": true,
-	"$_internalShardServerInfo": true, "$_internalUnpackBucket": true, "$_unpackBucket": true,
-	"$queue": true, "$setVariableFromSubPipeline": true,
-}
-
-func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
-	fields, err := stageObj.Elements()
-	if err != nil {
-		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed pipeline stage")
-	}
-	if len(fields) != 1 {
-		return nil, mongoerr.New(mongoerr.CodeStageOneField, "A pipeline stage specification object must contain exactly one field.")
-	}
-	name := fields[0].Key()
-	spec := fields[0].Value()
+func parseRawStageByName(pc *pipeCtx, name string, spec bson.RawValue) (stageFn, error) {
 	if pc.subContainer != "" && writeStages[name] { // $out/$merge are disallowed inside a $lookup/$unionWith sub-pipeline
 		if pc.subContainer == "$unionWith" {
 			return nil, mongoerr.Newf(mongoerr.CodeUnionStageNotAllow, "%s is not allowed within a $unionWith pipeline", name)
@@ -762,9 +713,6 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		return parseFill(pc, spec)
 	case "$densify":
 		return parseDensify(pc, spec)
-	}
-	if knownStages[name] {
-		return nil, mongoerr.Unimplemented("aggregation stage " + name)
 	}
 	return nil, mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
 }
@@ -1532,11 +1480,6 @@ func parseDocuments(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	}, nil
 }
 
-// collectionlessSource are the initial-source stages that generate their own documents (mongod's
-// StageConstraints isIndependentOfAnyCollection): valid only as the FIRST stage of a collectionless
-// pipeline (aggregate:1, or a collectionless sub-pipeline). moncko implements $documents.
-var collectionlessSource = map[string]bool{"$documents": true}
-
 // IsCollectionlessAggregate reports whether the aggregate command target is the literal 1
 // ({aggregate: 1}).
 func IsCollectionlessAggregate(rv bson.RawValue) bool {
@@ -2058,29 +2001,4 @@ func isOperatorDoc(rv bson.RawValue) bool {
 	}
 	elems, err := bson.Raw(doc).Elements()
 	return err == nil && len(elems) > 0 && strings.HasPrefix(elems[0].Key(), "$")
-}
-
-// knownStages is every real 8.0.23 aggregation stage moncko recognizes but has not implemented yet (so it
-// loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
-// implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
-var knownStages = map[string]bool{
-	"$changeStream": true, "$changeStreamSplitLargeEvent": true, "$collStats": true, "$currentOp": true,
-	"$geoNear": true, "$indexStats": true, "$indexes": true, "$listCatalog": true,
-	"$listClusterCatalog": true, "$listLocalSessions": true, "$listSampledQueries": true,
-	"$listSearchIndexes": true, "$listSessions": true, "$operationMetrics": true, "$planCacheStats": true,
-	"$querySettings": true, "$queryStats": true, "$rankFusion": true, "$search": true, "$searchBeta": true,
-	"$searchMeta": true, "$shardedDataDistribution": true, "$vectorSearch": true,
-	"$_internalAllCollectionStats": true, "$_internalApplyOplogUpdate": true, "$_internalBoundedSort": true,
-	"$_internalChangeStreamAddPostImage": true, "$_internalChangeStreamAddPreImage": true,
-	"$_internalChangeStreamCheckInvalidate": true, "$_internalChangeStreamCheckResumability": true,
-	"$_internalChangeStreamCheckTopologyChange": true, "$_internalChangeStreamHandleTopologyChange": true,
-	"$_internalChangeStreamOplogMatch": true, "$_internalChangeStreamTransform": true,
-	"$_internalChangeStreamUnwindTransaction": true, "$_internalComputeGeoNearDistance": true,
-	"$_internalConvertBucketIndexStats": true, "$_internalDensify": true,
-	"$_internalFindAndModifyImageLookup": true, "$_internalInhibitOptimization": true,
-	"$_internalListCollections": true, "$_internalProjection": true, "$_internalReplaceRoot": true,
-	"$_internalSearchIdLookup": true, "$_internalSearchMongotRemote": true, "$_internalSetWindowFields": true,
-	"$_internalShardServerInfo": true, "$_internalShredDocuments": true, "$_internalSplitPipeline": true,
-	"$_internalStreamingGroup": true, "$_internalUnpackBucket": true, "$_unpackBucket": true,
-	"$queue": true, "$setMetadata": true, "$setVariableFromSubPipeline": true,
 }

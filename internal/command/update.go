@@ -17,7 +17,7 @@ import (
 // {n, nModified, upserted?, writeErrors?, ok}. n counts matched documents plus upserted inserts;
 // nModified counts documents whose stored value actually changed (mongod's update command).
 func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
-	if err := rejectUnsupportedOptions(req.Body, "update", "let", "runtimeConstants"); err != nil {
+	if err := rejectUnsupportedCommandOptions(req.Body, "update"); err != nil {
 		return nil, err
 	}
 	ns := nsOf(req.Body, "update")

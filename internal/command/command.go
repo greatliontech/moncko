@@ -19,6 +19,7 @@ import (
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/store"
+	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/wire"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -100,79 +101,178 @@ var findAndModifyFields = newFieldSet("query", "sort", "remove", "update", "new"
 	"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
 	"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID")
 
-// commands is the dispatch table: each recognized command (lower-cased wire name) → its handler method
-// with the relevant validation envelope. A name absent here is not a real MongoDB command (CommandNotFound).
-// Implemented handlers are in this file; the rest are in unimplemented.go and return
-// CommandNotSupported until they graduate to a real implementation. This table is also the eventual
-// scope-ledger source.
-var commands = map[string]handlerFunc{
+type commandSpec struct {
+	name       string
+	handler    handlerFunc
+	fields     fieldSet
+	strict     bool
+	guarantees []surface.Guarantee
+}
+
+func strictSpec(name string, h handlerFunc, fields fieldSet, guarantees ...surface.Guarantee) commandSpec {
+	return commandSpec{name: name, handler: h, fields: fields, strict: true, guarantees: guarantees}
+}
+
+func lenientSpec(name string, h handlerFunc, guarantees ...surface.Guarantee) commandSpec {
+	return commandSpec{name: name, handler: h, guarantees: guarantees}
+}
+
+// commandSpecs is the production command surface: each recognized command (lower-cased wire name) is
+// declared here and then compiled into the dispatch map. A name absent here is not a real MongoDB command
+// (CommandNotFound). Implemented handlers are in this file; the rest are in unimplemented.go and return
+// CommandNotSupported until they graduate to a real implementation.
+var commandSpecs = []commandSpec{
 	// handshake / diagnostic — implemented
-	"hello":       lenientCommand((*Dispatcher).hello), // strict:false: unknown handshake fields are tolerated
-	"ismaster":    lenientCommand((*Dispatcher).hello), // legacy alias of hello; strict:false
-	"ping":        strictCommand((*Dispatcher).ping, newFieldSet()),
-	"endsessions": strictCommand((*Dispatcher).endSessions, newFieldSet("endSessions")),
-	"buildinfo":   lenientCommand((*Dispatcher).buildInfo), // no IDL
+	lenientSpec("hello", (*Dispatcher).hello),    // strict:false: unknown handshake fields are tolerated
+	lenientSpec("ismaster", (*Dispatcher).hello), // legacy alias of hello; strict:false
+	strictSpec("ping", (*Dispatcher).ping, newFieldSet()),
+	strictSpec("endsessions", (*Dispatcher).endSessions, newFieldSet("endSessions")),
+	lenientSpec("buildinfo", (*Dispatcher).buildInfo), // no IDL
 
 	// reads + cursors
-	"find":            strictCommand((*Dispatcher).find, findFields),
-	"getmore":         strictCommand((*Dispatcher).getMore, getMoreFields),
-	"killcursors":     strictCommand((*Dispatcher).killCursors, newFieldSet("cursors")),
-	"count":           strictCommand((*Dispatcher).count, countFields),
-	"distinct":        strictCommand((*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
-	"aggregate":       strictCommand((*Dispatcher).aggregate, aggregateFields),
-	"listcollections": strictCommand((*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops")),
-	"listindexes":     strictCommand((*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
+	strictSpec("find", (*Dispatcher).find, findFields),
+	strictSpec("getmore", (*Dispatcher).getMore, getMoreFields),
+	strictSpec("killcursors", (*Dispatcher).killCursors, newFieldSet("cursors")),
+	strictSpec("count", (*Dispatcher).count, countFields),
+	strictSpec("distinct", (*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
+	strictSpec("aggregate", (*Dispatcher).aggregate, aggregateFields),
+	strictSpec("listcollections", (*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops")),
+	strictSpec("listindexes", (*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
 
 	// writes
-	"insert":        strictCommand((*Dispatcher).insert, insertFields),
-	"update":        strictCommand((*Dispatcher).update, updateFields),
-	"delete":        strictCommand((*Dispatcher).delete, deleteFields),
-	"findandmodify": strictCommand((*Dispatcher).findAndModify, findAndModifyFields),
-	"bulkwrite":     lenientCommand((*Dispatcher).bulkWrite),
+	strictSpec("insert", (*Dispatcher).insert, insertFields),
+	strictSpec("update", (*Dispatcher).update, updateFields),
+	strictSpec("delete", (*Dispatcher).delete, deleteFields),
+	strictSpec("findandmodify", (*Dispatcher).findAndModify, findAndModifyFields),
+	lenientSpec("bulkwrite", (*Dispatcher).bulkWrite),
 
 	// DDL
-	"create": strictCommand((*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
+	strictSpec("create", (*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
 		"expireAfterSeconds", "encryptedFields", "temp", "flags")),
-	"drop":             strictCommand((*Dispatcher).drop, newFieldSet("collectionUUID")),
-	"dropdatabase":     strictCommand((*Dispatcher).dropDatabase, newFieldSet()),
-	"createindexes":    strictCommand((*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
-	"dropindexes":      strictCommand((*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
-	"renamecollection": strictCommand((*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID")),
-	"collmod":          lenientCommand((*Dispatcher).collMod),
-	"converttocapped":  lenientCommand((*Dispatcher).convertToCapped),
-	"reindex":          lenientCommand((*Dispatcher).reIndex),
-	"compact":          lenientCommand((*Dispatcher).compact),
+	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID")),
+	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
+	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
+	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
+	strictSpec("renamecollection", (*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID")),
+	lenientSpec("collmod", (*Dispatcher).collMod, failLoud(surface.FamilyCommand, "collMod", "recognized collection command")),
+	lenientSpec("converttocapped", (*Dispatcher).convertToCapped, failLoud(surface.FamilyCommand, "convertToCapped", "recognized collection command")),
+	lenientSpec("reindex", (*Dispatcher).reIndex),
+	lenientSpec("compact", (*Dispatcher).compact),
 
 	// diagnostic / admin
-	"serverstatus":     lenientCommand((*Dispatcher).serverStatus),
-	"hostinfo":         lenientCommand((*Dispatcher).hostInfo),
-	"connectionstatus": lenientCommand((*Dispatcher).connectionStatus),
-	"listdatabases":    strictCommand((*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter")),
-	"dbstats":          lenientCommand((*Dispatcher).dbStats),
-	"collstats":        lenientCommand((*Dispatcher).collStats),
-	"datasize":         lenientCommand((*Dispatcher).dataSize),
-	"explain":          lenientCommand((*Dispatcher).explain),
-	"getparameter":     lenientCommand((*Dispatcher).getParameter),
-	"getlog":           lenientCommand((*Dispatcher).getLog),
-	"whatsmyuri":       lenientCommand((*Dispatcher).whatsMyURI),
-	"listcommands":     lenientCommand((*Dispatcher).listCommands),
-	"validate":         lenientCommand((*Dispatcher).validate),
+	lenientSpec("serverstatus", (*Dispatcher).serverStatus, failLoud(surface.FamilyCommand, "serverStatus", "recognized command")),
+	lenientSpec("hostinfo", (*Dispatcher).hostInfo, failLoud(surface.FamilyCommand, "hostInfo", "recognized admin command")),
+	lenientSpec("connectionstatus", (*Dispatcher).connectionStatus, failLoud(surface.FamilyCommand, "connectionStatus", "recognized command")),
+	strictSpec("listdatabases", (*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter")),
+	lenientSpec("dbstats", (*Dispatcher).dbStats, failLoud(surface.FamilyCommand, "dbStats", "recognized command")),
+	lenientSpec("collstats", (*Dispatcher).collStats, failLoud(surface.FamilyCommand, "collStats", "recognized command")),
+	lenientSpec("datasize", (*Dispatcher).dataSize),
+	lenientSpec("explain", (*Dispatcher).explain, failLoud(surface.FamilyCommand, "explain", "find command")),
+	lenientSpec("getparameter", (*Dispatcher).getParameter, failLoud(surface.FamilyCommand, "getParameter", "recognized admin command")),
+	lenientSpec("getlog", (*Dispatcher).getLog, failLoud(surface.FamilyCommand, "getLog", "recognized admin command")),
+	lenientSpec("whatsmyuri", (*Dispatcher).whatsMyURI, failLoud(surface.FamilyCommand, "whatsmyuri", "recognized admin command")),
+	lenientSpec("listcommands", (*Dispatcher).listCommands, failLoud(surface.FamilyCommand, "listCommands", "recognized command")),
+	lenientSpec("validate", (*Dispatcher).validate, failLoud(surface.FamilyCommand, "validate", "recognized command")),
 
 	// sessions
-	"killsessions":    lenientCommand((*Dispatcher).killSessions),
-	"killallsessions": lenientCommand((*Dispatcher).killAllSessions),
-	"refreshsessions": lenientCommand((*Dispatcher).refreshSessions),
+	lenientSpec("killsessions", (*Dispatcher).killSessions),
+	lenientSpec("killallsessions", (*Dispatcher).killAllSessions),
+	lenientSpec("refreshsessions", (*Dispatcher).refreshSessions),
 
 	// external-engine (JavaScript runtime / Atlas search). NOTE: the exact standalone behaviour of
 	// the Atlas search-index commands (recognized-unsupported vs CommandNotFound on a non-Atlas
 	// server) is to be confirmed against the oracle when the differential runs.
-	"mapreduce":           lenientCommand((*Dispatcher).mapReduce),
-	"createsearchindexes": lenientCommand((*Dispatcher).createSearchIndexes),
-	"dropsearchindex":     lenientCommand((*Dispatcher).dropSearchIndex),
-	"updatesearchindex":   lenientCommand((*Dispatcher).updateSearchIndex),
-	"listsearchindexes":   lenientCommand((*Dispatcher).listSearchIndexes),
+	lenientSpec("mapreduce", (*Dispatcher).mapReduce, failLoud(surface.FamilyCommand, "mapReduce", "javascript runtime")),
+	lenientSpec("createsearchindexes", (*Dispatcher).createSearchIndexes),
+	lenientSpec("dropsearchindex", (*Dispatcher).dropSearchIndex),
+	lenientSpec("updatesearchindex", (*Dispatcher).updateSearchIndex),
+	lenientSpec("listsearchindexes", (*Dispatcher).listSearchIndexes),
+}
+
+// commandRegistry is the compiled dispatch table. It is derived from commandSpecs so dispatch and
+// surface declarations cannot list different recognized command names.
+var commandRegistry = surface.NewRegistry[handlerFunc](surface.FamilyCommand, func(name string) error {
+	return mongoerr.CommandNotFound(name)
+}, commandEntries(commandSpecs))
+
+func commandEntries(specs []commandSpec) []surface.Entry[handlerFunc] {
+	entries := make([]surface.Entry[handlerFunc], 0, len(specs))
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		if spec.name != strings.ToLower(spec.name) {
+			panic("command: commandSpecs name must be lowercase: " + spec.name)
+		}
+		if seen[spec.name] {
+			panic("command: duplicate commandSpecs name: " + spec.name)
+		}
+		seen[spec.name] = true
+		h := spec.handler
+		if spec.strict {
+			h = strictCommand(spec.handler, spec.fields)
+		} else {
+			h = lenientCommand(spec.handler)
+		}
+		entries = append(entries, surface.Entry[handlerFunc]{
+			Name:       spec.name,
+			Atom:       surface.Atom{Family: surface.FamilyCommand, Name: spec.name},
+			Exec:       h,
+			Guarantees: spec.guarantees,
+		})
+	}
+	return entries
+}
+
+// SurfaceGuarantees returns command-family guarantee rows declared by this package. Fixture evidence is
+// attached by mongotest to these rows.
+func SurfaceGuarantees() []surface.Guarantee {
+	rows := commandRegistry.Guarantees()
+	rows = append(rows,
+		failLoud(surface.FamilyOption, "find.collation", "simple collation"),
+		failLoud(surface.FamilyOption, "find.let", "command variables"),
+		failLoud(surface.FamilyOption, "find.returnKey", "metadata projection"),
+		failLoud(surface.FamilyOption, "find.showRecordId", "record id metadata"),
+		failLoud(surface.FamilyOption, "find.min", "indexed bounds"),
+		failLoud(surface.FamilyOption, "find.max", "indexed bounds"),
+		failLoud(surface.FamilyOption, "find.min+max", "indexed bounds"),
+		failLoud(surface.FamilyOption, "count.collation", "simple collation"),
+		failLoud(surface.FamilyOption, "distinct.collation", "simple collation"),
+		failLoud(surface.FamilyOption, "aggregate.collation", "simple collation"),
+		failLoud(surface.FamilyOption, "aggregate.explain", "explain plan"),
+		failLoud(surface.FamilyOption, "aggregate.let", "command variables"),
+		failLoud(surface.FamilyOption, "update.let", "command variables"),
+		failLoud(surface.FamilyOption, "delete.let", "command variables"),
+		failLoud(surface.FamilyOption, "findAndModify.fields", "projection"),
+		failLoud(surface.FamilyOption, "findAndModify.arrayFilters", "array filters"),
+		failLoud(surface.FamilyOption, "findAndModify.collation", "simple collation"),
+		failLoud(surface.FamilyOption, "findAndModify.let", "command variables"),
+		failLoud(surface.FamilyOption, "create.capped", "collection option"),
+		failLoud(surface.FamilyOption, "create.validator", "collection option"),
+		failLoud(surface.FamilyOption, "create.collation", "collection option"),
+
+		failLoud(surface.FamilyNestedOption, "update.updates[].collation", "statement collation"),
+		failLoud(surface.FamilyNestedOption, "update.updates[].sort", "single-update sort"),
+		failLoud(surface.FamilyNestedOption, "delete.deletes[].collation", "statement collation"),
+
+		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].sparse", "index option"),
+		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "index option"),
+		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].collation", "index option"),
+		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].expireAfterSeconds", "index option"),
+		failLoud(surface.FamilyIndexKey, "text", "external text engine"),
+	)
+	return append([]surface.Guarantee(nil), rows...)
+}
+
+func failLoud(family surface.Family, name, region string) surface.Guarantee {
+	return surface.Guarantee{
+		Atom:        surface.Atom{Family: family, Name: name},
+		Region:      region,
+		Expectation: surface.ExpectationFailLoud,
+		Compare:     surface.CompareOracleOKMonckoUnsupported,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandError,
+	}
 }
 
 // Handle is the wire.HandlerFunc: it renders one request to a reply document. Command failures are
@@ -197,11 +297,11 @@ func (d *Dispatcher) Handle(req *wire.Request) (bson.Raw, error) {
 }
 
 func (d *Dispatcher) dispatch(req *wire.Request) (bson.D, error) {
-	handler, ok := commands[strings.ToLower(req.Command)]
+	entry, ok := commandRegistry.Entry(strings.ToLower(req.Command))
 	if !ok {
 		return nil, mongoerr.CommandNotFound(req.Command)
 	}
-	return handler(d, req)
+	return entry.Exec(d, req)
 }
 
 // --- implemented handlers ---

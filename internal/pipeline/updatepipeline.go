@@ -7,15 +7,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// allowedUpdatePipelineStages are the aggregation stages valid inside a pipeline-style update: the
-// SingleDocumentTransformation stages (mongo's isAllowedWithinUpdatePipeline,
-// document_source_single_document_transformation.cpp). Every other stage is rejected with
-// InvalidOptions (pipeline_executor.cpp's validation loop).
-var allowedUpdatePipelineStages = map[string]bool{
-	"$addFields": true, "$set": true, "$project": true, "$unset": true,
-	"$replaceRoot": true, "$replaceWith": true,
-}
-
 // UpdateApplier runs a compiled pipeline-style update against one document.
 type UpdateApplier interface {
 	ApplyPipeline(doc *value.Document) (*value.Document, error)

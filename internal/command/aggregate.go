@@ -17,7 +17,7 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	if !isStr && !collectionless {
 		return nil, mongoerr.Unimplemented("aggregate with a non-string, non-1 target")
 	}
-	if err := rejectUnsupportedOptions(req.Body, "aggregate", "collation", "explain", "let"); err != nil {
+	if err := rejectUnsupportedCommandOptions(req.Body, "aggregate"); err != nil {
 		return nil, err
 	}
 	cursorOpts, err := aggregateCursorOptions(req.Body)

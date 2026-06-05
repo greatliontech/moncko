@@ -1,0 +1,216 @@
+package pipeline
+
+import (
+	"sync"
+
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/surface"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+type stageParser func(*pipeCtx, bson.RawValue, bool) (pipelineStage, error)
+
+type stageSpec struct {
+	name                 string
+	implemented          bool
+	facetDisallowed      bool
+	writeStage           bool
+	collectionlessSource bool
+	updateAllowed        bool
+	guarantees           []surface.Guarantee
+}
+
+var (
+	stageRegistryOnce sync.Once
+	stageRegistry     surface.Registry[stageParser]
+)
+
+func stagesRegistry() surface.Registry[stageParser] {
+	stageRegistryOnce.Do(func() {
+		stageRegistry = surface.NewRegistry[stageParser](surface.FamilyStage, func(name string) error {
+			return mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
+		}, stageEntries(stageSpecs))
+	})
+	return stageRegistry
+}
+
+var implementedStages = stageMap(func(spec stageSpec) bool { return spec.implemented })
+var knownStages = stageMap(func(spec stageSpec) bool { return !spec.implemented })
+var facetDisallowed = stageMap(func(spec stageSpec) bool { return spec.facetDisallowed })
+var writeStages = stageMap(func(spec stageSpec) bool { return spec.writeStage })
+var collectionlessSource = stageMap(func(spec stageSpec) bool { return spec.collectionlessSource })
+var allowedUpdatePipelineStages = stageMap(func(spec stageSpec) bool { return spec.updateAllowed })
+
+var stageSpecs = []stageSpec{
+	implementedStage("$match"),
+	implementedStage("$sort"),
+	implementedStage("$limit"),
+	implementedStage("$skip"),
+	implementedStage("$count"),
+	implementedStage("$addFields", updateAllowedStage),
+	implementedStage("$set", updateAllowedStage),
+	implementedStage("$project", updateAllowedStage),
+	implementedStage("$unset", updateAllowedStage),
+	implementedStage("$group"),
+	implementedStage("$unwind"),
+	implementedStage("$replaceRoot", updateAllowedStage),
+	implementedStage("$replaceWith", updateAllowedStage),
+	implementedStage("$unionWith"),
+	implementedStage("$facet", facetDisallowedStage),
+	implementedStage("$lookup"),
+	implementedStage("$graphLookup"),
+	implementedStage("$bucket"),
+	implementedStage("$bucketAuto"),
+	implementedStage("$sortByCount"),
+	implementedStage("$sample"),
+	implementedStage("$redact"),
+	implementedStage("$documents", facetDisallowedStage, collectionlessStage),
+	implementedStage("$out", facetDisallowedStage, writeStage),
+	implementedStage("$merge", facetDisallowedStage, writeStage),
+	implementedStage("$setWindowFields"),
+	implementedStage("$fill"),
+	implementedStage("$densify"),
+
+	knownStage("$changeStream", facetDisallowedStage),
+	knownStage("$changeStreamSplitLargeEvent", facetDisallowedStage),
+	knownStage("$collStats", facetDisallowedStage, withGuarantees(failLoud("$collStats", "recognized stage"))),
+	knownStage("$currentOp", facetDisallowedStage),
+	knownStage("$geoNear", facetDisallowedStage),
+	knownStage("$indexStats", facetDisallowedStage, withGuarantees(failLoud("$indexStats", "recognized stage"))),
+	knownStage("$indexes"),
+	knownStage("$listCatalog", facetDisallowedStage),
+	knownStage("$listClusterCatalog"),
+	knownStage("$listLocalSessions", facetDisallowedStage),
+	knownStage("$listSampledQueries", facetDisallowedStage),
+	knownStage("$listSearchIndexes", facetDisallowedStage),
+	knownStage("$listSessions", facetDisallowedStage),
+	knownStage("$operationMetrics", facetDisallowedStage),
+	knownStage("$planCacheStats", facetDisallowedStage),
+	knownStage("$querySettings", facetDisallowedStage),
+	knownStage("$queryStats", facetDisallowedStage),
+	knownStage("$rankFusion"),
+	knownStage("$search", facetDisallowedStage),
+	knownStage("$searchBeta", facetDisallowedStage),
+	knownStage("$searchMeta"),
+	knownStage("$shardedDataDistribution"),
+	knownStage("$vectorSearch", facetDisallowedStage),
+	knownStage("$_internalAllCollectionStats", facetDisallowedStage),
+	knownStage("$_internalApplyOplogUpdate", facetDisallowedStage),
+	knownStage("$_internalBoundedSort"),
+	knownStage("$_internalChangeStreamAddPostImage", facetDisallowedStage),
+	knownStage("$_internalChangeStreamAddPreImage", facetDisallowedStage),
+	knownStage("$_internalChangeStreamCheckInvalidate", facetDisallowedStage),
+	knownStage("$_internalChangeStreamCheckResumability", facetDisallowedStage),
+	knownStage("$_internalChangeStreamCheckTopologyChange", facetDisallowedStage),
+	knownStage("$_internalChangeStreamHandleTopologyChange", facetDisallowedStage),
+	knownStage("$_internalChangeStreamOplogMatch", facetDisallowedStage),
+	knownStage("$_internalChangeStreamTransform", facetDisallowedStage),
+	knownStage("$_internalChangeStreamUnwindTransaction", facetDisallowedStage),
+	knownStage("$_internalComputeGeoNearDistance"),
+	knownStage("$_internalConvertBucketIndexStats", facetDisallowedStage),
+	knownStage("$_internalDensify"),
+	knownStage("$_internalFindAndModifyImageLookup", facetDisallowedStage),
+	knownStage("$_internalInhibitOptimization"),
+	knownStage("$_internalListCollections", facetDisallowedStage),
+	knownStage("$_internalProjection"),
+	knownStage("$_internalReplaceRoot"),
+	knownStage("$_internalSearchIdLookup", facetDisallowedStage),
+	knownStage("$_internalSearchMongotRemote", facetDisallowedStage),
+	knownStage("$_internalSetWindowFields"),
+	knownStage("$_internalShardServerInfo", facetDisallowedStage),
+	knownStage("$_internalShredDocuments"),
+	knownStage("$_internalSplitPipeline"),
+	knownStage("$_internalStreamingGroup"),
+	knownStage("$_internalUnpackBucket", facetDisallowedStage),
+	knownStage("$_unpackBucket", facetDisallowedStage),
+	knownStage("$queue", facetDisallowedStage),
+	knownStage("$setMetadata"),
+	knownStage("$setVariableFromSubPipeline", facetDisallowedStage),
+}
+
+type stageOption func(*stageSpec)
+
+func implementedStage(name string, opts ...stageOption) stageSpec {
+	spec := stageSpec{name: name, implemented: true}
+	for _, opt := range opts {
+		opt(&spec)
+	}
+	return spec
+}
+
+func knownStage(name string, opts ...stageOption) stageSpec {
+	spec := stageSpec{name: name}
+	for _, opt := range opts {
+		opt(&spec)
+	}
+	return spec
+}
+
+func facetDisallowedStage(spec *stageSpec) { spec.facetDisallowed = true }
+func writeStage(spec *stageSpec)           { spec.writeStage = true }
+func collectionlessStage(spec *stageSpec)  { spec.collectionlessSource = true }
+func updateAllowedStage(spec *stageSpec)   { spec.updateAllowed = true }
+func withGuarantees(rows ...surface.Guarantee) stageOption {
+	return func(spec *stageSpec) { spec.guarantees = append(spec.guarantees, rows...) }
+}
+
+func stageEntries(specs []stageSpec) []surface.Entry[stageParser] {
+	entries := make([]surface.Entry[stageParser], 0, len(specs))
+	for _, spec := range specs {
+		parse := parseKnownStage(spec.name)
+		if spec.implemented {
+			parse = parseImplementedStage(spec.name)
+		}
+		entries = append(entries, surface.Entry[stageParser]{
+			Name:       spec.name,
+			Atom:       surface.Atom{Family: surface.FamilyStage, Name: spec.name},
+			Exec:       parse,
+			Guarantees: spec.guarantees,
+		})
+	}
+	return entries
+}
+
+func parseImplementedStage(name string) stageParser {
+	return func(pc *pipeCtx, spec bson.RawValue, sbeMatch bool) (pipelineStage, error) {
+		if st, ok, err := parseDocStreamStage(pc, name, spec, sbeMatch); ok || err != nil {
+			return st, err
+		}
+		raw, err := parseRawStageByName(pc, name, spec)
+		if err != nil {
+			return pipelineStage{}, err
+		}
+		return pipelineStage{name: name, op: rawStageOp(raw), rawBoundary: true}, nil
+	}
+}
+
+func parseKnownStage(name string) stageParser {
+	return func(*pipeCtx, bson.RawValue, bool) (pipelineStage, error) {
+		return pipelineStage{}, mongoerr.Unimplemented("aggregation stage " + name)
+	}
+}
+
+func stageMap(include func(stageSpec) bool) map[string]bool {
+	m := map[string]bool{}
+	for _, spec := range stageSpecs {
+		if include(spec) {
+			m[spec.name] = true
+		}
+	}
+	return m
+}
+
+// SurfaceGuarantees returns pipeline-stage guarantee rows declared by this package. Fixture evidence is
+// attached by mongotest to these rows.
+func SurfaceGuarantees() []surface.Guarantee { return stagesRegistry().Guarantees() }
+
+func failLoud(name, region string) surface.Guarantee {
+	return surface.Guarantee{
+		Atom:        surface.Atom{Family: surface.FamilyStage, Name: name},
+		Region:      region,
+		Expectation: surface.ExpectationFailLoud,
+		Compare:     surface.CompareOracleOKMonckoUnsupported,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementParseTime,
+	}
+}

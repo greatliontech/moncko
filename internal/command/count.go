@@ -21,8 +21,8 @@ func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	if present(req.Body, "collation") {
-		return nil, mongoerr.Unimplemented("count option collation")
+	if err := rejectUnsupportedCommandOptions(req.Body, "count"); err != nil {
+		return nil, err
 	}
 	ns := nsOf(req.Body, req.Command)
 	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {

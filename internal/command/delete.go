@@ -15,7 +15,7 @@ import (
 // limit 0 deletes every match and 1 deletes the first in natural order (mongod's delete command).
 // Statements arrive as the OP_MSG `deletes` document sequence and/or inline in the body.
 func (d *Dispatcher) delete(req *wire.Request) (bson.D, error) {
-	if err := rejectUnsupportedOptions(req.Body, "delete", "let", "runtimeConstants"); err != nil {
+	if err := rejectUnsupportedCommandOptions(req.Body, "delete"); err != nil {
 		return nil, err
 	}
 	ns := nsOf(req.Body, "delete")

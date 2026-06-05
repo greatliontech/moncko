@@ -81,6 +81,20 @@ func rejectUnsupportedOptions(body bson.Raw, command string, options ...string) 
 	return nil
 }
 
+var unsupportedCommandOptions = map[string][]string{
+	"aggregate":     {"collation", "explain", "let"},
+	"count":         {"collation"},
+	"delete":        {"let", "runtimeConstants"},
+	"distinct":      {"collation"},
+	"find":          {"collation", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"},
+	"findAndModify": {"fields", "arrayFilters", "collation", "let", "runtimeConstants"},
+	"update":        {"let", "runtimeConstants"},
+}
+
+func rejectUnsupportedCommandOptions(body bson.Raw, command string) error {
+	return rejectUnsupportedOptions(body, command, unsupportedCommandOptions[command]...)
+}
+
 func validateLenientGenericArgs(body bson.Raw) error {
 	elems, err := body.Elements()
 	if err != nil {

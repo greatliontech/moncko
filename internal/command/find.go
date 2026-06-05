@@ -32,10 +32,8 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 			return nil, err
 		}
 	}
-	for _, opt := range []string{"collation", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"} {
-		if present(req.Body, opt) {
-			return nil, mongoerr.Unimplemented("find option " + opt)
-		}
+	if err := rejectUnsupportedCommandOptions(req.Body, "find"); err != nil {
+		return nil, err
 	}
 	skip, _, err := nonNegativeSafeInt64Arg(req.Body, "skip")
 	if err != nil {

@@ -32,8 +32,8 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	if present(req.Body, "collation") {
-		return nil, mongoerr.Unimplemented("distinct option collation")
+	if err := rejectUnsupportedCommandOptions(req.Body, "distinct"); err != nil {
+		return nil, err
 	}
 	ns := nsOf(req.Body, req.Command)
 	if ce := d.validateHint(ns, req.Body.Lookup("hint")); ce != nil {
