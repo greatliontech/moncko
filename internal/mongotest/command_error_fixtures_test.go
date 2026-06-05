@@ -54,6 +54,12 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "drop unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("drop", coll), bE("nosuchfield", int32(1)))
 	}, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "unknown top-level field"}}},
+	{name: "listIndexes missing collection", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
+		return bD(bE("listIndexes", coll))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "listindexes", "missing collection"}}},
+	{name: "dropIndexes missing collection", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
+		return bD(bE("dropIndexes", coll), bE("index", "*"))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "dropindexes", "missing collection"}}},
 	{name: "ping unknown top-level field", setup: commandErrorSetupNone, cmd: func(string) bson.D {
 		return bD(bE("ping", int32(1)), bE("nosuchfield", int32(1)))
 	}, evidence: []surfaceRef{{surface.FamilyCommand, "ping", "unknown top-level field"}}},

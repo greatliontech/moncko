@@ -241,6 +241,8 @@ func SurfaceGuarantees() []surface.Guarantee {
 		errorCode(surface.FamilyCommand, "delete", "unknown top-level field"),
 		errorCode(surface.FamilyCommand, "create", "unknown top-level field"),
 		errorCode(surface.FamilyCommand, "drop", "unknown top-level field"),
+		errorCode(surface.FamilyCommand, "listindexes", "missing collection"),
+		errorCode(surface.FamilyCommand, "dropindexes", "missing collection"),
 		errorCode(surface.FamilyCommand, "ping", "unknown top-level field"),
 
 		errorCode(surface.FamilyOption, "find.maxTimeMS", "negative"),

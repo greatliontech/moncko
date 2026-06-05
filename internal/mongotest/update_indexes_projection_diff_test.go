@@ -783,10 +783,6 @@ func TestDiffIndexes(t *testing.T) {
 		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, spec), runCreateIndexes(t, b.moncko, coll, spec))
 	}
 
-	// listIndexes / dropIndexes on a non-existent collection → NamespaceNotFound.
-	missing := coll + "_missing"
-	compareListIndexes(t, b, missing)
-	compareDropIndexes(t, b, missing, "*")
 }
 
 // --- unique indexes differential ---
