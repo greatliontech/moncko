@@ -368,11 +368,7 @@ func TestDiffLookupCorrelatedNestedAndDesugaredStages(t *testing.T) {
 		t.Helper()
 		out := make([]bson.Raw, len(docs))
 		for i, doc := range docs {
-			raw, err := bson.Marshal(doc)
-			if err != nil {
-				t.Fatalf("marshal test doc: %v", err)
-			}
-			out[i] = bson.Raw(raw)
+			out[i] = rawDoc(doc)
 		}
 		return out
 	}
@@ -774,11 +770,7 @@ func TestDiffSampleRapid(t *testing.T) {
 		if n > 0 {
 			docs := make([]bson.Raw, n)
 			for i := range docs {
-				raw, err := bson.Marshal(bD(bE("_id", int32(i)), bE("v", int32(rapid.IntRange(0, 9).Draw(t, "sv")))))
-				if err != nil {
-					panic(err)
-				}
-				docs[i] = bson.Raw(raw)
+				docs[i] = docWithID(i, bE("v", int32(rapid.IntRange(0, 9).Draw(t, "sv"))))
 			}
 			insertBoth(t, b, coll, docs)
 		}
@@ -1443,19 +1435,11 @@ func TestDiffBucketAutoRapid(t *testing.T) {
 }
 
 func bucketAutoRaw(id int, v any) bson.Raw {
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("v", v), bE("w", int32(id+1))))
-	if err != nil {
-		panic(err)
-	}
-	return bson.Raw(raw)
+	return docWithID(id, bE("v", v), bE("w", int32(id+1)))
 }
 
 func bucketAutoMissingRaw(id int) bson.Raw {
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("w", int32(id+1))))
-	if err != nil {
-		panic(err)
-	}
-	return bson.Raw(raw)
+	return docWithID(id, bE("w", int32(id+1)))
 }
 
 func bucketAutoDocs(vals ...any) []bson.Raw {

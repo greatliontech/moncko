@@ -187,15 +187,8 @@ func compareResultSet(t failer, oracle, moncko []bson.Raw, spec compareSpec) {
 }
 
 func TestCompareResultsLogicalSetSpec(t *testing.T) {
-	mustRaw := func(d bson.D) bson.Raw {
-		raw, err := bson.Marshal(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "v", Value: int32(1)}})
-	b := mustRaw(bson.D{{Key: "_id", Value: int32(2)}, {Key: "v", Value: int32(2)}})
+	a := docWithID(1, bE("v", int32(1)))
+	b := docWithID(2, bE("v", int32(2)))
 	compareResults(t, findResult{docs: []bson.Raw{a, b}}, findResult{docs: []bson.Raw{b, a}}, logicalSetSpec())
 
 	rec := &recordingFailer{}
@@ -610,16 +603,6 @@ func idDoc(i int) bson.Raw {
 		panic(err)
 	}
 	return raw
-}
-
-// bE / bD build a keyed bson element / document, so deeply-nested $expr filters stay readable and
-// vet-clean (no unkeyed composite literals).
-func bE(k string, v any) bson.E { return bson.E{Key: k, Value: v} }
-func bD(es ...bson.E) bson.D {
-	if len(es) == 0 {
-		return bson.D{} // a non-nil empty document {}, not a nil bson.D (which marshals to null)
-	}
-	return es
 }
 
 // exprD wraps an expression document as a {$expr: …} filter.

@@ -84,6 +84,30 @@ func mustRawDoc(d *value.Document) bson.Raw {
 	return raw
 }
 
+func rawDoc(d bson.D) bson.Raw {
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func docWithID(id int, fields ...bson.E) bson.Raw {
+	d := bson.D{bE("_id", int32(id))}
+	d = append(d, fields...)
+	return rawDoc(d)
+}
+
+// bE / bD build a keyed BSON element / document, so deeply-nested test documents stay readable and
+// vet-clean (no unkeyed composite literals).
+func bE(k string, v any) bson.E { return bson.E{Key: k, Value: v} }
+func bD(es ...bson.E) bson.D {
+	if len(es) == 0 {
+		return bson.D{} // a non-nil empty document {}, not a nil bson.D (which marshals to null)
+	}
+	return es
+}
+
 func genDoc(maxDepth int, t *rapid.T) *value.Document {
 	d := value.NewDocument()
 	n := rapid.IntRange(0, 6).Draw(t, "nfields")

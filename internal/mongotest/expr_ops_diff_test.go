@@ -2009,11 +2009,7 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	mk := func(id int, a, bv any) bson.Raw {
-		raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a), bE("b", bv)))
-		if err != nil {
-			panic(err)
-		}
-		return raw
+		return docWithID(id, bE("a", a), bE("b", bv))
 	}
 	sortAB := bson.D{{Key: "a", Value: 1}, {Key: "b", Value: 1}, {Key: "_id", Value: 1}}
 

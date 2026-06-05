@@ -445,11 +445,7 @@ func genArrayFilterDoc(t *rapid.T, id int) bson.Raw {
 	for i := range arr {
 		arr[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "afv"))), bE("k", int32(rapid.IntRange(0, 3).Draw(t, "afk"))))
 	}
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("arr", arr)))
-	if err != nil {
-		panic(err)
-	}
-	return bson.Raw(raw)
+	return docWithID(id, bE("arr", arr))
 }
 
 // genArrayFilterUpdate returns an update document and its arrayFilters array, spanning the valid
@@ -545,11 +541,7 @@ func genPushModDoc(t *rapid.T, id int) bson.Raw {
 	if rapid.IntRange(0, 6).Draw(t, "pmscalar") == 0 {
 		arrField = int32(7) // a non-array → $push on "arr" is "must be an array"
 	}
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("arr", arrField), bE("ds", ds)))
-	if err != nil {
-		panic(err)
-	}
-	return bson.Raw(raw)
+	return docWithID(id, bE("arr", arrField), bE("ds", ds))
 }
 
 func genEachInts(t *rapid.T) bson.A {
@@ -827,25 +819,13 @@ func TestDiffIndexes(t *testing.T) {
 
 // uDoc / noUDoc / abDoc2 build small fixed corpus documents for the unique-index scenarios.
 func uDoc(id int, u any) bson.Raw {
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("u", u)))
-	if err != nil {
-		panic(err)
-	}
-	return raw
+	return docWithID(id, bE("u", u))
 }
 func noUDoc(id int) bson.Raw {
-	raw, err := bson.Marshal(bD(bE("_id", int32(id))))
-	if err != nil {
-		panic(err)
-	}
-	return raw
+	return docWithID(id)
 }
 func abDoc2(id, a, b int) bson.Raw {
-	raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", int32(a)), bE("b", int32(b))))
-	if err != nil {
-		panic(err)
-	}
-	return raw
+	return docWithID(id, bE("a", int32(a)), bE("b", int32(b)))
 }
 
 func uniqueSpec(name string, key bson.D) bson.A {
@@ -919,11 +899,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
 
 	abArr := func(id int, a, bv any) bson.Raw {
-		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a), bE("bv", bv)))
-		if merr != nil {
-			panic(merr)
-		}
-		return raw
+		return docWithID(id, bE("a", a), bE("bv", bv))
 	}
 
 	// 7. multikey (array) unique index: two documents collide when their element SETS intersect, but a
@@ -974,11 +950,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
 
 	axyDoc := func(id int, a any) bson.Raw {
-		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", a)))
-		if merr != nil {
-			panic(merr)
-		}
-		return raw
+		return docWithID(id, bE("a", a))
 	}
 	xy := func(x, y int) bson.D { return bD(bE("x", int32(x)), bE("y", int32(y))) }
 
@@ -1002,11 +974,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	runCreateIndexes(t, b.oracle, coll, axy)
 	runCreateIndexes(t, b.moncko, coll, axy)
 	objAB := func(id int) bson.Raw {
-		raw, merr := bson.Marshal(bD(bE("_id", int32(id)), bE("a", bD(bE("x", bson.A{1, 2}), bE("y", bson.A{3, 4})))))
-		if merr != nil {
-			panic(merr)
-		}
-		return raw
+		return docWithID(id, bE("a", bD(bE("x", bson.A{1, 2}), bE("y", bson.A{3, 4}))))
 	}
 	compareInsertBoth(t, b, coll, []bson.Raw{objAB(0)})
 }
@@ -1024,11 +992,7 @@ func TestDiffHint(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	mkdoc := func(id, a int) bson.Raw {
-		raw, err := bson.Marshal(bD(bE("_id", int32(id)), bE("a", int32(a))))
-		if err != nil {
-			panic(err)
-		}
-		return raw
+		return docWithID(id, bE("a", int32(a)))
 	}
 	idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
 	setup := func() {

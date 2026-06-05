@@ -232,27 +232,20 @@ func joinRawPath(base, field string) string {
 }
 
 func TestDocLogicalEqualPreservesPassthroughNestedOrder(t *testing.T) {
-	mustRaw := func(d bson.D) bson.Raw {
-		raw, err := bson.Marshal(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}})
-	b := mustRaw(bson.D{{Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}, {Key: "_id", Value: int32(1)}})
+	a := rawDoc(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}})
+	b := rawDoc(bson.D{{Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}, {Key: "_id", Value: int32(1)}})
 	if !docLogicalEqual(a, b) {
 		t.Fatal("top-level field order should be ignored")
 	}
-	reorderedNested := mustRaw(bson.D{{Key: "a", Value: bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}, {Key: "_id", Value: int32(1)}})
+	reorderedNested := rawDoc(bson.D{{Key: "a", Value: bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}, {Key: "_id", Value: int32(1)}})
 	if docLogicalEqual(a, reorderedNested) {
 		t.Fatal("embedded passthrough document field order must remain observable")
 	}
 	if !docLogicalEqual(a, reorderedNested, "a") {
 		t.Fatal("explicitly constructed embedded document path should ignore field order")
 	}
-	arrA := mustRaw(bson.D{{Key: "arr", Value: bson.A{bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}}})
-	arrB := mustRaw(bson.D{{Key: "arr", Value: bson.A{bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}}})
+	arrA := rawDoc(bson.D{{Key: "arr", Value: bson.A{bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}}})
+	arrB := rawDoc(bson.D{{Key: "arr", Value: bson.A{bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}}})
 	if docLogicalEqual(arrA, arrB) {
 		t.Fatal("embedded passthrough documents inside arrays must remain order-checked")
 	}
@@ -262,16 +255,9 @@ func TestDocLogicalEqualPreservesPassthroughNestedOrder(t *testing.T) {
 }
 
 func TestDocsEqualBySpecPreservesByteExactDefault(t *testing.T) {
-	mustRaw := func(d bson.D) bson.Raw {
-		raw, err := bson.Marshal(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}})
-	b := mustRaw(bson.D{{Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}, {Key: "_id", Value: int32(1)}})
-	reorderedNested := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}})
+	a := rawDoc(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}})
+	b := rawDoc(bson.D{{Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}, {Key: "_id", Value: int32(1)}})
+	reorderedNested := rawDoc(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}})
 	if docsEqualBySpec(a, b, byteExactSpec()) {
 		t.Fatal("byte-exact compare must keep top-level field order observable")
 	}
@@ -287,15 +273,8 @@ func TestDocsEqualBySpecPreservesByteExactDefault(t *testing.T) {
 }
 
 func TestDocSequencesEqualBySpecSupportsLogicalSet(t *testing.T) {
-	mustRaw := func(d bson.D) bson.Raw {
-		raw, err := bson.Marshal(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "v", Value: int32(1)}})
-	b := mustRaw(bson.D{{Key: "_id", Value: int32(2)}, {Key: "v", Value: int32(2)}})
+	a := docWithID(1, bE("v", int32(1)))
+	b := docWithID(2, bE("v", int32(2)))
 	if docSequencesEqualBySpec([]bson.Raw{a, b}, []bson.Raw{b, a}, logicalSpec()) {
 		t.Fatal("logical ordered compare must keep result order observable")
 	}
