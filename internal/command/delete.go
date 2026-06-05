@@ -44,27 +44,13 @@ type deleteStmt struct {
 	hint      bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
-// deleteStatements gathers and validates the `deletes` statements (document sequence + inline array).
+// deleteStatements gathers and validates the `deletes` statements.
 // The limit field is validated here — a command-level FailedToParse, as mongod's IDL parse does;
 // filter compilation is deferred to execution, so a malformed filter is a per-statement write error.
 func deleteStatements(req *wire.Request) ([]deleteStmt, error) {
-	raws := append([]bson.Raw(nil), req.Sequences["deletes"]...)
-	if rv, err := req.Body.LookupErr("deletes"); err == nil {
-		arr, ok := rv.ArrayOK()
-		if !ok {
-			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'delete.deletes' is the wrong type, expected array")
-		}
-		elems, err := bson.Raw(arr).Elements()
-		if err != nil {
-			return nil, mongoerr.Internal("malformed deletes array")
-		}
-		for _, e := range elems {
-			doc, ok := e.Value().DocumentOK()
-			if !ok {
-				return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "each element of 'deletes' must be an object")
-			}
-			raws = append(raws, bson.Raw(doc))
-		}
+	raws, err := requestDocumentList(req, "delete", "deletes")
+	if err != nil {
+		return nil, err
 	}
 	stmts := make([]deleteStmt, 0, len(raws))
 	for _, raw := range raws {

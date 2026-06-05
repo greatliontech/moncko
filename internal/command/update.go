@@ -65,25 +65,11 @@ type updateStmt struct {
 	hint         bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
-// updateStatements gathers the `updates` statements (document sequence + inline array).
+// updateStatements gathers and parses the `updates` statements.
 func updateStatements(req *wire.Request) ([]updateStmt, error) {
-	raws := append([]bson.Raw(nil), req.Sequences["updates"]...)
-	if rv, err := req.Body.LookupErr("updates"); err == nil {
-		arr, ok := rv.ArrayOK()
-		if !ok {
-			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'update.updates' is the wrong type, expected array")
-		}
-		elems, err := bson.Raw(arr).Elements()
-		if err != nil {
-			return nil, mongoerr.Internal("malformed updates array")
-		}
-		for _, e := range elems {
-			doc, ok := e.Value().DocumentOK()
-			if !ok {
-				return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "each element of 'updates' must be an object")
-			}
-			raws = append(raws, bson.Raw(doc))
-		}
+	raws, err := requestDocumentList(req, "update", "updates")
+	if err != nil {
+		return nil, err
 	}
 	stmts := make([]updateStmt, 0, len(raws))
 	for _, raw := range raws {
