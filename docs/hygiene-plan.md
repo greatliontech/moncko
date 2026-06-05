@@ -17,7 +17,7 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
   constructed-path entries for any nested field-order relaxation.
 - [x] Centralize common sorted post-state reads and seed/reset wrappers where they do not change rapid
   draw order or generated distributions.
-- [ ] Add small corpus/document builders for repeated raw-document construction (`docWithID`,
+- [x] Add small corpus/document builders for repeated raw-document construction (`docWithID`,
   `rawDoc`, distinct-key corpus helpers) without collapsing domain-specific generators prematurely.
 - [x] Consolidate outcome projection helpers where command replies share shape: insert/delete/update
   counts, command-error code, write-error codes.

@@ -256,6 +256,20 @@ func TestDiffGroupDecimalAccumulators(t *testing.T) {
 
 // --- $setWindowFields differential (chunk 1: documents-window $sum/$avg/$min/$max/$count/$push) ---
 
+// drawPermutation draws a Fisher-Yates permutation for unique sort-key corpora while preserving the
+// existing per-swap rapid label.
+func drawPermutation(t *rapid.T, n int) []int {
+	perm := make([]int, n)
+	for i := range perm {
+		perm[i] = i
+	}
+	for i := n - 1; i > 0; i-- {
+		j := rapid.IntRange(0, i).Draw(t, "perm")
+		perm[i], perm[j] = perm[j], perm[i]
+	}
+	return perm
+}
+
 // genWindowDoc builds a corpus document: a unique _id, a small-int partition key g, a UNIQUE sort key s
 // (drawn from a permutation, so sortBy {s} is a total order within every partition — window membership
 // and $push order are then deterministic and identical on both backends, with no reliance on mongod's
@@ -471,14 +485,7 @@ func TestDiffWindowFields(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- { // Fisher-Yates: a uniform permutation gives each doc a unique sort key s
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		decimalMode := rapid.Bool().Draw(t, "wdecimalMode")
 		for i := range docs {
@@ -631,14 +638,7 @@ func TestDiffWindowStdDev(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowStdDevDoc(t, i, perm[i])
@@ -734,14 +734,7 @@ func TestDiffWindowStdDevBounded(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowStdDevBoundedDoc(t, i, perm[i])
@@ -806,14 +799,7 @@ func TestDiffWindowLocf(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowLocfDoc(t, i, perm[i])
@@ -918,14 +904,7 @@ func TestDiffWindowLinearFill(t *testing.T) {
 			nlo = 2 // repeatedSort needs at least two documents to collide on a sortBy value
 		}
 		n := rapid.IntRange(nlo, 8).Draw(t, "fndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- { // Fisher-Yates: a unique sort key per document
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		ds := make([]*value.Document, n)
 		for i := range ds {
 			ds[i] = genWindowLinearFillDoc(t, i, perm[i], dateMode)
@@ -1142,14 +1121,7 @@ func TestDiffFill(t *testing.T) {
 		clearColl(t, b, coll)
 		dateMode := rapid.Bool().Draw(t, "fdate")
 		n := rapid.IntRange(1, 8).Draw(t, "fndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- { // Fisher-Yates: a unique sort key per document
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genFillDoc(t, i, perm[i], dateMode)
@@ -1494,14 +1466,7 @@ func TestDiffWindowAddToSet(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowAddToSetDoc(t, i, perm[i])
@@ -1590,14 +1555,7 @@ func TestDiffWindowPercentile(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowPercentileDoc(t, i, perm[i])
@@ -1687,14 +1645,7 @@ func TestDiffWindowExpMovingAvg(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowExpMovingAvgDoc(t, i, perm[i])
@@ -2038,14 +1989,7 @@ func TestDiffWindowN(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowNDoc(t, i, perm[i])
@@ -2117,14 +2061,7 @@ func TestDiffWindowTopBottom(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowTBDoc(t, i, perm[i])
@@ -2425,14 +2362,7 @@ func TestDiffWindowCovariance(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		for i := n - 1; i > 0; i-- {
-			j := rapid.IntRange(0, i).Draw(t, "perm")
-			perm[i], perm[j] = perm[j], perm[i]
-		}
+		perm := drawPermutation(t, n)
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genWindowCovDoc(t, i, perm[i])
