@@ -3,25 +3,48 @@
 package mongotest
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 func assertOracleOKMonckoUnsupported(t *testing.T, b *backends, label string, cmd bson.D) {
 	t.Helper()
-	_, oc, ook := runCmd(t, b.oracle, cmd)
+	assertOracleOKMonckoUnsupportedOnDB(t, b, "d", label, cmd)
+}
+
+func assertOracleOKMonckoUnsupportedOnDB(t *testing.T, b *backends, db, label string, cmd bson.D) {
+	t.Helper()
+	_, oc, ook := runCmdOnDB(t, b.oracle, db, cmd)
 	if !ook {
 		t.Fatalf("%s: oracle rejected fail-loud fixture with code %d; command=%v", label, oc, cmd)
 	}
-	_, mc, mok := runCmd(t, b.moncko, cmd)
+	_, mc, mok := runCmdOnDB(t, b.moncko, db, cmd)
 	if mok {
 		t.Fatalf("%s: moncko succeeded; expected loud unimplemented code %d; command=%v", label, mongoerr.CodeCommandNotSupported, cmd)
 	}
 	if mc != int32(mongoerr.CodeCommandNotSupported) {
 		t.Fatalf("%s: moncko error code=%d, want %d; command=%v", label, mc, mongoerr.CodeCommandNotSupported, cmd)
 	}
+}
+
+func runCmdOnDB(t failer, c *mongo.Client, db string, cmd bson.D) (bson.Raw, int32, bool) {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database(db).RunCommand(context.Background(), cmd).Raw()
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return nil, ce.Code, false
+		}
+		fatalOp(t, "runCmdOnDB", err)
+		return nil, 0, false
+	}
+	return res, 0, true
 }
 
 func seedFailLoudCollection(t failer, b *backends, coll string) {
@@ -52,6 +75,24 @@ func TestDiffFailLoudRecognizedCommands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd)
+		})
+	}
+}
+
+func TestDiffFailLoudAdminCommands(t *testing.T) {
+	b := dialBackends(t)
+
+	for _, tc := range []struct {
+		name string
+		cmd  bson.D
+	}{
+		{name: "hostInfo", cmd: bD(bE("hostInfo", int32(1)))},
+		{name: "whatsmyuri", cmd: bD(bE("whatsmyuri", int32(1)))},
+		{name: "getLog", cmd: bD(bE("getLog", "startupWarnings"))},
+		{name: "getParameter", cmd: bD(bE("getParameter", int32(1)), bE("featureCompatibilityVersion", int32(1)))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertOracleOKMonckoUnsupportedOnDB(t, b, "admin", tc.name, tc.cmd)
 		})
 	}
 }
@@ -159,6 +200,38 @@ func TestDiffFailLoudUnsupportedCommandOptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seedFailLoudCollection(t, b, coll)
 			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd(coll))
+		})
+	}
+}
+
+func TestDiffFailLoudUnsupportedFindBoundsOptions(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	seedFailLoudCollection(t, b, coll)
+
+	idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
+	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, idx), runCreateIndexes(t, b.moncko, coll, idx))
+
+	for _, tc := range []struct {
+		name string
+		cmd  bson.D
+	}{
+		{
+			name: "find-min",
+			cmd:  bD(bE("find", coll), bE("filter", bD()), bE("hint", "a_1"), bE("min", bD(bE("a", int32(1))))),
+		},
+		{
+			name: "find-max",
+			cmd:  bD(bE("find", coll), bE("filter", bD()), bE("hint", "a_1"), bE("max", bD(bE("a", int32(2))))),
+		},
+		{
+			name: "find-min-max",
+			cmd:  bD(bE("find", coll), bE("filter", bD()), bE("hint", "a_1"), bE("min", bD(bE("a", int32(1)))), bE("max", bD(bE("a", int32(3))))),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd)
 		})
 	}
 }
