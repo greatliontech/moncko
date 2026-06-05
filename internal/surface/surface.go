@@ -98,6 +98,7 @@ type Placement string
 
 const (
 	PlacementCursorReply          Placement = "cursorReply"
+	PlacementCommandReply         Placement = "commandReply"
 	PlacementCommandError         Placement = "commandError"
 	PlacementWriteError           Placement = "writeError"
 	PlacementParseTime            Placement = "parseTime"
@@ -109,7 +110,7 @@ const (
 // Valid reports whether p is one of the declared placement enum values.
 func (p Placement) Valid() bool {
 	switch p {
-	case PlacementCursorReply, PlacementCommandError, PlacementWriteError, PlacementParseTime,
+	case PlacementCursorReply, PlacementCommandReply, PlacementCommandError, PlacementWriteError, PlacementParseTime,
 		PlacementEvalTime, PlacementLiteParse, PlacementContainerRestriction:
 		return true
 	default:

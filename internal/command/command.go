@@ -151,7 +151,8 @@ var commandSpecs = []commandSpec{
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
 		"expireAfterSeconds", "encryptedFields", "temp", "flags")),
-	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID")),
+	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"),
+		commandReplyParity("target states ns/nIndexesWas reply and empty post-state")),
 	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
 	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
 	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
@@ -308,6 +309,16 @@ func cursorReplyParity(family surface.Family, name, region string) surface.Guara
 		Compare:     surface.CompareByteExact,
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementCursorReply,
+	}
+}
+
+func commandReplyParity(region string) surface.Guarantee {
+	return surface.Guarantee{
+		Region:      region,
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareByteExact,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
 	}
 }
 

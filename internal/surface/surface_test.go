@@ -65,7 +65,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus oracle reported valid")
 	}
 
-	for _, v := range []Placement{PlacementCursorReply, PlacementCommandError, PlacementWriteError, PlacementParseTime, PlacementEvalTime, PlacementLiteParse, PlacementContainerRestriction} {
+	for _, v := range []Placement{PlacementCursorReply, PlacementCommandReply, PlacementCommandError, PlacementWriteError, PlacementParseTime, PlacementEvalTime, PlacementLiteParse, PlacementContainerRestriction} {
 		if !v.Valid() {
 			t.Fatalf("Placement(%q).Valid() = false", v)
 		}

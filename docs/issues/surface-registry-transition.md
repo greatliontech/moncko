@@ -119,10 +119,11 @@ evidence one-to-one instead.
   byte-exactly and compares cursor identity only as open/closed state; backend-specific cursor IDs are
   command-envelope data and are never compared literally. Non-cursor command replies do not use this
   placement.
-- Non-cursor command reply parity stays one-to-one until a homogeneous runner family exists. A row for a
-  command reply must name the tested projection in its region (for example target state, name set, or
-  admin command state) and its evidence must state the projection it compares. Do not add a generic
-  command-reply selector that would pull list, DDL, rename, and scalar reply shapes into one runner.
+- Non-cursor command reply parity uses `placement=commandReply` and stays one-to-one until a homogeneous
+  runner family exists. A row for a command reply must name the tested projection in its region (for
+  example target state, name set, or admin command state) and its evidence must state the projection it
+  compares. Do not add a generic command-reply selector that would pull list, DDL, rename, and scalar reply
+  shapes into one runner.
 - Query operator parity rows are keyed by the operator atom and by the command envelope that proves it,
   not by a global "query implemented" status. For generated filters, use regions such as `find generated
   filter`, `count generated filter`, `distinct generated filter`, and `$match generated filter`; the

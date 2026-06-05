@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -227,10 +228,7 @@ func runCmd(t failer, c *mongo.Client, cmd bson.D) (bson.Raw, int32, bool) {
 	return res, 0, true
 }
 
-// TestDiffCreateDrop: create and drop must agree on moncko and the oracle — the drop reply for an
-// existing collection ({nIndexesWas, ns, ok}), the no-op success for a nonexistent one ({ok}),
-// idempotent create, and that drop empties the collection.
-// collState is one value of the target-state dimension a create/drop case is enumerated over: the
+// collState is one value of the target-state dimension the create and drop cases enumerate over: the
 // collection is absent, exists-but-empty, or exists-with-documents. Crossing this dimension (rather than
 // hand-picking representative cases) is what keeps the enumeration complete over the modeled state.
 type collState int
@@ -261,12 +259,9 @@ func setupCollState(t *testing.T, b *backends, coll string, s collState) {
 	}
 }
 
-// TestDiffCreateDrop enumerates create and drop over the full target-state dimension {absent, empty,
-// withDocs} rather than hand-picked examples, so the discrete create/drop semantics are covered
-// completely without a churning state machine: create is idempotent on an existing collection and drop
-// distinguishes existing (reply {nIndexesWas, ns, ok}) from absent ({ok}). Both backends must agree on
-// the reply and on the resulting (always-empty) collection.
-func TestDiffCreateDrop(t *testing.T) {
+// TestDiffCreate enumerates create over the full target-state dimension {absent, empty, withDocs}:
+// absent creates, and existing collections are idempotent ok:1 on both backends.
+func TestDiffCreate(t *testing.T) {
 	b := dialBackends(t)
 
 	createBoth := func(coll string) {
@@ -276,27 +271,6 @@ func TestDiffCreateDrop(t *testing.T) {
 			t.Errorf("create %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
 		}
 	}
-	// dropBoth compares the full drop outcome: success/failure, and (on success) ns and nIndexesWas
-	// with both their value and BSON type.
-	dropBoth := func(coll string) {
-		o, oc, ook := runCmd(t, b.oracle, bD(bE("drop", coll)))
-		m, mc, mok := runCmd(t, b.moncko, bD(bE("drop", coll)))
-		if ook != mok || oc != mc {
-			t.Errorf("drop %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
-			return
-		}
-		if !ook {
-			return
-		}
-		if ons, _ := o.Lookup("ns").StringValueOK(); ons != mustStr(m.Lookup("ns")) {
-			t.Errorf("drop %q ns differs: oracle=%q moncko=%q", coll, ons, mustStr(m.Lookup("ns")))
-		}
-		oi, mi := o.Lookup("nIndexesWas"), m.Lookup("nIndexesWas")
-		if oi.Type != mi.Type || !bytes.Equal(oi.Value, mi.Value) {
-			t.Errorf("drop %q nIndexesWas differs: oracle=(type %d) moncko=(type %d)", coll, oi.Type, mi.Type)
-		}
-	}
-
 	for _, s := range []collState{collAbsent, collEmpty, collWithDocs} {
 		t.Run("create/"+s.String(), func(t *testing.T) {
 			c := freshColl()
@@ -304,17 +278,78 @@ func TestDiffCreateDrop(t *testing.T) {
 			setupCollState(t, b, c, s)
 			createBoth(c) // absent → creates; existing → idempotent ok:1 (mongod makes create on an existing collection a no-op success)
 		})
-		t.Run("drop/"+s.String(), func(t *testing.T) {
-			c := freshColl()
-			defer dropColl(b, c)
-			setupCollState(t, b, c, s)
-			dropBoth(c) // existing → {nIndexesWas, ns, ok}; absent → {ok}
-			compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}), byteExactSpec())
+	}
+}
+
+func TestDiffDropCommandReplySurfaceGuarantees(t *testing.T) {
+	b := dialBackends(t)
+	payloads := dropCommandReplyPayloadsBySurface()
+	for _, row := range dropCommandReplySurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing drop command reply payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runDropCommandReplyPayload(t, b, row, payload)
+				})
+			}
 		})
 	}
 }
 
-func mustStr(rv bson.RawValue) string { s, _ := rv.StringValueOK(); return s }
+func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee, payload dropCommandReplyPayload) {
+	t.Helper()
+	if !isDropCommandReplySurface(row) {
+		t.Fatalf("%s: incompatible drop command reply row", describeSurface(row))
+	}
+	coll := freshColl()
+	defer dropColl(b, coll)
+	setupCollState(t, b, coll, dropCommandReplyCollState(t, payload))
+	compareDropCommandReply(t, b, payload.label, coll)
+	compareResults(t, runFind(t, b.oracle, coll, bson.D{}), runFind(t, b.moncko, coll, bson.D{}), byteExactSpec())
+}
+
+func dropCommandReplyCollState(t *testing.T, payload dropCommandReplyPayload) collState {
+	t.Helper()
+	switch payload.setup {
+	case dropCommandReplyAbsent:
+		return collAbsent
+	case dropCommandReplyEmpty:
+		return collEmpty
+	case dropCommandReplyWithDocs:
+		return collWithDocs
+	default:
+		t.Fatalf("%s: unknown drop command reply setup %q", payload.label, payload.setup)
+		return collAbsent
+	}
+}
+
+// compareDropCommandReply compares drop's contract-relevant reply fields: success/failure, command
+// error code, and on success the ns and nIndexesWas fields with exact BSON type/value.
+func compareDropCommandReply(t *testing.T, b *backends, label, coll string) {
+	t.Helper()
+	o, oc, ook := runCmd(t, b.oracle, bD(bE("drop", coll)))
+	m, mc, mok := runCmd(t, b.moncko, bD(bE("drop", coll)))
+	if ook != mok || oc != mc {
+		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, ook, oc, mok, mc)
+		return
+	}
+	if !ook {
+		return
+	}
+	on, mn := o.Lookup("ns"), m.Lookup("ns")
+	if on.Type != mn.Type || !bytes.Equal(on.Value, mn.Value) {
+		t.Errorf("%s ns differs: oracle=(type %d) moncko=(type %d)", label, on.Type, mn.Type)
+	}
+	oi, mi := o.Lookup("nIndexesWas"), m.Lookup("nIndexesWas")
+	if oi.Type != mi.Type || !bytes.Equal(oi.Value, mi.Value) {
+		t.Errorf("%s nIndexesWas differs: oracle=(type %d) moncko=(type %d)", label, oi.Type, mi.Type)
+	}
+}
 
 // TestDiffLenientUnknownField: hello/isMaster are strict:false and tolerate unknown top-level fields on
 // both backends. Strict command unknown-field rejection is row-driven by

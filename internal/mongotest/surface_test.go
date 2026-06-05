@@ -169,6 +169,50 @@ func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range dropCommandReplySurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	payloadsByKey := dropCommandReplyPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("drop command reply payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty drop command reply payload list", describeSurface(row))
+		}
+		wantSetups, ok := dropCommandReplyExpectedSetups(row)
+		if !ok {
+			t.Fatalf("%s: missing drop command reply setup contract", describeSurface(row))
+		}
+		seenSetups := map[dropCommandReplySetup]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" || payload.setup == "" {
+				t.Fatalf("%s: incomplete drop command reply payload %#v", describeSurface(row), payload)
+			}
+			if !wantSetups[payload.setup] {
+				t.Fatalf("%s: unexpected drop command reply setup %q", describeSurface(row), payload.setup)
+			}
+			if seenSetups[payload.setup] {
+				t.Fatalf("%s: duplicate drop command reply setup %q", describeSurface(row), payload.setup)
+			}
+			seenSetups[payload.setup] = true
+		}
+		for setup := range wantSetups {
+			if !seenSetups[setup] {
+				t.Fatalf("%s: missing drop command reply setup %q", describeSurface(row), setup)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing drop command reply payload", describeSurface(row))
+		}
+	}
+}
+
 func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range cursorBatchSurfaceGuarantees() {
@@ -323,6 +367,32 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 	return 0, false
 }
 
+func dropCommandReplySurfaceGuarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if isDropCommandReplySurface(row) {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
+	return rows
+}
+
+func isDropCommandReplySurface(row surface.Guarantee) bool {
+	return row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "drop" && row.Region == "target states ns/nIndexesWas reply and empty post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply
+}
+
+func dropCommandReplyExpectedSetups(row surface.Guarantee) (map[dropCommandReplySetup]bool, bool) {
+	if !isDropCommandReplySurface(row) {
+		return nil, false
+	}
+	return map[dropCommandReplySetup]bool{
+		dropCommandReplyAbsent:   true,
+		dropCommandReplyEmpty:    true,
+		dropCommandReplyWithDocs: true,
+	}, true
+}
+
 func cursorBatchSurfaceGuarantees() []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, row := range allSurfaceGuarantees() {
@@ -343,6 +413,7 @@ func surfaceEvidence() map[string][]string {
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
 	addStageParseErrorEvidence(m)
+	addDropCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
 	return m

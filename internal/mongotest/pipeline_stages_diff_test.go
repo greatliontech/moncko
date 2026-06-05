@@ -936,11 +936,12 @@ func compareCollectionByID(t failer, b *backends, coll string) {
 
 // --- $out differential. $out replaces the entire target collection with the pipeline output (mongod
 // writes to a temp collection then atomically renames it over the target; moncko does the same). Like
-// the other DDL differentials (TestDiffRename/TestDiffCreateDrop) this is an imperative table, NOT a
-// rapid sweep: DDL is low-rate, and mongod 8.0 SIGSEGVs under high-volume renameCollection (reproduced
-// on two distinct machines/kernels, so not an environment quirk). Each scenario seeds the source (and a
-// stale target, to verify replacement), runs $out on both backends, compares the (empty) cursor result
-// + error code, then reads the written collection back sorted by _id. Covers the string / {db,coll} /
+// the other DDL differentials (TestDiffRename/TestDiffDropCommandReplySurfaceGuarantees) this is an
+// imperative table, NOT a rapid sweep: DDL is low-rate, and mongod 8.0 SIGSEGVs under high-volume
+// renameCollection (reproduced on two distinct machines/kernels, so not an environment quirk). Each
+// scenario seeds the source (and a stale target, to verify replacement), runs $out on both backends,
+// compares the (empty) cursor result + error code, then reads the written collection back sorted by _id.
+// Covers the string / {db,coll} /
 // self forms with an optional $project, an empty source (target emptied), a duplicate-_id output (a
 // write error that must leave the target untouched), $out not last (40601), and the spec errors
 // (16990 / IDL 40414 / 40415). ---
