@@ -1,7 +1,8 @@
 # Source-surface audit — silent accepts and registry drift
 
-Lands: when the audited MongoDB 8.0 source-surface gaps below are either implemented or made loud, and a
-source-derived scope/meta-test prevents the same class of drift
+Lands: when the audited MongoDB 8.0 source-surface gaps below are implemented or made loud as assigned,
+the already-loud registry drift is explicitly classified, and a source-derived scope/meta-test prevents
+the same class of drift
 
 ## Why this exists
 
@@ -11,8 +12,9 @@ MongoDB-recognized command options, nested statement fields, and stage forms are
 accepted without being honored. Those are correctness defects: a caller can receive `{ok: 1}` for an input
 where MongoDB either changes behavior or rejects the command.
 
-This issue preserves the audit so the next step can be decided per item: implement the behavior, or reject
-the input loudly until the behavior is implemented.
+This issue preserves the audit so the next step can be decided per item: implement the behavior, reject
+the input loudly until the behavior is implemented, or classify already-loud registry drift as
+recognized-unimplemented / explicitly excluded.
 
 ## Source anchors checked
 
@@ -23,72 +25,99 @@ the input loudly until the behavior is implemented.
 - Query/operators: MongoDB `expression_parser.cpp` and expression/stage registration macros; moncko
   `internal/query`, `internal/expr`, and `internal/update`.
 
-## Silent accepts to triage
+## Decision
 
-Each item below is currently accepted by moncko without the MongoDB behavior being honored.
+First pass:
 
-### Command and cursor options
+- **Implement now** for parser/cursor/validation behavior that does not require a new subsystem.
+- **Make loud now** for accepted inputs whose correct behavior depends on machinery moncko does not yet
+  have. These must fail before returning `{ok: 1}`.
+- **Classify loudly** for MongoDB-recognized names that already fail, but currently fail as unknown rather
+  than recognized-unimplemented.
 
-- `find.singleBatch` is accepted but ignored. Reproducer:
+Every checked item below needs a regression or conformance test in the landing change set.
+
+## Implement now
+
+These are validation or cursor semantics that can be matched directly.
+
+### Command and cursor validation
+
+- [ ] Honor `find.singleBatch`. Reproducer:
   `db.runCommand({find: "c", batchSize: 1, singleBatch: true})` over multiple documents should close the
   cursor inline (`cursor.id: 0`), but moncko can register a live cursor.
-- Cursor numeric validation is incomplete for `maxTimeMS`, `find.skip`, `find.limit`, `find.batchSize`,
-  `count.skip`, and `getMore.batchSize`. Negative or otherwise invalid values can be accepted as no-op,
-  unlimited, or default behavior instead of the MongoDB validation error.
-- `aggregate.cursor.batchSize` is accepted but ignored. Reproducer:
+- [ ] Honor `aggregate.cursor.batchSize`. Reproducer:
   `db.runCommand({aggregate: "c", pipeline: [], cursor: {batchSize: 1}})` should limit the first batch.
-- `aggregate.let` is accepted but not bound into pipeline parsing/evaluation. Reproducer:
+- [ ] Validate generic `maxTimeMS` as MongoDB does instead of accepting invalid values by name only.
+- [ ] Validate `find.skip`, `find.limit`, `find.batchSize`, `count.skip`, and `getMore.batchSize` so
+  invalid values cannot become no-op, unlimited, or default behavior.
+
+### Nested write statement strictness
+
+- [ ] Make `updates[]` strict. Unknown fields should not be ignored. Reproducer:
+  `db.runCommand({update: "c", updates: [{q: {}, u: {$set: {a: 1}}, multi: false, notAField: 1}]})`.
+- [ ] Make `deletes[]` strict. Unknown fields should not be ignored.
+
+### Aggregation parser validation
+
+- [ ] Reject `$sort: {}` instead of accepting it as a no-op.
+- [ ] Reject duplicate keys in raw `$sort` specs.
+- [ ] Reject `$project` objects that mix expression-looking and projection fields as a subprojection.
+  Reproducer: `db.c.aggregate([{$project: {a: {$add: [1, 2], b: 1}}}])` should not silently treat `$add`
+  as a path.
+
+## Make loud now
+
+These require machinery moncko does not have yet; until then they should return a loud unsupported /
+unimplemented error instead of `{ok: 1}`.
+
+### Command options
+
+- [ ] Loud-fail `aggregate.let` until command-level variable binding is implemented. Reproducer:
   `db.runCommand({aggregate: "c", pipeline: [{$project: {x: "$$v"}}], cursor: {}, let: {v: 42}})`.
-- `update.let` / `update.runtimeConstants`, `delete.let` / `delete.runtimeConstants`, and
-  `findAndModify.let` / `findAndModify.runtimeConstants` are accepted but not bound for filters or
+- [ ] Loud-fail `update.let` / `update.runtimeConstants`, `delete.let` / `delete.runtimeConstants`, and
+  `findAndModify.let` / `findAndModify.runtimeConstants` until they are bound for filters and
   update pipeline expressions.
 
 ### Nested write statement fields
 
-- `updates[]` is not strict. Unknown fields are ignored instead of MongoDB's strict `UpdateOpEntry`
-  `IDLUnknownField` behavior. Reproducer:
-  `db.runCommand({update: "c", updates: [{q: {}, u: {$set: {a: 1}}, multi: false, notAField: 1}]})`.
-- `updates[].sort` is accepted but ignored, changing the single matched document selected when multiple
-  documents match. Reproducer:
+- [ ] Loud-fail `updates[].sort` until sorted single-update targeting is implemented. It changes the
+  single matched document selected when multiple documents match. Reproducer:
   `db.runCommand({update: "c", updates: [{q: {}, u: {$set: {x: 1}}, multi: false, sort: {y: -1}}]})`.
-- `updates[].collation` is accepted but ignored. Reproducer:
+- [ ] Loud-fail `updates[].collation` until collation is implemented. Reproducer:
   `db.runCommand({update: "c", updates: [{q: {s: "a"}, u: {$set: {hit: true}}, collation: {locale: "en", strength: 2}}]})`.
-- `deletes[]` is not strict. Unknown fields are ignored instead of MongoDB's strict `DeleteOpEntry`
-  `IDLUnknownField` behavior.
-- `deletes[].collation` is accepted but ignored. Reproducer:
+- [ ] Loud-fail `deletes[].collation` until collation is implemented. Reproducer:
   `db.runCommand({delete: "c", deletes: [{q: {s: "a"}, limit: 1, collation: {locale: "en", strength: 2}}]})`.
 
-### Aggregation stage forms
+### Aggregation semantics requiring new support
 
-- `$sort: {}` is accepted as a no-op, but MongoDB rejects an empty sort specification.
-- Duplicate keys in raw `$sort` specs are accepted, but MongoDB rejects duplicate sort keys.
-- `$project` can accept a nested object that mixes expression-looking and projection fields as a
-  subprojection. Reproducer:
-  `db.c.aggregate([{$project: {a: {$add: [1, 2], b: 1}}}])` should not silently treat `$add` as a path.
-- `$lookup.localField` numeric path components are documented as unhandled but accepted. Reproducer:
+- [ ] Loud-fail `$lookup.localField` / `$lookup.foreignField` numeric path components until numeric path
+  semantics are implemented.
+  Reproducers:
   `db.local.aggregate([{$lookup: {from: "foreign", localField: "a.0", foreignField: "x", as: "m"}}])`.
+  `db.local.aggregate([{$lookup: {from: "foreign", localField: "a", foreignField: "x.0", as: "m"}}])`.
 
-## Loud but misclassified registry gaps
+## Classify loudly
 
 These do fail, but as unknown rather than recognized-MongoDB-feature/unimplemented. They are less severe
 than silent accepts but indicate the scope ledger is incomplete.
 
-- Query operators: `$geoNear`, `$within`, `$sampleRate`, `$alwaysTrue`, `$alwaysFalse`.
-- Pipeline stages missing from `knownStages`: `$searchBeta`, `$rankFusion`, `$operationMetrics`,
+- [ ] Add recognized-unimplemented handling for query operators `$geoNear`, `$within`, `$sampleRate`,
+  `$alwaysTrue`, and `$alwaysFalse`.
+- [ ] Add recognized-unimplemented handling for pipeline stages missing from `knownStages`:
+  `$searchBeta`, `$rankFusion`, `$operationMetrics`,
   `$querySettings`, `$listSampledQueries`, `$listClusterCatalog`, `$shardedDataDistribution`,
   `$changeStreamSplitLargeEvent`, and many `$_internal*` stages.
-- Internal expression registrations such as `$_internalFleEq`, `$_internalFleBetween`,
-  `$_internalFindAllValuesAtPath`, and `$_internalKeyStringValue` are currently excluded from the user
-  expression ledger. If they remain excluded, the exclusion should be explicit.
+- [ ] Decide and encode the user-surface classification for internal expression registrations such as
+  `$_internalFleEq`, `$_internalFleBetween`, `$_internalFindAllValuesAtPath`, and
+  `$_internalKeyStringValue`. If they remain excluded, make that exclusion explicit.
 
 ## Resolution
 
-For each silent accept, choose one of two outcomes and pin it with a test:
-
-- Implement the MongoDB behavior exactly enough for the standalone oracle surface.
-- Reject the option/form loudly as unsupported/unimplemented before it can return `{ok: 1}`.
-
-After the list is closed, add a source-derived scope/meta-test that checks the command field sets,
-nested statement parsers, stage registry, query registry, and expression registry against the MongoDB 8.0
-source-derived catalogue. Then promote any still-load-bearing rationale into the relevant spec/code
-comments and delete this issue.
+- [ ] Every item above is implemented or made loud as assigned; every `Classify loudly` item is explicitly
+  classified. Each item has a regression, conformance, or scope/meta-test.
+- [ ] Add a source-derived scope/meta-test that checks the command field sets, nested statement parsers,
+  stage registry, query registry, and expression registry against the MongoDB 8.0 source-derived
+  catalogue.
+- [ ] Promote any still-load-bearing rationale into the relevant spec/code comments and delete this
+  issue.
