@@ -258,6 +258,12 @@ func TestCommandLevelVariablesLoudFailUntilBound(t *testing.T) {
 	}
 }
 
+func TestTextIndexLoudFails(t *testing.T) {
+	raw := mustRaw(t, bson.D{{Key: "key", Value: bson.D{{Key: "s", Value: "text"}}}, {Key: "name", Value: "s_text"}})
+	_, err := parseIndexSpec(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: raw})
+	assertCommandCode(t, err, mongoerr.CodeCommandNotSupported)
+}
+
 func mustRaw(t *testing.T, doc bson.D) bson.Raw {
 	t.Helper()
 	raw, err := bson.Marshal(doc)

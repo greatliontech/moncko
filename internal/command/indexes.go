@@ -100,6 +100,9 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 	if keyElems, _ := keyDoc.Elements(); len(keyElems) == 0 {
 		return store.IndexSpec{}, mongoerr.New(mongoerr.CodeCannotCreateIndex, "Index keys cannot be empty.")
 	}
+	if textIndexKey(keyDoc) {
+		return store.IndexSpec{}, mongoerr.Unimplemented("text index")
+	}
 	if !haveName {
 		return store.IndexSpec{}, mongoerr.New(mongoerr.CodeFailedToParse, "The 'name' field is a required property of an index specification")
 	}
@@ -116,6 +119,19 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 		return store.IndexSpec{}, mongoerr.Internal("encode index spec: " + err.Error())
 	}
 	return store.IndexSpec{Name: name, Key: keyDoc, Doc: bson.Raw(docRaw), Unique: unique}, nil
+}
+
+func textIndexKey(key bson.Raw) bool {
+	elems, err := key.Elements()
+	if err != nil {
+		return false
+	}
+	for _, e := range elems {
+		if s, ok := e.Value().StringValueOK(); ok && s == "text" {
+			return true
+		}
+	}
+	return false
 }
 
 // trueValue mirrors BSONElement::trueValue for the bool/numeric option values: false / numeric zero /

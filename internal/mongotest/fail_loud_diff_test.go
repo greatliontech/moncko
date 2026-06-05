@@ -332,6 +332,40 @@ func TestDiffFailLoudCollectionCommands(t *testing.T) {
 	}
 }
 
+func TestDiffFailLoudExternalEngineSurfaces(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	seedFailLoudCollection(t, b, coll)
+
+	for _, tc := range []struct {
+		name string
+		cmd  bson.D
+	}{
+		{
+			name: "text-index",
+			cmd:  bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(bE("key", bD(bE("s", "text"))), bE("name", "s_text"))})),
+		},
+		{
+			name: "query-where",
+			cmd:  bD(bE("find", coll), bE("filter", bD(bE("$where", "function() { return true; }")))),
+		},
+		{
+			name: "mapReduce",
+			cmd: bD(
+				bE("mapReduce", coll),
+				bE("map", bson.JavaScript("function() { emit(this.s, 1); }")),
+				bE("reduce", bson.JavaScript("function(k, vals) { return Array.sum(vals); }")),
+				bE("out", bD(bE("inline", int32(1)))),
+			),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd)
+		})
+	}
+}
+
 func TestDiffFailLoudUnsupportedOperatorsAndStages(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
