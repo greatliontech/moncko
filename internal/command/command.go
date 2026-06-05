@@ -107,7 +107,7 @@ var commands = map[string]handlerFunc{
 		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
 	"update": strictCommand((*Dispatcher).update, newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
 		"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
-	"delete": strictCommand((*Dispatcher).delete, newFieldSet("deletes", "bypassDocumentValidation", "ordered", "stmtIds",
+	"delete": strictCommand((*Dispatcher).delete, newFieldSet("deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds",
 		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
 	"findandmodify": strictCommand((*Dispatcher).findAndModify, newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
 		"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",

@@ -34,10 +34,8 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 	if remove && upsert {
 		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify both upsert=true and remove=true")
 	}
-	for _, opt := range []string{"fields", "arrayFilters", "collation"} {
-		if present(req.Body, opt) {
-			return nil, mongoerr.Unimplemented("findAndModify option " + opt)
-		}
+	if err := rejectUnsupportedOptions(req.Body, "findAndModify", "fields", "arrayFilters", "collation", "let", "runtimeConstants"); err != nil {
+		return nil, err
 	}
 
 	ns := nsOf(req.Body, req.Command)

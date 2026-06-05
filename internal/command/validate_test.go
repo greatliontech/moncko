@@ -180,6 +180,84 @@ func TestGetMoreMaxTimeMSRequiresAwaitDataCursor(t *testing.T) {
 	}
 }
 
+func TestWriteStatementParsersRejectUnknownNestedFields(t *testing.T) {
+	updateReq := testRequest(t, bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{
+		bson.D{{Key: "q", Value: bson.D{}}, {Key: "u", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "notAField", Value: int32(1)}},
+	}}})
+	_, err := updateStatements(updateReq)
+	assertCommandCode(t, err, mongoerr.CodeIDLUnknownField)
+
+	deleteReq := testRequest(t, bson.D{{Key: "delete", Value: "c"}, {Key: "deletes", Value: bson.A{
+		bson.D{{Key: "q", Value: bson.D{}}, {Key: "limit", Value: int32(1)}, {Key: "notAField", Value: int32(1)}},
+	}}})
+	_, err = deleteStatements(deleteReq)
+	assertCommandCode(t, err, mongoerr.CodeIDLUnknownField)
+}
+
+func TestWriteStatementParsersLoudFailUnsupportedNestedFields(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		req   *wire.Request
+		parse func(*wire.Request) error
+	}{
+		{
+			name: "update sort",
+			req: testRequest(t, bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{
+				bson.D{{Key: "q", Value: bson.D{}}, {Key: "u", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "sort", Value: bson.D{{Key: "y", Value: int32(-1)}}}},
+			}}}),
+			parse: func(req *wire.Request) error { _, err := updateStatements(req); return err },
+		},
+		{
+			name: "update collation",
+			req: testRequest(t, bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{
+				bson.D{{Key: "q", Value: bson.D{}}, {Key: "u", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "collation", Value: bson.D{{Key: "locale", Value: "en"}}}},
+			}}}),
+			parse: func(req *wire.Request) error { _, err := updateStatements(req); return err },
+		},
+		{
+			name: "delete collation",
+			req: testRequest(t, bson.D{{Key: "delete", Value: "c"}, {Key: "deletes", Value: bson.A{
+				bson.D{{Key: "q", Value: bson.D{}}, {Key: "limit", Value: int32(1)}, {Key: "collation", Value: bson.D{{Key: "locale", Value: "en"}}}},
+			}}}),
+			parse: func(req *wire.Request) error { _, err := deleteStatements(req); return err },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.parse(tc.req)
+			assertCommandCode(t, err, mongoerr.CodeCommandNotSupported)
+		})
+	}
+}
+
+func TestUpdateStatementSortWithMultiMatchesMongoParseFailure(t *testing.T) {
+	req := testRequest(t, bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{
+		bson.D{{Key: "q", Value: bson.D{}}, {Key: "u", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "multi", Value: true}, {Key: "sort", Value: bson.D{{Key: "y", Value: int32(-1)}}}},
+	}}})
+	_, err := updateStatements(req)
+	assertCommandCode(t, err, mongoerr.CodeFailedToParse)
+}
+
+func TestCommandLevelVariablesLoudFailUntilBound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  bson.D
+	}{
+		{"aggregate let", bson.D{{Key: "aggregate", Value: "c"}, {Key: "pipeline", Value: bson.A{}}, {Key: "cursor", Value: bson.D{}}, {Key: "let", Value: bson.D{{Key: "v", Value: int32(1)}}}}},
+		{"update let", bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{}}, {Key: "let", Value: bson.D{{Key: "v", Value: int32(1)}}}}},
+		{"update runtimeConstants", bson.D{{Key: "update", Value: "c"}, {Key: "updates", Value: bson.A{}}, {Key: "runtimeConstants", Value: bson.D{{Key: "localNow", Value: int32(1)}}}}},
+		{"delete let", bson.D{{Key: "delete", Value: "c"}, {Key: "deletes", Value: bson.A{}}, {Key: "let", Value: bson.D{{Key: "v", Value: int32(1)}}}}},
+		{"delete runtimeConstants", bson.D{{Key: "delete", Value: "c"}, {Key: "deletes", Value: bson.A{}}, {Key: "runtimeConstants", Value: bson.D{{Key: "localNow", Value: int32(1)}}}}},
+		{"findAndModify let", bson.D{{Key: "findAndModify", Value: "c"}, {Key: "query", Value: bson.D{}}, {Key: "update", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "let", Value: bson.D{{Key: "v", Value: int32(1)}}}}},
+		{"findAndModify runtimeConstants", bson.D{{Key: "findAndModify", Value: "c"}, {Key: "query", Value: bson.D{}}, {Key: "update", Value: bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: int32(1)}}}}}, {Key: "runtimeConstants", Value: bson.D{{Key: "localNow", Value: int32(1)}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := testRequest(t, tc.cmd)
+			_, err := (&Dispatcher{}).dispatch(req)
+			assertCommandCode(t, err, mongoerr.CodeCommandNotSupported)
+		})
+	}
+}
+
 func mustRaw(t *testing.T, doc bson.D) bson.Raw {
 	t.Helper()
 	raw, err := bson.Marshal(doc)

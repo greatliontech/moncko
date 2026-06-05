@@ -198,6 +198,18 @@ func TestDiffDeleteRapid(t *testing.T) {
 	})
 }
 
+func TestDiffWriteStatementUnknownFields(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+
+	upd := bson.A{bD(bE("q", bD()), bE("u", bD(bE("$set", bD(bE("a", int32(1)))))), bE("notAField", int32(1)))}
+	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+
+	del := bson.A{bD(bE("q", bD()), bE("limit", int32(1)), bE("notAField", int32(1)))}
+	compareDeleteOutcome(t, runDelete(t, b.oracle, coll, del, true), runDelete(t, b.moncko, coll, del, true))
+}
+
 // genDeleteFilter draws a delete predicate: usually a normal generated filter, occasionally a $expr
 // that throws (a $switch with no default). When the case is non-constant it fails 40066 at eval on a
 // document its case rejects (partial delete + write error); when the case constant-folds to false it

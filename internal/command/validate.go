@@ -59,6 +59,28 @@ func validateFields(req *wire.Request, fields fieldSet) error {
 	return nil
 }
 
+func validateNestedFields(doc bson.Raw, path string, fields fieldSet) error {
+	elems, err := doc.Elements()
+	if err != nil {
+		return mongoerr.New(mongoerr.CodeBadValue, "malformed "+path+" document")
+	}
+	for _, e := range elems {
+		if !fields[e.Key()] {
+			return mongoerr.Newf(mongoerr.CodeIDLUnknownField, "BSON field '%s.%s' is an unknown field.", path, e.Key())
+		}
+	}
+	return nil
+}
+
+func rejectUnsupportedOptions(body bson.Raw, command string, options ...string) error {
+	for _, opt := range options {
+		if present(body, opt) {
+			return mongoerr.Unimplemented(command + " option " + opt)
+		}
+	}
+	return nil
+}
+
 func validateLenientGenericArgs(body bson.Raw) error {
 	elems, err := body.Elements()
 	if err != nil {

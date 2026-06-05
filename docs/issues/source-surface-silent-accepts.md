@@ -58,9 +58,9 @@ These are validation or cursor semantics that can be matched directly.
 
 ### Nested write statement strictness
 
-- [ ] Make `updates[]` strict. Unknown fields should not be ignored. Reproducer:
+- [x] Make `updates[]` strict. Unknown fields should not be ignored. Reproducer:
   `db.runCommand({update: "c", updates: [{q: {}, u: {$set: {a: 1}}, multi: false, notAField: 1}]})`.
-- [ ] Make `deletes[]` strict. Unknown fields should not be ignored.
+- [x] Make `deletes[]` strict. Unknown fields should not be ignored.
 
 ### Aggregation parser validation
 
@@ -77,20 +77,20 @@ unimplemented error instead of `{ok: 1}`.
 
 ### Command options
 
-- [ ] Loud-fail `aggregate.let` until command-level variable binding is implemented. Reproducer:
+- [x] Loud-fail `aggregate.let` until command-level variable binding is implemented. Reproducer:
   `db.runCommand({aggregate: "c", pipeline: [{$project: {x: "$$v"}}], cursor: {}, let: {v: 42}})`.
-- [ ] Loud-fail `update.let` / `update.runtimeConstants`, `delete.let` / `delete.runtimeConstants`, and
+- [x] Loud-fail `update.let` / `update.runtimeConstants`, `delete.let` / `delete.runtimeConstants`, and
   `findAndModify.let` / `findAndModify.runtimeConstants` until they are bound for filters and
   update pipeline expressions.
 
 ### Nested write statement fields
 
-- [ ] Loud-fail `updates[].sort` until sorted single-update targeting is implemented. It changes the
+- [x] Loud-fail `updates[].sort` until sorted single-update targeting is implemented. It changes the
   single matched document selected when multiple documents match. Reproducer:
   `db.runCommand({update: "c", updates: [{q: {}, u: {$set: {x: 1}}, multi: false, sort: {y: -1}}]})`.
-- [ ] Loud-fail `updates[].collation` until collation is implemented. Reproducer:
+- [x] Loud-fail `updates[].collation` until collation is implemented. Reproducer:
   `db.runCommand({update: "c", updates: [{q: {s: "a"}, u: {$set: {hit: true}}, collation: {locale: "en", strength: 2}}]})`.
-- [ ] Loud-fail `deletes[].collation` until collation is implemented. Reproducer:
+- [x] Loud-fail `deletes[].collation` until collation is implemented. Reproducer:
   `db.runCommand({delete: "c", deletes: [{q: {s: "a"}, limit: 1, collation: {locale: "en", strength: 2}}]})`.
 
 ### Aggregation semantics requiring new support

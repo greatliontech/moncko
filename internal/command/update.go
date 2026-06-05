@@ -17,6 +17,9 @@ import (
 // {n, nModified, upserted?, writeErrors?, ok}. n counts matched documents plus upserted inserts;
 // nModified counts documents whose stored value actually changed (mongod's update command).
 func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
+	if err := rejectUnsupportedOptions(req.Body, "update", "let", "runtimeConstants"); err != nil {
+		return nil, err
+	}
 	ns := nsOf(req.Body, "update")
 	stmts, err := updateStatements(req)
 	if err != nil {
@@ -65,6 +68,11 @@ type updateStmt struct {
 	hint         bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
+var updateStatementFields = newFieldSet(
+	"q", "u", "c", "sort", "arrayFilters", "hint", "multi", "upsert", "upsertSupplied", "collation",
+	"sampleId", "$_allowShardKeyUpdatesWithoutFullShardKeyInQuery",
+)
+
 // updateStatements gathers and parses the `updates` statements.
 func updateStatements(req *wire.Request) ([]updateStmt, error) {
 	raws, err := requestDocumentList(req, "update", "updates")
@@ -73,6 +81,21 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 	}
 	stmts := make([]updateStmt, 0, len(raws))
 	for _, raw := range raws {
+		if err := validateNestedFields(raw, "update.updates", updateStatementFields); err != nil {
+			return nil, err
+		}
+		multi := boolFromRaw(raw.Lookup("multi"))
+		if present(raw, "sort") {
+			if multi {
+				return nil, mongoerr.New(mongoerr.CodeFailedToParse, "Cannot specify sort with multi=true")
+			}
+			return nil, mongoerr.Unimplemented("updates[].sort")
+		}
+		for _, opt := range []string{"c", "collation", "upsertSupplied", "$_allowShardKeyUpdatesWithoutFullShardKeyInQuery"} {
+			if present(raw, opt) {
+				return nil, mongoerr.Unimplemented("updates[]." + opt)
+			}
+		}
 		qDoc, ok := raw.Lookup("q").DocumentOK()
 		if !ok {
 			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "BSON field 'update.updates.q' is the wrong type, expected object")
@@ -80,7 +103,7 @@ func updateStatements(req *wire.Request) ([]updateStmt, error) {
 		stmts = append(stmts, updateStmt{
 			q:            bson.Raw(qDoc),
 			u:            raw.Lookup("u"),
-			multi:        boolFromRaw(raw.Lookup("multi")),
+			multi:        multi,
 			upsert:       boolFromRaw(raw.Lookup("upsert")),
 			arrayFilters: rawArray(raw.Lookup("arrayFilters")),
 			hint:         raw.Lookup("hint"),

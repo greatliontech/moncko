@@ -15,6 +15,9 @@ import (
 // limit 0 deletes every match and 1 deletes the first in natural order (mongod's delete command).
 // Statements arrive as the OP_MSG `deletes` document sequence and/or inline in the body.
 func (d *Dispatcher) delete(req *wire.Request) (bson.D, error) {
+	if err := rejectUnsupportedOptions(req.Body, "delete", "let", "runtimeConstants"); err != nil {
+		return nil, err
+	}
 	ns := nsOf(req.Body, "delete")
 	stmts, err := deleteStatements(req)
 	if err != nil {
@@ -44,6 +47,8 @@ type deleteStmt struct {
 	hint      bson.RawValue // per-statement index hint; validated then ignored (a zero value = absent)
 }
 
+var deleteStatementFields = newFieldSet("q", "limit", "hint", "collation", "sampleId")
+
 // deleteStatements gathers and validates the `deletes` statements.
 // The limit field is validated here — a command-level FailedToParse, as mongod's IDL parse does;
 // filter compilation is deferred to execution, so a malformed filter is a per-statement write error.
@@ -54,6 +59,12 @@ func deleteStatements(req *wire.Request) ([]deleteStmt, error) {
 	}
 	stmts := make([]deleteStmt, 0, len(raws))
 	for _, raw := range raws {
+		if err := validateNestedFields(raw, "delete.deletes", deleteStatementFields); err != nil {
+			return nil, err
+		}
+		if present(raw, "collation") {
+			return nil, mongoerr.Unimplemented("deletes[].collation")
+		}
 		if !present(raw, "q") {
 			return nil, mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field 'delete.deletes.q' is missing but a required field")
 		}
