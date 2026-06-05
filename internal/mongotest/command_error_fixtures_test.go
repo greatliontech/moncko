@@ -1,0 +1,124 @@
+package mongotest
+
+import (
+	"github.com/greatliontech/moncko/internal/surface"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+type commandErrorSetup string
+
+const (
+	commandErrorSetupNone   commandErrorSetup = "none"
+	commandErrorSetupSeed   commandErrorSetup = "seed"
+	commandErrorSetupCursor commandErrorSetup = "cursor"
+)
+
+type commandErrorFixture struct {
+	name       string
+	setup      commandErrorSetup
+	cmd        func(string) bson.D
+	getMoreCmd func(string, int64) bson.D
+	evidence   []surfaceRef
+}
+
+type commandErrorPayload struct {
+	label      string
+	setup      commandErrorSetup
+	cmd        func(string) bson.D
+	getMoreCmd func(string, int64) bson.D
+}
+
+func commandErrorEvidenceLabel(name string) string {
+	return "TestDiffCommandErrorSurfaceGuarantees/" + name
+}
+
+var commandErrorFixtures = []commandErrorFixture{
+	{name: "generic maxTimeMS negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("maxTimeMS", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.maxTimeMS", "negative"}}},
+	{name: "generic maxTimeMS wrong type", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("maxTimeMS", "bad"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.maxTimeMS", "non-numeric"}}},
+	{name: "strict ping maxTimeMS wrong type", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("ping", int32(1)), bE("maxTimeMS", "bad"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "ping.maxTimeMS", "non-numeric"}}},
+	{name: "strict ping maxTimeMS fractional", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("ping", int32(1)), bE("maxTimeMS", 1.25))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "ping.maxTimeMS", "fractional"}}},
+	{name: "strict ping maxTimeMS too large", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("ping", int32(1)), bE("maxTimeMS", int64(2147483648)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "ping.maxTimeMS", "int32 overflow"}}},
+	{name: "lenient hello maxTimeMS negative", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("hello", int32(1)), bE("maxTimeMS", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "hello.maxTimeMS", "negative"}}},
+	{name: "lenient buildInfo maxTimeMS wrong type", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("buildInfo", int32(1)), bE("maxTimeMS", "bad"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "buildInfo.maxTimeMS", "non-numeric"}}},
+	{name: "lenient buildInfo maxTimeMS fractional", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("buildInfo", int32(1)), bE("maxTimeMS", 1.25))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "buildInfo.maxTimeMS", "fractional"}}},
+	{name: "lenient buildInfo maxTimeMS too large", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("buildInfo", int32(1)), bE("maxTimeMS", int64(2147483648)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "buildInfo.maxTimeMS", "int32 overflow"}}},
+	{name: "find skip negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("skip", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.skip", "negative"}}},
+	{name: "find limit negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("limit", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.limit", "negative"}}},
+	{name: "find batchSize negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("batchSize", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.batchSize", "negative"}}},
+	{name: "find singleBatch wrong type", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("singleBatch", "yes"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "find.singleBatch", "non-bool"}}},
+	{name: "aggregate cursor wrong type", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", "bad"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "aggregate.cursor", "non-document"}}},
+	{name: "aggregate cursor unknown field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", bD(bE("notAField", int32(1)))))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "aggregate.cursor.notAField", "unknown field"}}},
+	{name: "aggregate cursor batchSize negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", bD(bE("batchSize", int32(-1)))))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "aggregate.cursor.batchSize", "negative"}}},
+	{name: "count skip negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("count", coll), bE("skip", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "count.skip", "negative"}}},
+	{name: "getMore batchSize negative", setup: commandErrorSetupCursor, getMoreCmd: func(coll string, id int64) bson.D {
+		return bD(bE("getMore", id), bE("collection", coll), bE("batchSize", int32(-1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "getMore.batchSize", "negative"}}},
+	{name: "getMore maxTimeMS non-awaitData", setup: commandErrorSetupCursor, getMoreCmd: func(coll string, id int64) bson.D {
+		return bD(bE("getMore", id), bE("collection", coll), bE("maxTimeMS", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"}}},
+}
+
+func addCommandErrorEvidence(m map[string][]string) {
+	for key, payloads := range commandErrorPayloadsBySurface() {
+		for _, payload := range payloads {
+			m[key] = append(m[key], payload.label)
+		}
+	}
+}
+
+func commandErrorPayloadsBySurface() map[string][]commandErrorPayload {
+	m := map[string][]commandErrorPayload{}
+	for _, fixture := range commandErrorFixtures {
+		addCommandErrorPayload(m, fixture.evidence, commandErrorPayload{
+			label:      commandErrorEvidenceLabel(fixture.name),
+			setup:      fixture.setup,
+			cmd:        fixture.cmd,
+			getMoreCmd: fixture.getMoreCmd,
+		})
+	}
+	return m
+}
+
+func addCommandErrorPayload(m map[string][]commandErrorPayload, refs []surfaceRef, payload commandErrorPayload) {
+	if len(refs) == 0 {
+		panic("mongotest: command error fixture without surface evidence: " + payload.label)
+	}
+	for _, ref := range refs {
+		key := evidenceKey(ref.family, ref.name, ref.region)
+		m[key] = append(m[key], payload)
+	}
+}

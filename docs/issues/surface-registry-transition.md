@@ -25,7 +25,7 @@ referenced as notes from rows that describe the current executable behavior.
   `Compare`, `Oracle`, `Placement`, and a typed `Registry[T]` whose executable payload stays owned by the
   family package.
 - Command dispatch is built from `commandSpec` declarations and a typed command registry. Command option
-  fail-loud rows live next to the command package's validation source.
+  fail-loud and error-code rows live next to the command package's validation source.
 - Query path/pathless parsing is registry-backed; query fail-loud rows are declared by the query package.
 - Expression parsing is registry-backed; expression math/parity and fail-loud rows are declared by the
   expression package.

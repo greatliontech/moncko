@@ -229,6 +229,26 @@ func commandEntries(specs []commandSpec) []surface.Entry[handlerFunc] {
 func SurfaceGuarantees() []surface.Guarantee {
 	rows := commandRegistry.Guarantees()
 	rows = append(rows,
+		errorCode(surface.FamilyOption, "find.maxTimeMS", "negative"),
+		errorCode(surface.FamilyOption, "find.maxTimeMS", "non-numeric"),
+		errorCode(surface.FamilyOption, "ping.maxTimeMS", "non-numeric"),
+		errorCode(surface.FamilyOption, "ping.maxTimeMS", "fractional"),
+		errorCode(surface.FamilyOption, "ping.maxTimeMS", "int32 overflow"),
+		errorCode(surface.FamilyOption, "hello.maxTimeMS", "negative"),
+		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "non-numeric"),
+		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "fractional"),
+		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "int32 overflow"),
+		errorCode(surface.FamilyOption, "find.skip", "negative"),
+		errorCode(surface.FamilyOption, "find.limit", "negative"),
+		errorCode(surface.FamilyOption, "find.batchSize", "negative"),
+		errorCode(surface.FamilyOption, "find.singleBatch", "non-bool"),
+		errorCode(surface.FamilyOption, "aggregate.cursor", "non-document"),
+		errorCode(surface.FamilyOption, "aggregate.cursor.notAField", "unknown field"),
+		errorCode(surface.FamilyOption, "aggregate.cursor.batchSize", "negative"),
+		errorCode(surface.FamilyOption, "count.skip", "negative"),
+		errorCode(surface.FamilyOption, "getMore.batchSize", "negative"),
+		errorCode(surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"),
+
 		failLoud(surface.FamilyOption, "find.collation", "simple collation"),
 		failLoud(surface.FamilyOption, "find.let", "command variables"),
 		failLoud(surface.FamilyOption, "find.returnKey", "metadata projection"),
@@ -262,6 +282,17 @@ func SurfaceGuarantees() []surface.Guarantee {
 		failLoud(surface.FamilyIndexKey, "text", "external text engine"),
 	)
 	return append([]surface.Guarantee(nil), rows...)
+}
+
+func errorCode(family surface.Family, name, region string) surface.Guarantee {
+	return surface.Guarantee{
+		Atom:        surface.Atom{Family: family, Name: name},
+		Region:      region,
+		Expectation: surface.ExpectationError,
+		Compare:     surface.CompareErrorCode,
+		Oracle:      surface.OracleStandaloneRejects,
+		Placement:   surface.PlacementCommandError,
+	}
 }
 
 func failLoud(family surface.Family, name, region string) surface.Guarantee {

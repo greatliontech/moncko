@@ -96,6 +96,45 @@ func TestFailLoudPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range commandErrorSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	payloadsByKey := commandErrorPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("command error payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty command error payload list", describeSurface(row))
+		}
+		for _, payload := range payloads {
+			if payload.label == "" {
+				t.Fatalf("%s: command error payload missing label: %#v", describeSurface(row), payload)
+			}
+			switch payload.setup {
+			case commandErrorSetupNone, commandErrorSetupSeed:
+				if payload.cmd == nil || payload.getMoreCmd != nil {
+					t.Fatalf("%s: command error payload has incompatible command shape: %#v", describeSurface(row), payload)
+				}
+			case commandErrorSetupCursor:
+				if payload.cmd != nil || payload.getMoreCmd == nil {
+					t.Fatalf("%s: cursor command error payload has incompatible command shape: %#v", describeSurface(row), payload)
+				}
+			default:
+				t.Fatalf("%s: unknown command error setup %q", describeSurface(row), payload.setup)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing command error payload", describeSurface(row))
+		}
+	}
+}
+
 func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range allSurfaceGuarantees() {
@@ -160,6 +199,17 @@ func failLoudSurfaceGuarantees() []surface.Guarantee {
 	return rows
 }
 
+func commandErrorSurfaceGuarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if row.Expectation == surface.ExpectationError && row.Compare == surface.CompareErrorCode && row.Oracle == surface.OracleStandaloneRejects && row.Placement == surface.PlacementCommandError {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
+	return rows
+}
+
 func validExpectation(v surface.Expectation) bool {
 	switch v {
 	case surface.ExpectationParity, surface.ExpectationFailLoud, surface.ExpectationError:
@@ -186,6 +236,7 @@ func describeSurface(g surface.Guarantee) string {
 func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
+	addCommandErrorEvidence(m)
 	addExprParityEvidence(m)
 	return m
 }

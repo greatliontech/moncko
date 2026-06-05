@@ -128,56 +128,61 @@ func TestDiffCursorBatchControls(t *testing.T) {
 	})
 }
 
-func TestDiffCursorNumericValidation(t *testing.T) {
+func TestDiffCommandErrorSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
+	payloads := commandErrorPayloadsBySurface()
+	for _, row := range commandErrorSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing command error payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runCommandErrorPayload(t, b, payload)
+				})
+			}
+		})
+	}
+}
+
+func runCommandErrorPayload(t *testing.T, b *backends, payload commandErrorPayload) {
+	t.Helper()
 	coll := freshColl()
 	defer dropColl(b, coll)
-	withSeededColl(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}, func() {
-		for _, tc := range []struct {
-			name string
-			cmd  bson.D
-		}{
-			{"generic maxTimeMS negative", bD(bE("find", coll), bE("maxTimeMS", int32(-1)))},
-			{"generic maxTimeMS wrong type", bD(bE("find", coll), bE("maxTimeMS", "bad"))},
-			{"strict ping maxTimeMS wrong type", bD(bE("ping", int32(1)), bE("maxTimeMS", "bad"))},
-			{"strict ping maxTimeMS fractional", bD(bE("ping", int32(1)), bE("maxTimeMS", 1.25))},
-			{"strict ping maxTimeMS too large", bD(bE("ping", int32(1)), bE("maxTimeMS", int64(2147483648)))},
-			{"lenient hello maxTimeMS negative", bD(bE("hello", int32(1)), bE("maxTimeMS", int32(-1)))},
-			{"lenient buildInfo maxTimeMS wrong type", bD(bE("buildInfo", int32(1)), bE("maxTimeMS", "bad"))},
-			{"lenient buildInfo maxTimeMS fractional", bD(bE("buildInfo", int32(1)), bE("maxTimeMS", 1.25))},
-			{"lenient buildInfo maxTimeMS too large", bD(bE("buildInfo", int32(1)), bE("maxTimeMS", int64(2147483648)))},
-			{"find skip negative", bD(bE("find", coll), bE("skip", int32(-1)))},
-			{"find limit negative", bD(bE("find", coll), bE("limit", int32(-1)))},
-			{"find batchSize negative", bD(bE("find", coll), bE("batchSize", int32(-1)))},
-			{"find singleBatch wrong type", bD(bE("find", coll), bE("singleBatch", "yes"))},
-			{"aggregate cursor wrong type", bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", "bad"))},
-			{"aggregate cursor unknown field", bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", bD(bE("notAField", int32(1)))))},
-			{"aggregate cursor batchSize negative", bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", bD(bE("batchSize", int32(-1)))))},
-			{"count skip negative", bD(bE("count", coll), bE("skip", int32(-1)))},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				_, oc, ook := runCmd(t, b.oracle, tc.cmd)
-				_, mc, mok := runCmd(t, b.moncko, tc.cmd)
-				compareCommandFailureResult(t, tc.name, oc, ook, mc, mok)
-			})
-		}
+	switch payload.setup {
+	case commandErrorSetupNone:
+		runCommandErrorCommand(t, b, payload.label, payload.cmd(coll))
+	case commandErrorSetupSeed:
+		withSeededColl(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}, func() {
+			runCommandErrorCommand(t, b, payload.label, payload.cmd(coll))
+		})
+	case commandErrorSetupCursor:
+		withSeededColl(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}, func() {
+			runGetMoreCommandErrorPayload(t, b, coll, payload)
+		})
+	default:
+		t.Fatalf("%s: unknown command error setup %q", payload.label, payload.setup)
+	}
+}
 
-		of := runCursorCommand(t, b.oracle, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-		mf := runCursorCommand(t, b.moncko, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-		if of.failed || mf.failed || of.id == 0 || mf.id == 0 {
-			t.Fatalf("setup cursors failed: oracle=%+v moncko=%+v", of, mf)
-		}
-		_, oc, ook := runCmd(t, b.oracle, bD(bE("getMore", of.id), bE("collection", coll), bE("batchSize", int32(-1))))
-		_, mc, mok := runCmd(t, b.moncko, bD(bE("getMore", mf.id), bE("collection", coll), bE("batchSize", int32(-1))))
-		compareCommandFailureResult(t, "getMore batchSize negative", oc, ook, mc, mok)
+func runCommandErrorCommand(t *testing.T, b *backends, label string, cmd bson.D) {
+	t.Helper()
+	_, oc, ook := runCmd(t, b.oracle, cmd)
+	_, mc, mok := runCmd(t, b.moncko, cmd)
+	compareCommandFailureResult(t, label, oc, ook, mc, mok)
+}
 
-		of = runCursorCommand(t, b.oracle, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-		mf = runCursorCommand(t, b.moncko, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-		if of.failed || mf.failed || of.id == 0 || mf.id == 0 {
-			t.Fatalf("setup maxTimeMS cursors failed: oracle=%+v moncko=%+v", of, mf)
-		}
-		_, oc, ook = runCmd(t, b.oracle, bD(bE("getMore", of.id), bE("collection", coll), bE("maxTimeMS", int32(1))))
-		_, mc, mok = runCmd(t, b.moncko, bD(bE("getMore", mf.id), bE("collection", coll), bE("maxTimeMS", int32(1))))
-		compareCommandFailureResult(t, "getMore maxTimeMS non-awaitData", oc, ook, mc, mok)
-	})
+func runGetMoreCommandErrorPayload(t *testing.T, b *backends, coll string, payload commandErrorPayload) {
+	t.Helper()
+	of := runCursorCommand(t, b.oracle, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
+	mf := runCursorCommand(t, b.moncko, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
+	if of.failed || mf.failed || of.id == 0 || mf.id == 0 {
+		t.Fatalf("%s: setup cursors failed: oracle=%+v moncko=%+v", payload.label, of, mf)
+	}
+	_, oc, ook := runCmd(t, b.oracle, payload.getMoreCmd(coll, of.id))
+	_, mc, mok := runCmd(t, b.moncko, payload.getMoreCmd(coll, mf.id))
+	compareCommandFailureResult(t, payload.label, oc, ook, mc, mok)
 }
