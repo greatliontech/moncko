@@ -1847,7 +1847,7 @@ func windowAddToSet(in []value.Value, spans [][2]int) []value.Value {
 // window is fixed [unbounded, current], so each span is [0, j] and the result is the forward carry of
 // the last non-nullish input within it; a null/missing/undefined input does not update the carry (it
 // inherits the carried value, which is how $locf "fills" a previously-missing field). The result is the
-// exact input value, so it is compared byte-exactly (compareResultsLogical).
+// exact input value, so it is compared byte-exactly by the differential harness's logicalSpec().
 func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
@@ -1874,7 +1874,7 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 // and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
 // value (6050106), and the sortBy type may not switch between numeric and date within a partition
 // (TypeMismatch). The interpolated result is irrational, so the differential compares it with a relative
-// tolerance (compareResultsApprox); known points are byte-exact. When any arithmetic operand is Decimal128,
+// tolerance by the differential harness's approxSpec(); known points are byte-exact. When any arithmetic operand is Decimal128,
 // the same expression arithmetic promotes the interpolated result to Decimal128.
 func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
@@ -2084,7 +2084,7 @@ func windowPush(in []value.Value, spans [][2]int) []value.Value {
 // non-removable executor (AccumulatorStdDev::getValue): a population std-dev needs ≥1 value, a sample
 // std-dev ≥2 (else null), and the result is always Double(sqrt(m2/adjusted)) — a single-element
 // population window is Double(0.0). The incremental accumulation order matches mongod's (pure adds in
-// partition order), and the result is compared with a relative tolerance (compareResultsApprox) since the
+// partition order), and the result is compared with a relative tolerance by approxSpec() since the
 // std-dev is irrational. (Bounded/removable windows use slideRemovableStdDev instead — their executor
 // diverges; a non-finite value would there flip the result to null, out of scope for the finite corpus.)
 func windowStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {

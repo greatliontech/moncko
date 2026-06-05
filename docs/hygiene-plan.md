@@ -9,11 +9,11 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
 
 - [x] Split `internal/mongotest/differential_test.go` into context files along existing section seams.
 - [x] Add narrow seeded-operation/post-state helpers for mutation-style differentials.
-- [ ] Introduce an explicit compare-mode/config type so call sites declare the contract-relevant
+- [x] Introduce an explicit compare-mode/config type so call sites declare the contract-relevant
   projection as data, not by choosing similarly named helper functions.
-- [ ] Migrate existing compare helpers (`compareResults`, `compareResultsLogical`,
+- [x] Migrate existing compare helpers (`compareResults`, `compareResultsLogical`,
   `compareResultsApprox`, mutation post-state checks) onto the compare-mode/config type.
-- [ ] Keep passthrough documents byte-exact by construction in the compare config; require explicit
+- [x] Keep passthrough documents byte-exact by construction in the compare config; require explicit
   constructed-path entries for any nested field-order relaxation.
 - [ ] Centralize common sorted post-state reads and seed/reset wrappers where they do not change rapid
   draw order or generated distributions.

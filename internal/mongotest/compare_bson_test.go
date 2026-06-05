@@ -8,6 +8,107 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
+type compareMode int
+type compareOrder int
+
+const (
+	compareByteExact compareMode = iota
+	compareLogical
+	compareApprox
+)
+
+const (
+	compareOrdered compareOrder = iota
+	compareSet
+)
+
+type compareSpec struct {
+	order               compareOrder
+	mode                compareMode
+	constructedDocPaths []string
+}
+
+func byteExactSpec() compareSpec { return compareSpec{mode: compareByteExact} }
+
+func logicalSpec(paths ...string) compareSpec {
+	return compareSpec{mode: compareLogical, constructedDocPaths: paths}
+}
+
+func logicalSetSpec(paths ...string) compareSpec {
+	return compareSpec{order: compareSet, mode: compareLogical, constructedDocPaths: paths}
+}
+
+func approxSpec(paths ...string) compareSpec {
+	return compareSpec{mode: compareApprox, constructedDocPaths: paths}
+}
+
+func docsEqualBySpec(oracle, moncko bson.Raw, spec compareSpec) bool {
+	switch spec.mode {
+	case compareByteExact:
+		return bytes.Equal(oracle, moncko)
+	case compareLogical:
+		return docLogicalEqual(oracle, moncko, spec.constructedDocPaths...)
+	case compareApprox:
+		return docApproxEqual(oracle, moncko, spec.constructedDocPaths...)
+	default:
+		panic("mongotest: unknown compare mode")
+	}
+}
+
+func docSequencesEqualBySpec(oracle, moncko []bson.Raw, spec compareSpec) bool {
+	if len(oracle) != len(moncko) {
+		return false
+	}
+	switch spec.order {
+	case compareOrdered:
+		for i := range oracle {
+			if !docsEqualBySpec(oracle[i], moncko[i], spec) {
+				return false
+			}
+		}
+		return true
+	case compareSet:
+		used := make([]bool, len(moncko))
+		for _, od := range oracle {
+			found := false
+			for j, md := range moncko {
+				if used[j] || !docsEqualBySpec(od, md, spec) {
+					continue
+				}
+				used[j] = true
+				found = true
+				break
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	default:
+		panic("mongotest: unknown compare order")
+	}
+}
+
+func (s compareSpec) String() string {
+	if s.order == compareSet {
+		return s.mode.String() + "-set"
+	}
+	return s.mode.String()
+}
+
+func (m compareMode) String() string {
+	switch m {
+	case compareByteExact:
+		return "byte-exact"
+	case compareLogical:
+		return "logical"
+	case compareApprox:
+		return "approx"
+	default:
+		return "unknown"
+	}
+}
+
 // docLogicalEqual reports whether two BSON documents are equal ignoring the result document's field
 // order, but value-exact for scalars, arrays, and embedded documents unless a constructed document path
 // is explicitly named. The root relaxation is for server-constructed result documents; passthrough
@@ -157,5 +258,51 @@ func TestDocLogicalEqualPreservesPassthroughNestedOrder(t *testing.T) {
 	}
 	if !docLogicalEqual(arrA, arrB, "arr[]") {
 		t.Fatal("explicitly constructed array element document path should ignore field order")
+	}
+}
+
+func TestDocsEqualBySpecPreservesByteExactDefault(t *testing.T) {
+	mustRaw := func(d bson.D) bson.Raw {
+		raw, err := bson.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}})
+	b := mustRaw(bson.D{{Key: "a", Value: bson.D{{Key: "x", Value: int32(1)}, {Key: "y", Value: int32(2)}}}, {Key: "_id", Value: int32(1)}})
+	reorderedNested := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "a", Value: bson.D{{Key: "y", Value: int32(2)}, {Key: "x", Value: int32(1)}}}})
+	if docsEqualBySpec(a, b, byteExactSpec()) {
+		t.Fatal("byte-exact compare must keep top-level field order observable")
+	}
+	if !docsEqualBySpec(a, b, logicalSpec()) {
+		t.Fatal("logical compare should ignore result document field order")
+	}
+	if docsEqualBySpec(a, reorderedNested, logicalSpec()) {
+		t.Fatal("logical compare must keep passthrough embedded order observable without a constructed path")
+	}
+	if !docsEqualBySpec(a, reorderedNested, logicalSpec("a")) {
+		t.Fatal("logical compare should relax explicitly constructed embedded document paths")
+	}
+}
+
+func TestDocSequencesEqualBySpecSupportsLogicalSet(t *testing.T) {
+	mustRaw := func(d bson.D) bson.Raw {
+		raw, err := bson.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "v", Value: int32(1)}})
+	b := mustRaw(bson.D{{Key: "_id", Value: int32(2)}, {Key: "v", Value: int32(2)}})
+	if docSequencesEqualBySpec([]bson.Raw{a, b}, []bson.Raw{b, a}, logicalSpec()) {
+		t.Fatal("logical ordered compare must keep result order observable")
+	}
+	if !docSequencesEqualBySpec([]bson.Raw{a, b}, []bson.Raw{b, a}, logicalSetSpec()) {
+		t.Fatal("logical set compare should ignore result order")
+	}
+	if docSequencesEqualBySpec([]bson.Raw{a, a, b}, []bson.Raw{a, b, b}, logicalSetSpec()) {
+		t.Fatal("logical set compare must preserve duplicate cardinality")
 	}
 }

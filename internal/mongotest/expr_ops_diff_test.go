@@ -182,7 +182,7 @@ func TestDiffDecimalArithBytesRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, bson.A{"$a", "$b"})))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -242,8 +242,7 @@ func genMathDoc(t *rapid.T, id int) bson.Raw {
 }
 
 // genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
-// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with
-// compareResultsLogical.
+// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with logicalSpec().
 func genMathSpecExact(t *rapid.T) bson.D {
 	switch rapid.IntRange(0, 3).Draw(t, "meop") {
 	case 0:
@@ -298,12 +297,12 @@ func TestDiffMathRapid(t *testing.T) {
 			bD(bE("$project", genMathSpecTranscendental(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), approxSpec())
 	})
 }
 
 // TestDiffMathExactRapid: $abs/$ceil/$floor (type-preserving, no rounding) and $sqrt (IEEE
-// correctly-rounded) must agree with the oracle BYTE-EXACTLY (compareResultsLogical), or on the
+// correctly-rounded) must agree with the oracle BYTE-EXACTLY (logicalSpec()), or on the
 // argument/domain error code ($abs's 28680 on INT_MIN/LLONG_MIN, $sqrt's 28714 on a negative,
 // $abs/$ceil/$floor/$sqrt's 28765 on a non-numeric). The corpus and error structure are shared with
 // TestDiffMathRapid.
@@ -324,7 +323,7 @@ func TestDiffMathExactRapid(t *testing.T) {
 			bD(bE("$project", genMathSpecExact(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -398,7 +397,7 @@ func TestDiffTrigRapid(t *testing.T) {
 			bD(bE("$project", genTrigSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsApprox(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), approxSpec())
 	})
 }
 
@@ -464,7 +463,7 @@ func TestDiffDecimalMathRapid(t *testing.T) {
 			bD(bE("$project", genDecMathSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -511,7 +510,7 @@ func genRoundPrecision(t *rapid.T) (any, bool) {
 }
 
 // TestDiffRoundTruncRapid: $round/$trunc over int/long/double/decimal with an optional precision must
-// produce a BYTE-IDENTICAL result (compareResultsLogical) or the same error code (28667 arity / 51081
+// produce a BYTE-IDENTICAL result (logicalSpec()) or the same error code (28667 arity / 51081
 // non-numeric value / 51082 precision not 32-bit-integral / 51083 precision out of [-20,100] / 16004
 // non-numeric precision). Doubles too: mongod rounds a double as Decimal128(double, 34 digits).quantize().
 // toDouble(), and moncko mirrors that (SetFloat64 → Quantize → Float64) — quantize and the decimal↔double
@@ -553,7 +552,7 @@ func TestDiffRoundTruncRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -687,7 +686,7 @@ func TestDiffSetOpsRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, operands)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -768,7 +767,7 @@ func TestDiffStringLenConcatRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -839,7 +838,7 @@ func TestDiffStringCaseRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -914,7 +913,7 @@ func TestDiffSubstrRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -952,7 +951,7 @@ func TestDiffSplitRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1005,7 +1004,7 @@ func TestDiffTrimRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1050,7 +1049,7 @@ func TestDiffIndexOfRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1104,7 +1103,7 @@ func TestDiffReplaceRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1169,7 +1168,7 @@ func TestDiffRegexFindRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -1258,7 +1257,7 @@ func TestDiffBitwiseRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1298,7 +1297,7 @@ func TestDiffTypeOpsRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE(op, operand)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1375,7 +1374,7 @@ func TestDiffGetSetFieldRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1480,7 +1479,7 @@ func TestDiffArrayOpsRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1562,7 +1561,7 @@ func TestDiffRangeRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE("$range", args)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1670,7 +1669,7 @@ func TestDiffReduceRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1784,7 +1783,7 @@ func TestDiffSortArrayRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1864,7 +1863,7 @@ func TestDiffZipRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", bD(bE("$zip", spec)))))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1995,7 +1994,7 @@ func TestDiffFindSortArrayRapid(t *testing.T) {
 		sortD := genSortSpec(t)
 		of := runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortD))
 		mf := runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortD))
-		compareResults(t, of, mf)
+		compareResults(t, of, mf, byteExactSpec())
 	})
 }
 
@@ -2026,9 +2025,12 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	})
 	compareResults(t,
 		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
-		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)))
+		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
+		byteExactSpec(),
+	)
+
 	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", sortAB))}), bE("cursor", bD()))
-	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg))
+	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), byteExactSpec())
 	fam := bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", sortAB), bE("remove", true))
 	compareFAM(t, runFindAndModify(t, b.oracle, fam), runFindAndModify(t, b.moncko, fam))
 
@@ -2041,5 +2043,8 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	})
 	compareResults(t,
 		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
-		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)))
+		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
+		byteExactSpec(),
+	)
+
 }

@@ -78,7 +78,7 @@ func TestDiffAggregateRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 		cmd := bD(bE("aggregate", coll), bE("pipeline", genPipeline(t)), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -113,7 +113,7 @@ func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
 			cmd := bD(bE("aggregate", coll), bE("pipeline", c.pipeline), bE("cursor", bD()))
 			oracle := runAggregate(t, b.oracle, cmd)
 			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko)
+			compareResults(t, oracle, moncko, byteExactSpec())
 			for _, res := range []struct {
 				backend string
 				got     findResult
@@ -142,7 +142,7 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	filter := bD(bE("$expr", noMatchSwitch))
 	oracleFind := runFind(t, b.oracle, coll, filter)
 	monckoFind := runFind(t, b.moncko, coll, filter)
-	compareResults(t, oracleFind, monckoFind)
+	compareResults(t, oracleFind, monckoFind, byteExactSpec())
 	for _, res := range []struct {
 		backend string
 		got     findResult
@@ -252,7 +252,7 @@ func TestDiffArrayAccessorRapid(t *testing.T) {
 			bD(bE("$project", genArrayAccessorSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -337,7 +337,7 @@ func TestDiffMapFilterRapid(t *testing.T) {
 			bD(bE("$project", genMapFilterSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -428,7 +428,7 @@ func TestDiffSetArrayRapid(t *testing.T) {
 			bD(bE("$project", genSetArraySpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -552,7 +552,7 @@ func TestDiffObjectRapid(t *testing.T) {
 			bD(bE("$project", genObjectSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -650,7 +650,7 @@ func TestDiffRegexMatchRapid(t *testing.T) {
 			bD(bE("$project", genRegexMatchSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -767,7 +767,7 @@ func TestDiffAddFieldsRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic order for a clean length/zip compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -882,7 +882,7 @@ func TestDiffProjectRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), reshape}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -945,7 +945,7 @@ func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectFastPathOutputStaysRawAcrossStages pins that a pure raw inclusion projection returns
@@ -998,7 +998,7 @@ func TestDiffProjectFastPathOutputStaysRawAcrossStages(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectMaterializedStateSurvivesAggregateStages pins that document-preserving aggregate
@@ -1059,7 +1059,7 @@ func TestDiffProjectMaterializedStateSurvivesAggregateStages(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectMaterializedStateSurvivesUnwind pins that $unwind stays on the Document stream: if it
@@ -1119,7 +1119,7 @@ func TestDiffProjectMaterializedStateSurvivesUnwind(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectMaterializedStateSurvivesRedact pins that a pass-through $redact keeps the Document
@@ -1179,7 +1179,7 @@ func TestDiffProjectMaterializedStateSurvivesRedact(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectMaterializedStateSurvivesSample pins that $sample keeps surviving documents on the
@@ -1239,7 +1239,7 @@ func TestDiffProjectMaterializedStateSurvivesSample(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectMaterializedStateSurvivesStageBoundaries pins the aggregate foundation: supported
@@ -1356,7 +1356,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 			}), bE("cursor", bD()))
 			oracle := runAggregate(t, b.oracle, cmd)
 			moncko := runAggregate(t, b.moncko, cmd)
-			compareResultsLogical(t, oracle, moncko)
+			compareResults(t, oracle, moncko, logicalSpec())
 			checkNoBX(t, oracle)
 			checkNoBX(t, moncko)
 		})
@@ -1372,7 +1372,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 		}), bE("cursor", bD()))
 		oracle := runAggregate(t, b.oracle, cmd)
 		moncko := runAggregate(t, b.moncko, cmd)
-		compareResultsLogical(t, oracle, moncko)
+		compareResults(t, oracle, moncko, logicalSpec())
 		checkFacetNoBX(t, oracle)
 		checkFacetNoBX(t, moncko)
 	})
@@ -1421,7 +1421,7 @@ func TestDiffFacetBranchIsolation(t *testing.T) {
 	)))}), bE("cursor", bD()))
 	oracle := runAggregate(t, b.oracle, cmd)
 	moncko := runAggregate(t, b.moncko, cmd)
-	compareResultsLogical(t, oracle, moncko)
+	compareResults(t, oracle, moncko, logicalSpec())
 	for _, res := range []struct {
 		backend string
 		got     findResult
@@ -1502,7 +1502,7 @@ func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }
 
 // TestDiffProjectRawStateAcrossStageBoundaries audits the raw-backed side of the same stage-boundary
@@ -1580,7 +1580,7 @@ func TestDiffProjectRawStateAcrossStageBoundaries(t *testing.T) {
 				c.stage,
 				bD(bE("$unset", c.unset)),
 			}), bE("cursor", bD()))
-			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 		})
 	}
 }
@@ -1636,5 +1636,5 @@ func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko)
+	compareResults(t, oracle, moncko, byteExactSpec())
 }

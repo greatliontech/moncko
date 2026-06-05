@@ -525,7 +525,7 @@ func TestDiffDriverShapes(t *testing.T) {
 				t.Errorf("%s: ReplaceOne result differs: oracle=%+v moncko=%+v", c.name, o, m)
 			}
 		}
-		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID))
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
 	})
 
 	t.Run("Distinct", func(t *testing.T) {
@@ -608,7 +608,7 @@ func TestDiffDriverShapes(t *testing.T) {
 				t.Errorf("List: index %q on oracle, absent on moncko", name)
 				continue
 			}
-			if !docLogicalEqual(os, ms) {
+			if !docsEqualBySpec(os, ms, logicalSpec()) {
 				t.Errorf("List: spec %q differs:\n oracle: %s\n moncko: %s", name, os.String(), ms.String())
 			}
 		}

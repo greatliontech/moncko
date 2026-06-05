@@ -26,6 +26,17 @@ type failer interface {
 	Fatalf(format string, args ...any)
 }
 
+type recordingFailer struct {
+	errors int
+	fatal  bool
+}
+
+func (r *recordingFailer) Helper() {}
+
+func (r *recordingFailer) Errorf(string, ...any) { r.errors++ }
+
+func (r *recordingFailer) Fatalf(string, ...any) { r.fatal = true }
+
 var collSeq atomic.Int64
 
 func freshColl() string { return "diff_" + strconv.FormatInt(collSeq.Add(1), 10) }
@@ -115,9 +126,9 @@ func runFindAllByID(t failer, c *mongo.Client, coll string) findResult {
 }
 
 // compareResults asserts the two outcomes are differentially equal: same success-vs-failure, then
-// byte-identical documents in order (the cursor envelope is excluded — only the documents are
+// documents compared by spec in order (the cursor envelope is excluded — only the documents are
 // compared) or an identical error code. A divergence here is a real moncko↔mongo difference.
-func compareResults(t failer, oracle, moncko findResult) {
+func compareResults(t failer, oracle, moncko findResult, spec compareSpec) {
 	t.Helper()
 	if oracle.failed != moncko.failed {
 		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
@@ -134,76 +145,65 @@ func compareResults(t failer, oracle, moncko findResult) {
 		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
 		return
 	}
+	spec.constructedDocPaths = mergeConstructedDocPaths(spec.constructedDocPaths, oracle.constructedDocPaths, moncko.constructedDocPaths)
+	switch spec.order {
+	case compareSet:
+		compareResultSet(t, oracle.docs, moncko.docs, spec)
+		return
+	case compareOrdered:
+		// Continue to ordered zip comparison below.
+	default:
+		panic("mongotest: unknown compare order")
+	}
 	for i := range oracle.docs {
-		if !bytes.Equal(oracle.docs[i], moncko.docs[i]) {
-			t.Errorf("doc %d differs:\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		if !docsEqualBySpec(oracle.docs[i], moncko.docs[i], spec) {
+			t.Errorf("doc %d differs (%s):\n oracle: %s\n moncko: %s", i, spec, oracle.docs[i].String(), moncko.docs[i].String())
 		}
 	}
 }
 
-// compareResultsLogical is compareResults with field-order-INSENSITIVE equality for the result document
-// root and any explicitly named constructed document paths (still value-exact and array-order-sensitive).
-// Update/aggregation results carry server-constructed fields whose order mongod itself does not guarantee
-// (a documented non-contract, testing.md §5), so a $set/upsert that agrees on every field+value but
-// orders them differently is not a divergence. Passthrough embedded documents stay byte/order-checked
-// unless their path is named here.
-func compareResultsLogical(t failer, oracle, moncko findResult, constructedDocPaths ...string) {
+func compareResultSet(t failer, oracle, moncko []bson.Raw, spec compareSpec) {
 	t.Helper()
-	constructedDocPaths = mergeConstructedDocPaths(constructedDocPaths, oracle.constructedDocPaths, moncko.constructedDocPaths)
-	if oracle.failed != moncko.failed {
-		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.code, moncko.failed, moncko.code)
-		return
-	}
-	if oracle.failed {
-		if oracle.code != moncko.code {
-			t.Errorf("error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+	used := make([]bool, len(moncko))
+	for i, od := range oracle {
+		found := false
+		for j, md := range moncko {
+			if used[j] || !docsEqualBySpec(od, md, spec) {
+				continue
+			}
+			used[j] = true
+			found = true
+			break
 		}
-		return
-	}
-	if len(oracle.docs) != len(moncko.docs) {
-		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
-		return
-	}
-	for i := range oracle.docs {
-		if !docLogicalEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
-			t.Errorf("doc %d differs (field-order-insensitive):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
+		if !found {
+			t.Errorf("oracle doc %d has no matching moncko doc (%s):\n oracle: %s", i, spec, od.String())
 		}
 	}
 }
 
-// compareResultsApprox is compareResultsLogical with a relative tolerance on double scalars
-// (docApproxEqual) — for accumulators whose result is irrational ($stdDevPop/$stdDevSamp).
-func compareResultsApprox(t failer, oracle, moncko findResult, constructedDocPaths ...string) {
-	t.Helper()
-	constructedDocPaths = mergeConstructedDocPaths(constructedDocPaths, oracle.constructedDocPaths, moncko.constructedDocPaths)
-	if oracle.failed != moncko.failed {
-		t.Errorf("success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.code, moncko.failed, moncko.code)
-		return
-	}
-	if oracle.failed {
-		if oracle.code != moncko.code {
-			t.Errorf("error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+func TestCompareResultsLogicalSetSpec(t *testing.T) {
+	mustRaw := func(d bson.D) bson.Raw {
+		raw, err := bson.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return
+		return raw
 	}
-	if len(oracle.docs) != len(moncko.docs) {
-		t.Errorf("result length differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
-		return
+	a := mustRaw(bson.D{{Key: "_id", Value: int32(1)}, {Key: "v", Value: int32(1)}})
+	b := mustRaw(bson.D{{Key: "_id", Value: int32(2)}, {Key: "v", Value: int32(2)}})
+	compareResults(t, findResult{docs: []bson.Raw{a, b}}, findResult{docs: []bson.Raw{b, a}}, logicalSetSpec())
+
+	rec := &recordingFailer{}
+	compareResults(rec, findResult{docs: []bson.Raw{a, a, b}}, findResult{docs: []bson.Raw{a, b, b}}, logicalSetSpec())
+	if rec.fatal {
+		t.Fatal("duplicate-cardinality mismatch should report an error, not fatal")
 	}
-	for i := range oracle.docs {
-		if !docApproxEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
-			t.Errorf("doc %d differs (approx):\n oracle: %s\n moncko: %s", i, oracle.docs[i].String(), moncko.docs[i].String())
-		}
+	if rec.errors == 0 {
+		t.Fatal("logical set compare must preserve duplicate cardinality")
 	}
 }
 
-func compareUpdatePostState(t failer, oracle, moncko findResult, originals []bson.Raw, constructedDocPaths []string) {
-	compareMutationPostState(t, "post-update", oracle, moncko, originals, constructedDocPaths)
-}
-
-func compareMutationPostState(t failer, label string, oracle, moncko findResult, originals []bson.Raw, constructedDocPaths []string) {
+func compareMutationPostState(t failer, label string, oracle, moncko findResult, originals []bson.Raw, spec compareSpec) {
 	t.Helper()
 	if oracle.failed != moncko.failed {
 		t.Errorf("%s find success/failure differs: oracle failed=%v(code=%d) moncko failed=%v(code=%d)", label,
@@ -228,7 +228,7 @@ func compareMutationPostState(t failer, label string, oracle, moncko findResult,
 			}
 			continue
 		}
-		if !docLogicalEqual(oracle.docs[i], moncko.docs[i], constructedDocPaths...) {
+		if !docsEqualBySpec(oracle.docs[i], moncko.docs[i], spec) {
 			t.Errorf("%s doc %d differs:\n oracle: %s\n moncko: %s", label, i, oracle.docs[i].String(), moncko.docs[i].String())
 		}
 	}
@@ -487,7 +487,7 @@ func seedAndCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filte
 	t.Helper()
 	clearColl(t, b, coll)
 	insertBoth(t, b, coll, docs)
-	compareResults(t, runFind(t, b.oracle, coll, filter, opts...), runFind(t, b.moncko, coll, filter, opts...))
+	compareResults(t, runFind(t, b.oracle, coll, filter, opts...), runFind(t, b.moncko, coll, filter, opts...), byteExactSpec())
 }
 
 // dropColl removes coll from both backends, bounding the oracle's live collection count across a long
@@ -725,7 +725,7 @@ func TestDiffExprErrorsRapid(t *testing.T) {
 			t.Fatalf("expected both backends to fail: filter=%v oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
 				body, o.failed, o.code, m.failed, m.code)
 		}
-		compareResults(t, o, m) // asserts the codes are equal
+		compareResults(t, o, m, byteExactSpec()) // asserts the codes are equal
 	})
 }
 

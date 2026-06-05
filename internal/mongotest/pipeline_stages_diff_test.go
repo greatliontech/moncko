@@ -104,7 +104,7 @@ func TestDiffUnionWithRapid(t *testing.T) {
 			insertBoth(t, b, foreign, docs)
 		}
 		cmd := bD(bE("aggregate", main), bE("pipeline", genUnionPipeline(t, foreign)), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -182,7 +182,7 @@ func TestDiffFacetRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genFacetSpec(t)}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -272,7 +272,7 @@ func TestDiffLookupRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genLookupStage(t, foreign), bD(bE("$sort", bD(bE("_id", int32(1)))))}
 		cmd := bD(bE("aggregate", main), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -350,7 +350,7 @@ func TestDiffLookupPipelineRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genLookupPipelineStage(t, foreign), bD(bE("$sort", bD(bE("_id", int32(1)))))}
 		cmd := bD(bE("aggregate", main), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -516,7 +516,7 @@ func TestDiffLookupCorrelatedNestedAndDesugaredStages(t *testing.T) {
 				bE("as", "joined"),
 			)))
 			cmd := bD(bE("aggregate", main), bE("pipeline", bson.A{sortID, lookup, sortID}), bE("cursor", bD()))
-			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 		})
 	}
 }
@@ -672,7 +672,7 @@ func TestDiffGraphLookupRapid(t *testing.T) {
 		m := runAggregate(t, b.moncko, cmd)
 		normalizeGraphResults(o, "g")
 		normalizeGraphResults(m, "g")
-		compareResultsLogical(t, o, m)
+		compareResults(t, o, m, logicalSpec())
 	})
 }
 
@@ -727,7 +727,7 @@ func TestDiffSortByCountRapid(t *testing.T) {
 		}
 		pipeline := bson.A{genSortByCountStage(t), bD(bE("$sort", bD(bE("count", int32(-1)), bE("_id", int32(1)))))}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -791,7 +791,7 @@ func TestDiffSampleRapid(t *testing.T) {
 				bD(bE("$sample", bD(bE("size", int32(2)), bE("bad", int32(1))))), // unknown field → 28748
 			}).Draw(t, "sbad")
 			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
-			compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 			return
 		}
 		k := rapid.IntRange(0, n+2).Draw(t, "ssize")
@@ -874,7 +874,7 @@ func TestDiffRedactRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genRedactStage(t)}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -931,7 +931,7 @@ func TestDiffDocumentsRapid(t *testing.T) {
 			}
 			cmd = bD(bE("aggregate", int32(1)), bE("pipeline", pipe), bE("cursor", bD()))
 		}
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -939,7 +939,7 @@ func TestDiffDocumentsRapid(t *testing.T) {
 // used to verify a write stage's effect on the target collection.
 func compareCollectionByID(t failer, b *backends, coll string) {
 	rb := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()))
-	compareResultsLogical(t, runAggregate(t, b.oracle, rb), runAggregate(t, b.moncko, rb))
+	compareResults(t, runAggregate(t, b.oracle, rb), runAggregate(t, b.moncko, rb), logicalSpec())
 }
 
 // --- $out differential. $out replaces the entire target collection with the pipeline output (mongod
@@ -966,7 +966,7 @@ func TestDiffOut(t *testing.T) {
 	// readback (when set) is the collection whose post-$out contents are then compared.
 	run := func(t *testing.T, src string, pipeline bson.A, readback string) {
 		cmd := bD(bE("aggregate", src), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 		if readback != "" {
 			compareCollectionByID(t, b, readback)
 		}
@@ -1020,7 +1020,7 @@ func TestDiffOut(t *testing.T) {
 		src := freshColl()
 		defer dropColl(b, src)
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$out", "x")), bD(bE("$match", bD()))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 	t.Run("spec-errors", func(t *testing.T) {
 		src := freshColl()
@@ -1031,7 +1031,7 @@ func TestDiffOut(t *testing.T) {
 			bD(bE("$out", bD(bE("db", "d"), bE("coll", "x"), bE("bad", int32(1))))), // unknown field → 40415
 		} {
 			cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 		}
 	})
 }
@@ -1071,7 +1071,7 @@ func TestDiffMerge(t *testing.T) {
 			insertBoth(t, b, tgt, tgtDocs)
 		}
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 		compareCollectionByID(t, b, tgt)
 	}
 	mergeStage := func(tgt string, opts ...bson.E) bson.D {
@@ -1094,7 +1094,7 @@ func TestDiffMerge(t *testing.T) {
 		}
 		createUnique(t, tgt, "merge_on_unique", key)
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 		compareCollectionByID(t, b, tgt)
 	}
 
@@ -1174,7 +1174,7 @@ func TestDiffMerge(t *testing.T) {
 			insertBoth(t, b, tgt, tgtDocs)
 		}
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(src, tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	}
 	t.Run("whenNotMatched-fail-unmatched", func(t *testing.T) { // a source _id absent from target → 13113
 		errCase(t, srcStd, tgtStd, func(_, tgt string) bson.D { return mergeStage(tgt, bE("whenNotMatched", "fail")) })
@@ -1200,7 +1200,7 @@ func TestDiffMerge(t *testing.T) {
 			bE("let", bD(bE("v", "$v"))),
 			bE("whenMatched", bson.A{bD(bE("$set", bD(bE("bad", "$$new.v"))))}),
 		)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 	t.Run("merge-on-runtime-errors-use-fieldpath-set-order", func(t *testing.T) {
 		src, tgt := freshColl(), freshColl()
@@ -1209,7 +1209,7 @@ func TestDiffMerge(t *testing.T) {
 		insertBoth(t, b, src, []bson.Raw{doc(101, bE("a", nil), bE("b", bson.A{int32(1)}))})
 		createUnique(t, tgt, "merge_on_unique", bD(bE("b", int32(1)), bE("a", int32(1))))
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mergeStage(tgt, bE("on", bson.A{"b", "a"}))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 	t.Run("validation", func(t *testing.T) {
 		tooDeepOn := "a"
@@ -1273,7 +1273,7 @@ func TestDiffMerge(t *testing.T) {
 		src := freshColl()
 		defer dropColl(b, src)
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$merge", "t")), bD(bE("$match", bD()))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 
@@ -1362,7 +1362,7 @@ func TestDiffBucketRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", int32(1))))), genBucketSpec(t)}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -1438,7 +1438,7 @@ func TestDiffBucketAutoRapid(t *testing.T) {
 			insertBoth(t, b, coll, docs)
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{genBucketAutoSpec(t)}), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -1481,7 +1481,7 @@ func compareBucketAutoGranularity(t failer, b *backends, coll string, docs []bso
 		insertBoth(t, b, coll, docs)
 	}
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
-	compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+	compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 }
 
 // TestDiffBucketAutoGranularityFocused pins MongoDB's granularity-specific boundary adjustments: rounded
@@ -1645,7 +1645,7 @@ func TestDiffBucketAutoGranularityRapid(t *testing.T) {
 			rapid.SampledFrom(granularities).Draw(t, "bagran"),
 		)
 		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -1733,7 +1733,7 @@ func TestDiffUnwindRapid(t *testing.T) {
 			bD(bE("$unwind", genUnwindSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }
 
@@ -1808,6 +1808,6 @@ func TestDiffReplaceRootRapid(t *testing.T) {
 			genReplaceRootStage(t),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResultsLogical(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
 }

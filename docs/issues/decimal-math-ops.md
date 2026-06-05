@@ -18,7 +18,7 @@ ericlagergren backend (`internal/value/decimal_math.go`) and are byte-identical 
   (`$trunc`) rounding. int/long with precision≥0 pass through; an int32 result that overflows int32
   becomes a long; a double/decimal that is too coarse to express at `-precision` (quantize would overflow
   34 digits) or is ±Inf is returned unchanged; NaN → NaN. int/long and **double** results are byte-exact
-  (`TestDiffRoundTruncRapid`, `compareResultsLogical` — mongod rounds a double as
+  (`TestDiffRoundTruncRapid`, `logicalSpec()` — mongod rounds a double as
   `Decimal128(double,34).quantize().toDouble()` and moncko mirrors it; quantize and the decimal↔double
   conversions are correctly-rounded, so the backends agree, and a double result doesn't carry a decimal
   exponent). **Decimal results are byte-exact only when the quantize stays within 34 significant digits**:

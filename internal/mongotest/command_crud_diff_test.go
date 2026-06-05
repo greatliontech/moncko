@@ -96,7 +96,7 @@ func TestDiffInsertRapid(t *testing.T) {
 		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
 		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
 		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
-		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll))
+		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), byteExactSpec())
 	})
 }
 
@@ -158,7 +158,7 @@ func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, de
 	t.Helper()
 	withSeededColl(t, b, coll, docs, func() {
 		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
-		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll))
+		compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), byteExactSpec())
 	})
 }
 
@@ -294,7 +294,7 @@ func TestDiffCreateDrop(t *testing.T) {
 			defer dropColl(b, c)
 			setupCollState(t, b, c, s)
 			dropBoth(c) // existing → {nIndexesWas, ns, ok}; absent → {ok}
-			compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}))
+			compareResults(t, runFind(t, b.oracle, c, bson.D{}), runFind(t, b.moncko, c, bson.D{}), byteExactSpec())
 		})
 	}
 }
@@ -389,9 +389,9 @@ func TestDiffRename(t *testing.T) {
 						}
 						// The resulting documents in both namespaces must match regardless of outcome (a moved/
 						// replaced target, or both namespaces untouched after a rejected rename).
-						compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID))
+						compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), byteExactSpec())
 						if !sameNs {
-							compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID))
+							compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), byteExactSpec())
 						}
 					})
 				}
@@ -636,6 +636,12 @@ func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, fi
 		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
 		// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
 		// order (testing.md §5); values and array order are still exact.
-		compareUpdatePostState(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), docs, constructedDocPathsFromUpdate(u))
+		compareMutationPostState(t,
+			"post-update",
+			runFindAllByID(t, b.oracle, coll),
+			runFindAllByID(t, b.moncko, coll),
+			docs,
+			logicalSpec(constructedDocPathsFromUpdate(u)...),
+		)
 	})
 }
