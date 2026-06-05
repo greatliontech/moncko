@@ -293,6 +293,9 @@ func SurfaceGuarantees() []surface.Guarantee {
 		failLoud(surface.FamilyNestedOption, "update.updates[].sort", "single-update sort"),
 		failLoud(surface.FamilyNestedOption, "delete.deletes[].collation", "statement collation"),
 
+		errorCode(surface.FamilyIndexOption, "createIndexes.indexes[].key", "missing"),
+		errorCode(surface.FamilyIndexOption, "createIndexes.indexes[].name", "missing"),
+		errorCode(surface.FamilyIndexKey, "createIndexes.indexes[].key", "empty key pattern"),
 		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].sparse", "index option"),
 		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "index option"),
 		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].collation", "index option"),

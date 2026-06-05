@@ -60,6 +60,15 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "dropIndexes missing collection", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
 		return bD(bE("dropIndexes", coll), bE("index", "*"))
 	}, evidence: []surfaceRef{{surface.FamilyCommand, "dropindexes", "missing collection"}}},
+	{name: "createIndexes index spec missing key", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(bE("name", "k"))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].key", "missing"}}},
+	{name: "createIndexes index spec missing name", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(bE("key", bD(bE("a", int32(1)))))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].name", "missing"}}},
+	{name: "createIndexes index spec empty key", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(bE("key", bD()), bE("name", "e"))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexKey, "createIndexes.indexes[].key", "empty key pattern"}}},
 	{name: "ping unknown top-level field", setup: commandErrorSetupNone, cmd: func(string) bson.D {
 		return bD(bE("ping", int32(1)), bE("nosuchfield", int32(1)))
 	}, evidence: []surfaceRef{{surface.FamilyCommand, "ping", "unknown top-level field"}}},

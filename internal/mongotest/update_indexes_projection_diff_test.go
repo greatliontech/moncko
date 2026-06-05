@@ -772,17 +772,6 @@ func TestDiffIndexes(t *testing.T) {
 	conflict := bson.A{bD(bE("key", bD(bE("b", int32(1)))), bE("name", "x"))}
 	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, conflict), runCreateIndexes(t, b.moncko, coll, conflict))
 
-	// Malformed specs: missing key, missing name, empty key, non-array indexes, empty indexes.
-	resetIndexes(t, b, coll)
-	bad := []bson.A{
-		{bD(bE("name", "k"))},                  // missing key → FailedToParse
-		{bD(bE("key", bD(bE("a", int32(1)))))}, // missing name → FailedToParse
-		{bD(bE("key", bD()), bE("name", "e"))}, // empty key → CannotCreateIndex
-	}
-	for _, spec := range bad {
-		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, spec), runCreateIndexes(t, b.moncko, coll, spec))
-	}
-
 }
 
 // --- unique indexes differential ---
