@@ -33,6 +33,30 @@ func commandErrorEvidenceLabel(name string) string {
 }
 
 var commandErrorFixtures = []commandErrorFixture{
+	{name: "find unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("find", coll), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "find", "unknown top-level field"}}},
+	{name: "count unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("count", coll), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "count", "unknown top-level field"}}},
+	{name: "distinct unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("distinct", coll), bE("key", "a"), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "distinct", "unknown top-level field"}}},
+	{name: "insert unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("insert", coll), bE("nosuchfield", int32(1)), bE("documents", bson.A{bD(bE("x", int32(1)))}))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "insert", "unknown top-level field"}}},
+	{name: "delete unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("delete", coll), bE("nosuchfield", int32(1)), bE("deletes", bson.A{bD(bE("q", bD()), bE("limit", int32(1)))}))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "delete", "unknown top-level field"}}},
+	{name: "create unknown top-level field", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
+		return bD(bE("create", coll), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "create", "unknown top-level field"}}},
+	{name: "drop unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("drop", coll), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "drop", "unknown top-level field"}}},
+	{name: "ping unknown top-level field", setup: commandErrorSetupNone, cmd: func(string) bson.D {
+		return bD(bE("ping", int32(1)), bE("nosuchfield", int32(1)))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "ping", "unknown top-level field"}}},
 	{name: "generic maxTimeMS negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("find", coll), bE("maxTimeMS", int32(-1)))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "find.maxTimeMS", "negative"}}},
