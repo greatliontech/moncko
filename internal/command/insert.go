@@ -15,20 +15,7 @@ func (d *Dispatcher) insert(req *wire.Request) (bson.D, error) {
 		return nil, err
 	}
 	n, werrs := d.store.Insert(ns, docs, boolDefault(req.Body, "ordered", true))
-
-	reply := bson.D{{Key: "n", Value: int32(n)}}
-	if len(werrs) > 0 {
-		arr := bson.A{}
-		for _, w := range werrs {
-			arr = append(arr, bson.D{
-				{Key: "index", Value: int32(w.Index)},
-				{Key: "code", Value: int32(w.Err.Code)},
-				{Key: "errmsg", Value: w.Err.Message},
-			})
-		}
-		reply = append(reply, bson.E{Key: "writeErrors", Value: arr})
-	}
-	return append(reply, bson.E{Key: "ok", Value: float64(1)}), nil
+	return writeReply(n, storeWriteErrors(werrs)), nil
 }
 
 // insertDocuments gathers the documents to insert: the OP_MSG `documents` document-sequence plus any

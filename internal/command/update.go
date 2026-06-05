@@ -36,7 +36,7 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 	for i, st := range stmts {
 		res, werr := d.applyUpdate(ns, st)
 		if werr != nil {
-			werrs = append(werrs, bson.D{{Key: "index", Value: int32(i)}, {Key: "code", Value: int32(werr.Code)}, {Key: "errmsg", Value: werr.Message}})
+			werrs = appendWriteError(werrs, i, werr)
 			if ordered {
 				break
 			}
@@ -50,17 +50,10 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 			if err != nil {
 				return nil, err
 			}
-			upserted = append(upserted, bson.D{{Key: "index", Value: int32(i)}, {Key: "_id", Value: idrv}})
+			upserted = append(upserted, upsertedDoc(i, idrv))
 		}
 	}
-	reply := bson.D{{Key: "n", Value: int32(n)}, {Key: "nModified", Value: int32(nModified)}}
-	if len(upserted) > 0 {
-		reply = append(reply, bson.E{Key: "upserted", Value: upserted})
-	}
-	if len(werrs) > 0 {
-		reply = append(reply, bson.E{Key: "writeErrors", Value: werrs})
-	}
-	return append(reply, bson.E{Key: "ok", Value: float64(1)}), nil
+	return updateWriteReply(n, nModified, upserted, werrs), nil
 }
 
 type updateStmt struct {

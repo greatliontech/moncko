@@ -155,8 +155,8 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 		backend string
 		got     updateOutcome
 	}{{"oracle", oracleUpdate}, {"moncko", monckoUpdate}} {
-		if !slices.Equal(res.got.errCodes, []int32{want}) {
-			t.Fatalf("%s update writeErrors = %v, want [%d]", res.backend, res.got.errCodes, want)
+		if !slices.Equal(res.got.errIndexes, []int32{0}) || !slices.Equal(res.got.errCodes, []int32{want}) {
+			t.Fatalf("%s update writeErrors indexes=%v codes=%v, want indexes=[0] codes=[%d]", res.backend, res.got.errIndexes, res.got.errCodes, want)
 		}
 	}
 }

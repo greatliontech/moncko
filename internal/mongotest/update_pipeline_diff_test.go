@@ -442,7 +442,7 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 	}
 	assertOutcome := func(label, backend string, got, want updateOutcome) {
 		t.Helper()
-		if got.failed != want.failed || got.cmdErr != want.cmdErr || got.n != want.n || got.nMod != want.nMod || got.upserted != want.upserted || !slices.Equal(got.errCodes, want.errCodes) {
+		if got.failed != want.failed || got.cmdErr != want.cmdErr || got.n != want.n || got.nMod != want.nMod || got.upserted != want.upserted || !slices.Equal(got.errIndexes, want.errIndexes) || !slices.Equal(got.errCodes, want.errCodes) {
 			t.Errorf("%s %s update outcome = %+v, want %+v", label, backend, got, want)
 		}
 	}
@@ -482,14 +482,14 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 			name:     "literal_replace_rejects_tail_duplicate_deletes",
 			doc:      nestedTailDup(),
 			u:        bson.A{bD(bE("$set", bD(bE("b", bD(bE("$literal", bD(bE("y", int32(0)))))))))},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{nestedTailDup()},
 		},
 		{
 			name:     "dotted_set_then_unset_rejects_tail_duplicate_deletes",
 			doc:      nestedTailDup(),
 			u:        bson.A{bD(bE("$set", bD(bE("b.y", int32(0))))), bD(bE("$unset", "b.x"))},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{nestedTailDup()},
 		},
 		{
@@ -503,7 +503,7 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 			name:     "top_level_set_rejects_duplicate_updates",
 			doc:      topDupBeforeSurvivor(),
 			u:        bson.A{bD(bE("$set", bD(bE("a", int32(3)))))},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{topDupBeforeSurvivor()},
 		},
 		{
@@ -520,14 +520,14 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 				bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
 				bD(bE("$unset", "a")),
 			},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{topDupBeforeSurvivor()},
 		},
 		{
 			name:     "top_level_tail_duplicate_deletes_reject",
 			doc:      topTailDup(),
 			u:        bson.A{bD(bE("$unset", "a"))},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{topTailDup()},
 		},
 		{
@@ -541,7 +541,7 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 			name:     "duplicate_parent_child_unset_rejects_duplicate_parent_updates",
 			doc:      topDupParents(),
 			u:        bson.A{bD(bE("$unset", bson.A{"b.x", "z"}))},
-			want:     updateOutcome{errCodes: []int32{dupFieldCode}},
+			want:     updateOutcome{errIndexes: []int32{0}, errCodes: []int32{dupFieldCode}},
 			wantDocs: []bson.Raw{topDupParents()},
 		},
 		{

@@ -27,21 +27,13 @@ func (d *Dispatcher) delete(req *wire.Request) (bson.D, error) {
 		removed, werr := d.applyDelete(ns, stmt)
 		n += removed
 		if werr != nil {
-			werrs = append(werrs, bson.D{
-				{Key: "index", Value: int32(i)},
-				{Key: "code", Value: int32(werr.Code)},
-				{Key: "errmsg", Value: werr.Message},
-			})
+			werrs = appendWriteError(werrs, i, werr)
 			if ordered {
 				break
 			}
 		}
 	}
-	reply := bson.D{{Key: "n", Value: int32(n)}}
-	if len(werrs) > 0 {
-		reply = append(reply, bson.E{Key: "writeErrors", Value: werrs})
-	}
-	return append(reply, bson.E{Key: "ok", Value: float64(1)}), nil
+	return writeReply(n, werrs), nil
 }
 
 // deleteStmt is one parsed delete: its filter and whether to delete every match (limit 0) or just the
