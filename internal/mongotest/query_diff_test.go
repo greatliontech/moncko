@@ -21,12 +21,7 @@ import (
 // implemented match operators + an occasional invalid one (error parity by differential agreement). ---
 
 func genConstArray(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 3).Draw(t, "narr")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genConst(t)
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(genConst), 0, 3).Draw(t, "narr"))
 }
 
 // matcherRegexPatterns: RE2-valid patterns biased to hit the corpus strings (genStr = [a-zA-Z0-9 ]).
@@ -45,16 +40,12 @@ func genRegexLiteral(t *rapid.T) bson.Regex {
 // genInArray draws an $in/$nin list whose elements are constants and (occasionally) regex literals —
 // a regex element matches string elements by pattern (mongo: InMatchExpression::_regexes).
 func genInArray(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 3).Draw(t, "ninarr")
-	a := make(bson.A, n)
-	for i := range a {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 		if rapid.IntRange(0, 2).Draw(t, "inregex") == 0 {
-			a[i] = genRegexLiteral(t)
-		} else {
-			a[i] = genConst(t)
+			return genRegexLiteral(t)
 		}
-	}
-	return a
+		return genConst(t)
+	}), 0, 3).Draw(t, "ninarr"))
 }
 
 // genElemMatchBody draws a $elemMatch argument: object form (a sub-predicate on an element field x/y,
@@ -79,12 +70,9 @@ func genElemMatchBody(t *rapid.T) bson.D {
 func genAllArray(t *rapid.T) bson.A {
 	switch rapid.IntRange(0, 4).Draw(t, "allmode") {
 	case 0:
-		n := rapid.IntRange(1, 2).Draw(t, "allemn")
-		a := make(bson.A, n)
-		for i := range a {
-			a[i] = bD(bE("$elemMatch", genElemMatchBody(t)))
-		}
-		return a
+		return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return bD(bE("$elemMatch", genElemMatchBody(t)))
+		}), 1, 2).Draw(t, "allemn"))
 	case 1:
 		// inconsistent: a leading $elemMatch element followed by a non-$elemMatch one.
 		return bson.A{bD(bE("$elemMatch", genElemMatchBody(t))), genConst(t)}
@@ -103,19 +91,16 @@ func genAllArray(t *rapid.T) bson.A {
 		}
 	default:
 		// value/regex mode: constants, regex literals, and bare {k:v} objects (equality).
-		n := rapid.IntRange(0, 3).Draw(t, "allvn")
-		a := make(bson.A, n)
-		for i := range a {
+		return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 			switch rapid.IntRange(0, 3).Draw(t, "allelem") {
 			case 0:
-				a[i] = genRegexLiteral(t)
+				return genRegexLiteral(t)
 			case 1:
-				a[i] = bD(bE(rapid.SampledFrom([]string{"x", "y"}).Draw(t, "allbk"), genConst(t)))
+				return bD(bE(rapid.SampledFrom([]string{"x", "y"}).Draw(t, "allbk"), genConst(t)))
 			default:
-				a[i] = genConst(t)
+				return genConst(t)
 			}
-		}
-		return a
+		}), 0, 3).Draw(t, "allvn"))
 	}
 }
 
@@ -198,11 +183,9 @@ func genFieldPredicate(t *rapid.T) any {
 		if rapid.Bool().Draw(t, "bitsmask") {
 			return bD(bE(op, rapid.IntRange(0, 255).Draw(t, "bitsmaskv"))) // numeric bitmask
 		}
-		n := rapid.IntRange(0, 4).Draw(t, "nbits")
-		pos := make(bson.A, n)
-		for i := range pos {
-			pos[i] = rapid.IntRange(0, 63).Draw(t, "bitpos") // bit positions in [0,63]
-		}
+		pos := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return rapid.IntRange(0, 63).Draw(t, "bitpos") // bit positions in [0,63]
+		}), 0, 4).Draw(t, "nbits"))
 		return bD(bE(op, pos))
 	default:
 		return bD(bE("$nosuchop", 1)) // invalid operator → both backends must error with the same code
@@ -214,11 +197,9 @@ func genFieldPredicate(t *rapid.T) any {
 func genFilter(t *rapid.T, depth int) bson.D {
 	if depth > 0 && rapid.IntRange(0, 3).Draw(t, "logical") == 0 {
 		op := rapid.SampledFrom([]string{"$and", "$or", "$nor"}).Draw(t, "logop")
-		n := rapid.IntRange(1, 3).Draw(t, "nclauses")
-		clauses := make(bson.A, n)
-		for i := range clauses {
-			clauses[i] = genFilter(t, depth-1)
-		}
+		clauses := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return genFilter(t, depth-1)
+		}), 1, 3).Draw(t, "nclauses"))
 		return bD(bE(op, clauses))
 	}
 	if rapid.IntRange(0, 6).Draw(t, "exprclause") == 0 {

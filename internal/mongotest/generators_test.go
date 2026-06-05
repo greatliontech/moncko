@@ -118,12 +118,7 @@ func genDoc(maxDepth int, t *rapid.T) *value.Document {
 }
 
 func genArray(maxDepth int, t *rapid.T) value.Array {
-	n := rapid.IntRange(0, 5).Draw(t, "nelems")
-	a := make(value.Array, n)
-	for i := range a {
-		a[i] = genValue(maxDepth-1).Draw(t, "elem")
-	}
-	return a
+	return value.Array(rapid.SliceOfN(genValue(maxDepth-1), 0, 5).Draw(t, "nelems"))
 }
 
 func genFloat(t *rapid.T) float64 {

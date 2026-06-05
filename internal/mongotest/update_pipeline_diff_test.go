@@ -96,11 +96,7 @@ func genUpdatePipelineStage(t *rapid.T) bson.D {
 		return bD(bE(name, body))
 	case 2: // $unset (string or array form)
 		if rapid.Bool().Draw(t, "punsetarr") {
-			k := rapid.IntRange(1, 2).Draw(t, "punsetn")
-			arr := make(bson.A, k)
-			for i := range arr {
-				arr[i] = rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "punsetf")
-			}
+			arr := bson.A(rapid.SliceOfN(rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).AsAny(), 1, 2).Draw(t, "punsetn"))
 			return bD(bE("$unset", arr))
 		}
 		return bD(bE("$unset", rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "punsetf1")))
@@ -154,12 +150,9 @@ func genUpdatePipelineStage(t *rapid.T) bson.D {
 
 // genUpdatePipeline draws a pipeline-style update: 1-3 stages as the array form of `u`.
 func genUpdatePipeline(t *rapid.T) bson.A {
-	n := rapid.IntRange(1, 3).Draw(t, "pn")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genUpdatePipelineStage(t)
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return genUpdatePipelineStage(t)
+	}), 1, 3).Draw(t, "pn"))
 }
 
 // TestDiffUpdatePipelineRapid: random pipeline-style updates over random corpora must agree with the

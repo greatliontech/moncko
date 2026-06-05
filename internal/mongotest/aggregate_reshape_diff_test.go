@@ -40,25 +40,22 @@ func runAggregate(t failer, c *mongo.Client, cmd bson.D) findResult {
 // plus an occasional unknown stage to pin the 16436 parse error. $sort is over _id only (a unique
 // scalar) so the order is total (mongod's sort is not stable for ties).
 func genPipeline(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 4).Draw(t, "nstages")
-	p := make(bson.A, 0, n)
-	for i := 0; i < n; i++ {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 		switch rapid.IntRange(0, 5).Draw(t, "stage") {
 		case 0:
-			p = append(p, bD(bE("$match", genFilter(t, 3))))
+			return bD(bE("$match", genFilter(t, 3)))
 		case 1:
-			p = append(p, bD(bE("$sort", bD(bE("_id", rapid.SampledFrom([]int{1, -1}).Draw(t, "sdir"))))))
+			return bD(bE("$sort", bD(bE("_id", rapid.SampledFrom([]int{1, -1}).Draw(t, "sdir")))))
 		case 2:
-			p = append(p, bD(bE("$limit", rapid.IntRange(1, 6).Draw(t, "lim"))))
+			return bD(bE("$limit", rapid.IntRange(1, 6).Draw(t, "lim")))
 		case 3:
-			p = append(p, bD(bE("$skip", rapid.IntRange(0, 4).Draw(t, "skp"))))
+			return bD(bE("$skip", rapid.IntRange(0, 4).Draw(t, "skp")))
 		case 4:
-			p = append(p, bD(bE("$count", rapid.SampledFrom([]string{"n", "total", "cnt"}).Draw(t, "cf"))))
+			return bD(bE("$count", rapid.SampledFrom([]string{"n", "total", "cnt"}).Draw(t, "cf")))
 		default:
-			p = append(p, bD(bE("$nosuchstage", 1))) // unrecognized → 16436 on both
+			return bD(bE("$nosuchstage", 1)) // unrecognized → 16436 on both
 		}
-	}
-	return p
+	}), 0, 4).Draw(t, "nstages"))
 }
 
 // TestDiffAggregateRapid: a random pipeline of the implemented stages over a random corpus must produce
@@ -487,12 +484,9 @@ func genPairElem(t *rapid.T, arrayFormat bool) any {
 }
 
 func genPairArray(t *rapid.T, arrayFormat bool) bson.A {
-	n := rapid.IntRange(0, 4).Draw(t, "npairs")
-	arr := make(bson.A, n)
-	for i := range arr {
-		arr[i] = genPairElem(t, arrayFormat)
-	}
-	return arr
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return genPairElem(t, arrayFormat)
+	}), 0, 4).Draw(t, "npairs"))
 }
 
 // genObjectSpec builds a $project spec exercising the object operators, including object-literal inputs
@@ -655,12 +649,9 @@ func genReshapeValue(t *rapid.T, depth int) value.Value {
 		return genInsertableScalar(t)
 	}
 	if rapid.Bool().Draw(t, "rarr") {
-		n := rapid.IntRange(0, 4).Draw(t, "rn")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genReshapeValue(t, depth-1)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) value.Value {
+			return genReshapeValue(t, depth-1)
+		}), 0, 4).Draw(t, "rn"))
 	}
 	d := value.NewDocument()
 	for range rapid.IntRange(0, 4).Draw(t, "rnf") {

@@ -638,18 +638,10 @@ func genInvalidExpr(t *rapid.T) bson.D {
 	case 0: // 16020 — a fixed-arity comparison op (exactly 2) given the wrong operand count
 		op := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp"}).Draw(t, "cmpop")
 		k := rapid.SampledFrom([]int{0, 1, 3, 4}).Draw(t, "arity")
-		args := make(bson.A, k)
-		for i := range args {
-			args[i] = genExpr(t, 1, nil)
-		}
-		return exprD(bD(bE(op, args)))
+		return exprD(bD(bE(op, genExprArrayN(t, 1, nil, k, k, "args"))))
 	case 1: // 16020 — $not is exactly 1; an array of 0/2/3 trips arity
 		k := rapid.SampledFrom([]int{0, 2, 3}).Draw(t, "notarity")
-		args := make(bson.A, k)
-		for i := range args {
-			args[i] = genExpr(t, 1, nil)
-		}
-		return exprD(bD(bE("$not", args)))
+		return exprD(bD(bE("$not", genExprArrayN(t, 1, nil, k, k, "args"))))
 	case 2: // 168 — an operator name mongo does not register (kept off the real/unimplemented surface)
 		op := rapid.SampledFrom([]string{"$nosuchop", "$notanop", "$zzzfake", "$bogusxyz"}).Draw(t, "unkop")
 		return exprD(bD(bE(op, genExpr(t, 1, nil))))
@@ -661,11 +653,7 @@ func genInvalidExpr(t *rapid.T) bson.D {
 		return exprD(bD(bE("$gt", bson.A{1, 2}), bE("$lt", bson.A{3, 4})))
 	case 5: // 1257300 — $ifNull with fewer than two arguments
 		k := rapid.SampledFrom([]int{0, 1}).Draw(t, "ifnulln")
-		args := make(bson.A, k)
-		for i := range args {
-			args[i] = genExpr(t, 1, nil)
-		}
-		return exprD(bD(bE("$ifNull", args)))
+		return exprD(bD(bE("$ifNull", genExprArrayN(t, 1, nil, k, k, "args"))))
 	case 6: // $cond object form: drop a required key (17080/17081/17082) or add an unknown one (17083)
 		switch rapid.IntRange(0, 3).Draw(t, "condbad") {
 		case 0:
@@ -740,12 +728,9 @@ func genInsertableValue(t *rapid.T, depth int) value.Value {
 		return genInsertableScalar(t)
 	}
 	if rapid.Bool().Draw(t, "arr") {
-		n := rapid.IntRange(0, 4).Draw(t, "n")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genInsertableValue(t, depth-1)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) value.Value {
+			return genInsertableValue(t, depth-1)
+		}), 0, 4).Draw(t, "n"))
 	}
 	d := value.NewDocument()
 	for range rapid.IntRange(0, 4).Draw(t, "nf") {
@@ -842,18 +827,11 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 			bE("then", genExpr(t, depth-1, vars)),
 			bE("else", genExpr(t, depth-1, vars)))))
 	case 6:
-		n := rapid.IntRange(2, 3).Draw(t, "ifnulln")
-		args := make(bson.A, n)
-		for i := range args {
-			args[i] = genExpr(t, depth-1, vars)
-		}
-		return bD(bE("$ifNull", args))
+		return bD(bE("$ifNull", genExprArrayN(t, depth-1, vars, 2, 3, "ifnulln")))
 	case 7:
-		nb := rapid.IntRange(1, 3).Draw(t, "nbranches")
-		branches := make(bson.A, nb)
-		for i := range branches {
-			branches[i] = bD(bE("case", genExpr(t, depth-1, vars)), bE("then", genExpr(t, depth-1, vars)))
-		}
+		branches := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return bD(bE("case", genExpr(t, depth-1, vars)), bE("then", genExpr(t, depth-1, vars)))
+		}), 1, 3).Draw(t, "nbranches"))
 		// Always supply a default → the expression never errors at eval (no 40066); this keeps the
 		// rapid differential on the value channel. The no-default path is covered by an anchor case.
 		return bD(bE("$switch", bD(bE("branches", branches), bE("default", genExpr(t, depth-1, vars)))))
@@ -874,12 +852,13 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 }
 
 func genExprArr(t *rapid.T, depth int, vars []string) bson.A {
-	n := rapid.IntRange(1, 3).Draw(t, "nargs")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genExpr(t, depth-1, vars)
-	}
-	return a
+	return genExprArrayN(t, depth-1, vars, 1, 3, "nargs")
+}
+
+func genExprArrayN(t *rapid.T, elemDepth int, vars []string, minLen, maxLen int, label string) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return genExpr(t, elemDepth, vars)
+	}), minLen, maxLen).Draw(t, label))
 }
 
 // TestDiffExprRapid: random well-typed {$expr: …} filters over random corpora must select identical

@@ -84,19 +84,16 @@ func TestDiffUpdateBitRapid(t *testing.T) {
 // genPullArray builds a 0–5 element array mixing small ints, value-colliding doubles, and {k,m}
 // documents — so $pull's equality, predicate, and object-query modes all have matching candidates.
 func genPullArray(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 5).Draw(t, "pln")
-	a := make(bson.A, n)
-	for i := range a {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 		switch rapid.IntRange(0, 3).Draw(t, "pel") {
 		case 0, 1:
-			a[i] = int32(rapid.IntRange(0, 6).Draw(t, "pei"))
+			return int32(rapid.IntRange(0, 6).Draw(t, "pei"))
 		case 2:
-			a[i] = bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pek"))), bE("m", int32(rapid.IntRange(0, 3).Draw(t, "pem"))))
+			return bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pek"))), bE("m", int32(rapid.IntRange(0, 3).Draw(t, "pem"))))
 		default:
-			a[i] = float64(rapid.IntRange(0, 6).Draw(t, "ped"))
+			return float64(rapid.IntRange(0, 6).Draw(t, "ped"))
 		}
-	}
-	return a
+	}), 0, 5).Draw(t, "pln"))
 }
 
 // genPullDoc builds {_id, arr?} where arr is an array, absent, or a non-array scalar (→ $pull error).
@@ -126,10 +123,9 @@ func genPullUpdate(t *rapid.T) bson.D {
 	case 1:
 		return bD(bE("$pull", bD(bE("arr", bD(bE("$gt", int32(rapid.IntRange(0, 6).Draw(t, "pgt"))))))))
 	case 2:
-		lst := make(bson.A, rapid.IntRange(0, 3).Draw(t, "pinn"))
-		for i := range lst {
-			lst[i] = int32(rapid.IntRange(0, 6).Draw(t, "pini"))
-		}
+		lst := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return int32(rapid.IntRange(0, 6).Draw(t, "pini"))
+		}), 0, 3).Draw(t, "pinn"))
 		return bD(bE("$pull", bD(bE("arr", bD(bE("$in", lst))))))
 	default:
 		return bD(bE("$pull", bD(bE("arr", bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pok"))))))))
@@ -269,15 +265,12 @@ func genDollarDoc(t *rapid.T, id, mode int) bson.Raw {
 	case 1: // arr a non-array scalar
 		d = append(d, bE("arr", int32(rapid.IntRange(0, 9).Draw(t, "dnsc"))))
 	default:
-		n := rapid.IntRange(0, 5).Draw(t, "darn")
-		a := make(bson.A, n)
-		for i := range a {
+		a := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 			if mode == 0 {
-				a[i] = int32(rapid.IntRange(0, 9).Draw(t, "dsv"))
-			} else {
-				a[i] = bD(bE("x", int32(rapid.IntRange(0, 9).Draw(t, "ddx"))))
+				return int32(rapid.IntRange(0, 9).Draw(t, "dsv"))
 			}
-		}
+			return bD(bE("x", int32(rapid.IntRange(0, 9).Draw(t, "ddx"))))
+		}), 0, 5).Draw(t, "darn"))
 		d = append(d, bE("arr", a))
 	}
 	raw, err := bson.Marshal(d)
@@ -356,24 +349,18 @@ func TestDiffUpdatePositionalRapid(t *testing.T) {
 // nothing at "arr", and paths span $[], $[].x (per-element field), and $[].$[] (nested). ---
 
 func genPositionalArray(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 4).Draw(t, "pan")
-	a := make(bson.A, n)
-	for i := range a {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
 		switch rapid.IntRange(0, 3).Draw(t, "pae") {
 		case 0, 1:
-			a[i] = int32(rapid.IntRange(-4, 9).Draw(t, "pai"))
+			return int32(rapid.IntRange(-4, 9).Draw(t, "pai"))
 		case 2:
-			a[i] = bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "pax"))))
+			return bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "pax"))))
 		default:
-			m := rapid.IntRange(0, 3).Draw(t, "panest")
-			inner := make(bson.A, m)
-			for j := range inner {
-				inner[j] = int32(rapid.IntRange(0, 5).Draw(t, "paii"))
-			}
-			a[i] = inner
+			return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+				return int32(rapid.IntRange(0, 5).Draw(t, "paii"))
+			}), 0, 3).Draw(t, "panest"))
 		}
-	}
-	return a
+	}), 0, 4).Draw(t, "pan"))
 }
 
 func genPositionalDoc(t *rapid.T, id int) bson.Raw {
@@ -440,11 +427,9 @@ func TestDiffUpdatePositionalAllRapid(t *testing.T) {
 // first-position). ---
 
 func genArrayFilterDoc(t *rapid.T, id int) bson.Raw {
-	n := rapid.IntRange(0, 5).Draw(t, "afn")
-	arr := make(bson.A, n)
-	for i := range arr {
-		arr[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "afv"))), bE("k", int32(rapid.IntRange(0, 3).Draw(t, "afk"))))
-	}
+	arr := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "afv"))), bE("k", int32(rapid.IntRange(0, 3).Draw(t, "afk"))))
+	}), 0, 5).Draw(t, "afn"))
 	return docWithID(id, bE("arr", arr))
 }
 
@@ -526,16 +511,12 @@ func TestDiffUpdateArrayFilterRapid(t *testing.T) {
 // field). The generator spans the valid combinations and the parse errors. ---
 
 func genPushModDoc(t *rapid.T, id int) bson.Raw {
-	na := rapid.IntRange(0, 4).Draw(t, "pmna")
-	arr := make(bson.A, na)
-	for i := range arr {
-		arr[i] = int32(rapid.IntRange(0, 9).Draw(t, "pma"))
-	}
-	nd := rapid.IntRange(0, 4).Draw(t, "pmnd")
-	ds := make(bson.A, nd)
-	for i := range ds {
-		ds[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdv"))))
-	}
+	arr := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return int32(rapid.IntRange(0, 9).Draw(t, "pma"))
+	}), 0, 4).Draw(t, "pmna"))
+	ds := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdv"))))
+	}), 0, 4).Draw(t, "pmnd"))
 	var arrField any = arr
 	if rapid.IntRange(0, 6).Draw(t, "pmscalar") == 0 {
 		arrField = int32(7) // a non-array → $push on "arr" is "must be an array"
@@ -544,12 +525,9 @@ func genPushModDoc(t *rapid.T, id int) bson.Raw {
 }
 
 func genEachInts(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 3).Draw(t, "pmen")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = int32(rapid.IntRange(0, 9).Draw(t, "pmev"))
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return int32(rapid.IntRange(0, 9).Draw(t, "pmev"))
+	}), 0, 3).Draw(t, "pmen"))
 }
 
 func genPushModUpdate(t *rapid.T) bson.D {
@@ -572,11 +550,9 @@ func genPushModUpdate(t *rapid.T) bson.D {
 			bE("$sort", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmsort5")),
 			bE("$slice", int32(rapid.IntRange(-4, 4).Draw(t, "pmsl5"))))))))
 	case 6: // document array: $each docs + $sort by field + $slice
-		ne := rapid.IntRange(0, 3).Draw(t, "pmden")
-		each := make(bson.A, ne)
-		for i := range each {
-			each[i] = bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdev"))))
-		}
+		each := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdev"))))
+		}), 0, 3).Draw(t, "pmden"))
 		return bD(bE("$push", bD(bE("ds", bD(bE("$each", each),
 			bE("$sort", bD(bE("v", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmdsort")))),
 			bE("$slice", int32(rapid.IntRange(-5, 5).Draw(t, "pmdsl"))))))))

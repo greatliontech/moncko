@@ -128,12 +128,7 @@ func genGroupScalar(t *rapid.T) value.Value {
 }
 
 func genGroupScalarArray(t *rapid.T, lengthLabel string, maxLen int) value.Array {
-	n := rapid.IntRange(0, maxLen).Draw(t, lengthLabel)
-	a := make(value.Array, n)
-	for i := range a {
-		a[i] = genGroupScalar(t)
-	}
-	return a
+	return value.Array(rapid.SliceOfN(rapid.Custom(genGroupScalar), 0, maxLen).Draw(t, lengthLabel))
 }
 
 // genGroupSpec builds a $group specification: an _id group key ("$g", null, or a constant) and a

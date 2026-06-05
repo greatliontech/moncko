@@ -352,12 +352,7 @@ func genArrayElem(t *rapid.T) any {
 }
 
 func genArrayList(t *rapid.T) bson.A {
-	n := rapid.IntRange(0, 4).Draw(t, "aln")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genArrayElem(t)
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(genArrayElem), 0, 4).Draw(t, "aln"))
 }
 
 func genArrayDoc(t *rapid.T, id int) bson.Raw {

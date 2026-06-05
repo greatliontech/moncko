@@ -78,12 +78,9 @@ func genArithConst(t *rapid.T) any {
 }
 
 func genArithArr(t *rapid.T, depth, lo, hi int) bson.A {
-	n := rapid.IntRange(lo, hi).Draw(t, "an")
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genArith(t, depth)
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return genArith(t, depth)
+	}), lo, hi).Draw(t, "an"))
 }
 
 // genArith generates a structurally-valid arithmetic expression over EXACTLY the implemented operators
@@ -591,12 +588,7 @@ func genSetFieldV(t *rapid.T) value.Value {
 	case 2:
 		return value.Missing{} // field absent
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "sfn")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genSetScalarV(t)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSetScalarV), 0, 4).Draw(t, "sfn"))
 	}
 }
 
@@ -619,12 +611,7 @@ func genSetScalarB(t *rapid.T) any {
 }
 
 func genSetScalarArrayB(t *rapid.T, lengthLabel string) bson.A {
-	n := rapid.IntRange(0, 4).Draw(t, lengthLabel)
-	a := make(bson.A, n)
-	for i := range a {
-		a[i] = genSetScalarB(t)
-	}
-	return a
+	return bson.A(rapid.SliceOfN(rapid.Custom(genSetScalarB), 0, 4).Draw(t, lengthLabel))
 }
 
 // genSetOperand draws one operand for a set expression: a field path into the corpus (resolves to its
@@ -681,10 +668,7 @@ func TestDiffSetOpsRapid(t *testing.T) {
 		default:
 			nops = rapid.IntRange(1, 3).Draw(t, "nops") // variadic
 		}
-		operands := make(bson.A, nops)
-		for i := range operands {
-			operands[i] = genSetOperand(t)
-		}
+		operands := bson.A(rapid.SliceOfN(rapid.Custom(genSetOperand), nops, nops).Draw(t, "operands"))
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
 			bD(bE("$project", bD(bE("r", bD(bE(op, operands)))))),
@@ -757,12 +741,7 @@ func TestDiffStringLenConcatRapid(t *testing.T) {
 		op := rapid.SampledFrom([]string{"$strLenBytes", "$strLenCP", "$concat"}).Draw(t, "strop")
 		var expr any
 		if op == "$concat" {
-			n := rapid.IntRange(0, 3).Draw(t, "nops")
-			operands := make(bson.A, n)
-			for i := range operands {
-				operands[i] = genStrOperand(t)
-			}
-			expr = bD(bE(op, operands))
+			expr = bD(bE(op, bson.A(rapid.SliceOfN(rapid.Custom(genStrOperand), 0, 3).Draw(t, "nops"))))
 		} else {
 			expr = bD(bE(op, genStrOperand(t)))
 		}
@@ -1249,12 +1228,7 @@ func TestDiffBitwiseRapid(t *testing.T) {
 		if op == "$bitNot" {
 			expr = bD(bE(op, genBitOperand(t)))
 		} else {
-			n := rapid.IntRange(0, 3).Draw(t, "nops")
-			operands := make(bson.A, n)
-			for i := range operands {
-				operands[i] = genBitOperand(t)
-			}
-			expr = bD(bE(op, operands))
+			expr = bD(bE(op, bson.A(rapid.SliceOfN(rapid.Custom(genBitOperand), 0, 3).Draw(t, "nops"))))
 		}
 		pipeline := bson.A{
 			bD(bE("$sort", bD(bE("_id", 1)))),
@@ -1594,12 +1568,7 @@ func genReduceField(t *rapid.T) value.Value {
 	case 2:
 		return genReduceElem(t)
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "rfn")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genReduceElem(t)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(genReduceElem), 0, 4).Draw(t, "rfn"))
 	}
 }
 
@@ -1689,12 +1658,7 @@ func genSortArrayElem(t *rapid.T) value.Value {
 // differential confirms $sortArray compares the WHOLE field value (no multikey min/max, unlike find/sort).
 func genSortKeyVal(t *rapid.T) value.Value {
 	if rapid.IntRange(0, 3).Draw(t, "skvArr") == 0 {
-		n := rapid.IntRange(0, 3).Draw(t, "skvN")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genSetScalarV(t)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSetScalarV), 0, 3).Draw(t, "skvN"))
 	}
 	return genSetScalarV(t)
 }
@@ -1710,12 +1674,7 @@ func genSortArrayFieldV(t *rapid.T) value.Value {
 	case 2:
 		return genSetScalarV(t)
 	default:
-		n := rapid.IntRange(0, 6).Draw(t, "san")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genSortArrayElem(t)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSortArrayElem), 0, 6).Draw(t, "san"))
 	}
 }
 
@@ -1823,11 +1782,8 @@ func TestDiffZipRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 
-		ninputs := rapid.IntRange(1, 3).Draw(t, "ninputs")
-		inputs := make(bson.A, ninputs)
-		for i := range inputs {
-			inputs[i] = genZipInput(t)
-		}
+		inputs := bson.A(rapid.SliceOfN(rapid.Custom(genZipInput), 1, 3).Draw(t, "ninputs"))
+		ninputs := len(inputs)
 		spec := bson.D{bE("inputs", inputs)}
 		if rapid.Bool().Draw(t, "zHaveLongest") {
 			spec = append(spec, bE("useLongestLength", rapid.Bool().Draw(t, "zLongest")))
@@ -1835,10 +1791,7 @@ func TestDiffZipRapid(t *testing.T) {
 		// defaults: matching length, wrong length (34467 / 34466), or none.
 		switch rapid.IntRange(0, 4).Draw(t, "zdef") {
 		case 0:
-			defs := make(bson.A, ninputs)
-			for i := range defs {
-				defs[i] = rapid.SampledFrom([]any{int32(0), nil, "d", int64(7)}).Draw(t, "zd")
-			}
+			defs := bson.A(rapid.SliceOfN(rapid.SampledFrom([]any{int32(0), nil, "d", int64(7)}), ninputs, ninputs).Draw(t, "zd"))
 			spec = append(spec, bE("defaults", defs))
 		case 1:
 			defs := make(bson.A, ninputs+1) // wrong length
@@ -1884,12 +1837,7 @@ func genFindSortA(t *rapid.T) value.Value {
 	case 3:
 		return genSetScalarV(t)
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "fsn")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genFindSortElem(t)
-		}
-		return a
+		return value.Array(rapid.SliceOfN(rapid.Custom(genFindSortElem), 0, 4).Draw(t, "fsn"))
 	}
 }
 
@@ -1913,9 +1861,7 @@ func genSortNestedC(t *rapid.T) value.Value {
 		}
 		return d
 	default: // array of {x?, y?} subdocs → c.x, c.y share array c → correlated, not parallel
-		n := rapid.IntRange(0, 3).Draw(t, "cn")
-		a := make(value.Array, n)
-		for i := range a {
+		return value.Array(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) value.Value {
 			sd := value.NewDocument()
 			if rapid.Bool().Draw(t, "cex") {
 				sd.Set("x", genSetScalarV(t))
@@ -1923,9 +1869,8 @@ func genSortNestedC(t *rapid.T) value.Value {
 			if rapid.Bool().Draw(t, "cey") {
 				sd.Set("y", genSetScalarV(t))
 			}
-			a[i] = sd
-		}
-		return a
+			return sd
+		}), 0, 3).Draw(t, "cn"))
 	}
 }
 
