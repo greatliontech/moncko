@@ -852,6 +852,7 @@ func genProjectSpec(t *rapid.T) any {
 			bD(bE("a", int32(1)), bE("a.b", int32(1))), // 31250 path collision
 			bD(bE("a", int32(0)), bE("b", "$c")),       // 31310 literal in exclusion
 			bD(bE("a", int32(0)), bE("b", bD(bE("$add", bson.A{int32(1), int32(2)})))), // 31252 expr in exclusion
+			bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("b", int32(1))))), // 16410 expression-looking subprojection
 			bD(bE("a", bD())), // 51270 empty sub-projection
 		}).Draw(t, "pbad")
 	}
@@ -948,6 +949,26 @@ func TestDiffProjectRapid(t *testing.T) {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
 	})
+}
+
+func TestDiffProjectExpressionLookingSubprojection(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+
+	pipeline := bson.A{bD(bE("$project", bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("b", int32(1)))))))}
+	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	compareResults(t, oracle, moncko, byteExactSpec())
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracle}, {"moncko", moncko}} {
+		if !res.got.failed || res.got.code != int32(mongoerr.CodeFieldPathDollar) {
+			t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, mongoerr.CodeFieldPathDollar)
+		}
+	}
 }
 
 // TestDiffProjectDuplicateParentRawFastPath pins raw BSON projection fast-path behavior when duplicate

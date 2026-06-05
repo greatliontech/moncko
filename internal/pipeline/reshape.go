@@ -584,6 +584,9 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 			return mongoerr.Newf(mongoerr.CodeProjectEmptySubObj, "Invalid empty sub-projection: %s", key)
 		}
 		for _, se := range sel { // nested sub-projection
+			if strings.HasPrefix(se.Key(), "$") {
+				return mongoerr.Newf(mongoerr.CodeFieldPathDollar, "FieldPath field names may not start with '$', given '%s'.", se.Key())
+			}
 			if err := projParseElement(pc, root, key+"."+se.Key(), se.Value(), vars); err != nil {
 				return err
 			}
