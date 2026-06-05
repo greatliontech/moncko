@@ -95,7 +95,7 @@ unimplemented error instead of `{ok: 1}`.
 
 ### Aggregation semantics requiring new support
 
-- [ ] Loud-fail `$lookup.localField` / `$lookup.foreignField` numeric path components until numeric path
+- [x] Loud-fail `$lookup.localField` / `$lookup.foreignField` numeric path components until numeric path
   semantics are implemented.
   Reproducers:
   `db.local.aggregate([{$lookup: {from: "foreign", localField: "a.0", foreignField: "x", as: "m"}}])`.

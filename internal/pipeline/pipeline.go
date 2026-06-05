@@ -1070,9 +1070,43 @@ func parseLookupExec(pc *pipeCtx, spec bson.RawValue) (*lookupExec, error) {
 	}
 	foreignNs := pc.db + "." + from
 	if !havePipeline {
+		if err := rejectLookupNumericPathComponents(localField, foreignField); err != nil {
+			return nil, err
+		}
 		return &lookupExec{store: pc.store, foreignNs: foreignNs, localPath: strings.Split(localField, "."), foreignField: foreignField, as: as}, nil
 	}
 	return parseLookupPipelineExec(pc, foreignNs, as, letRV, haveLet, pipelineRV, localField, foreignField, haveLocal && haveForeign)
+}
+
+func rejectLookupNumericPathComponents(localField, foreignField string) error {
+	if hasNumericPathComponent(localField) {
+		return mongoerr.Unimplemented("$lookup localField with numeric path components")
+	}
+	if hasNumericPathComponent(foreignField) {
+		return mongoerr.Unimplemented("$lookup foreignField with numeric path components")
+	}
+	return nil
+}
+
+func hasNumericPathComponent(path string) bool {
+	for _, part := range strings.Split(path, ".") {
+		if isStrictNumericPathComponent(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStrictNumericPathComponent(part string) bool {
+	if part == "" || (len(part) > 1 && part[0] == '0') {
+		return false
+	}
+	for i := range part {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type lookupExec struct {
@@ -1120,6 +1154,11 @@ func parseLookupPipelineExec(pc *pipeCtx, foreignNs, as string, letRV bson.RawVa
 	subStages, err := parsePipeline(&pipeCtx{store: pc.store, db: pc.db, vars: subVars, subContainer: "$lookup"}, pipelineRV)
 	if err != nil {
 		return nil, err
+	}
+	if combined {
+		if err := rejectLookupNumericPathComponents(localField, foreignField); err != nil {
+			return nil, err
+		}
 	}
 	return &lookupExec{
 		store:        pc.store,
@@ -1255,7 +1294,7 @@ func (l *lookupExec) applyPipeline(docs []*value.Document, foreign []bson.Raw) (
 // lookupLocalValues extracts the equi-join values at path from doc, mongod's
 // document_path_support::visitAllValuesAtPath: it descends documents and arrays-of-documents and
 // flattens a trailing array into its non-missing elements (it does NOT expand arrays-within-arrays).
-// The numeric-positional path form ("a.0") is not handled — the $lookup corpus uses plain field names.
+// The numeric-positional path form ("a.0") is rejected at parse until that traversal mode is modeled.
 func lookupLocalValues(doc *value.Document, path []string) []value.Value {
 	var out []value.Value
 	visitLookupPath(doc, path, &out)
