@@ -716,6 +716,8 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 			return mongoerr.CodeSortStageEmpty, true
 		case surface.EvidenceCaseSortDuplicateKey:
 			return mongoerr.CodeSortKeyDuplicate, true
+		case surface.EvidenceCaseProjectExpressionLookingSubprojection:
+			return mongoerr.CodeFieldPathDollar, true
 		}
 	}
 	return 0, false

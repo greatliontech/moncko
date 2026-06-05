@@ -83,7 +83,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence runner reported valid")
 	}
 
-	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
 		}

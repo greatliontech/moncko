@@ -52,7 +52,9 @@ var stageSpecs = []stageSpec{
 	implementedStage("$count"),
 	implementedStage("$addFields", updateAllowedStage),
 	implementedStage("$set", updateAllowedStage),
-	implementedStage("$project", updateAllowedStage),
+	implementedStage("$project", updateAllowedStage, withGuarantees(
+		stageParseError("$project", "expression-looking subprojection", surface.EvidenceCaseProjectExpressionLookingSubprojection),
+	)),
 	implementedStage("$unset", updateAllowedStage),
 	implementedStage("$group"),
 	implementedStage("$unwind"),

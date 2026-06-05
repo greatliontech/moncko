@@ -988,26 +988,6 @@ func TestDiffProjectRapid(t *testing.T) {
 	})
 }
 
-func TestDiffProjectExpressionLookingSubprojection(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-
-	pipeline := bson.A{bD(bE("$project", bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("b", int32(1)))))))}
-	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, byteExactSpec())
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracle}, {"moncko", moncko}} {
-		if !res.got.failed || res.got.code != int32(mongoerr.CodeFieldPathDollar) {
-			t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, mongoerr.CodeFieldPathDollar)
-		}
-	}
-}
-
 // TestDiffProjectDuplicateParentRawFastPath pins raw BSON projection fast-path behavior when duplicate
 // projected parent occurrences consume the projection count before a later projected field is reached.
 func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {

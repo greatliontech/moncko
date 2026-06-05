@@ -28,6 +28,7 @@ func stageParseErrorEvidenceLabel(name string) string {
 var stageParseErrorFixtures = []stageParseErrorFixture{
 	{name: "sort empty", pipeline: bson.A{bD(bE("$sort", bD()))}, evidenceCase: surface.EvidenceCaseSortEmptySpec, expectedCode: mongoerr.CodeSortStageEmpty, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "empty sort spec"}}},
 	{name: "sort duplicate key", pipeline: bson.A{bD(bE("$sort", bD(bE("a", int32(1)), bE("a", int32(-1)))))}, evidenceCase: surface.EvidenceCaseSortDuplicateKey, expectedCode: mongoerr.CodeSortKeyDuplicate, evidence: []surfaceRef{{surface.FamilyStage, "$sort", "duplicate sort key"}}},
+	{name: "project expression-looking subprojection", pipeline: bson.A{bD(bE("$project", bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("b", int32(1)))))))}, evidenceCase: surface.EvidenceCaseProjectExpressionLookingSubprojection, expectedCode: mongoerr.CodeFieldPathDollar, evidence: []surfaceRef{{surface.FamilyStage, "$project", "expression-looking subprojection"}}},
 }
 
 func addStageParseErrorEvidence(m map[string][]string) {

@@ -157,26 +157,27 @@ func (r EvidenceRunner) Valid() bool {
 type EvidenceCase string
 
 const (
-	EvidenceCaseAbsent                           EvidenceCase = "absent"
-	EvidenceCaseEmpty                            EvidenceCase = "empty"
-	EvidenceCaseWithDocs                         EvidenceCase = "withDocs"
-	EvidenceCaseDropDatabaseSingleCollection     EvidenceCase = "dropDatabaseSingleCollection"
-	EvidenceCaseDropDatabaseMultipleCollections  EvidenceCase = "dropDatabaseMultipleCollections"
-	EvidenceCaseDropDatabaseAbsent               EvidenceCase = "dropDatabaseAbsent"
-	EvidenceCaseDropDatabaseRedrop               EvidenceCase = "dropDatabaseRedrop"
-	EvidenceCaseSortEmptySpec                    EvidenceCase = "sortEmptySpec"
-	EvidenceCaseSortDuplicateKey                 EvidenceCase = "sortDuplicateKey"
-	EvidenceCaseListCollectionsFull              EvidenceCase = "listCollectionsFull"
-	EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
-	EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
-	EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
-	EvidenceCaseListDatabasesNameOnly            EvidenceCase = "listDatabasesNameOnly"
-	EvidenceCaseListDatabasesFull                EvidenceCase = "listDatabasesFull"
-	EvidenceCaseMetaNonString                    EvidenceCase = "metaNonString"
-	EvidenceCaseMetaUnknownName                  EvidenceCase = "metaUnknownName"
-	EvidenceCaseMetaScoreFeatureFlag             EvidenceCase = "metaScoreFeatureFlag"
-	EvidenceCaseMetaScoreDetailsFeatureFlag      EvidenceCase = "metaScoreDetailsFeatureFlag"
-	EvidenceCaseRenameStateMatrix                EvidenceCase = "renameStateMatrix"
+	EvidenceCaseAbsent                                EvidenceCase = "absent"
+	EvidenceCaseEmpty                                 EvidenceCase = "empty"
+	EvidenceCaseWithDocs                              EvidenceCase = "withDocs"
+	EvidenceCaseDropDatabaseSingleCollection          EvidenceCase = "dropDatabaseSingleCollection"
+	EvidenceCaseDropDatabaseMultipleCollections       EvidenceCase = "dropDatabaseMultipleCollections"
+	EvidenceCaseDropDatabaseAbsent                    EvidenceCase = "dropDatabaseAbsent"
+	EvidenceCaseDropDatabaseRedrop                    EvidenceCase = "dropDatabaseRedrop"
+	EvidenceCaseSortEmptySpec                         EvidenceCase = "sortEmptySpec"
+	EvidenceCaseSortDuplicateKey                      EvidenceCase = "sortDuplicateKey"
+	EvidenceCaseProjectExpressionLookingSubprojection EvidenceCase = "projectExpressionLookingSubprojection"
+	EvidenceCaseListCollectionsFull                   EvidenceCase = "listCollectionsFull"
+	EvidenceCaseListCollectionsNameOnly               EvidenceCase = "listCollectionsNameOnly"
+	EvidenceCaseListCollectionsNameFilter             EvidenceCase = "listCollectionsNameFilter"
+	EvidenceCaseListCollectionsNameFilterNoMatch      EvidenceCase = "listCollectionsNameFilterNoMatch"
+	EvidenceCaseListDatabasesNameOnly                 EvidenceCase = "listDatabasesNameOnly"
+	EvidenceCaseListDatabasesFull                     EvidenceCase = "listDatabasesFull"
+	EvidenceCaseMetaNonString                         EvidenceCase = "metaNonString"
+	EvidenceCaseMetaUnknownName                       EvidenceCase = "metaUnknownName"
+	EvidenceCaseMetaScoreFeatureFlag                  EvidenceCase = "metaScoreFeatureFlag"
+	EvidenceCaseMetaScoreDetailsFeatureFlag           EvidenceCase = "metaScoreDetailsFeatureFlag"
+	EvidenceCaseRenameStateMatrix                     EvidenceCase = "renameStateMatrix"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
@@ -185,7 +186,7 @@ func (c EvidenceCase) Valid() bool {
 	case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs,
 		EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
 		EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop,
-		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey,
+		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
@@ -229,7 +230,7 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 	switch r {
 	case EvidenceStageParseError:
 		switch c {
-		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey:
+		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection:
 			return true
 		default:
 			return false
