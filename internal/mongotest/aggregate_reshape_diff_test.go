@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -79,33 +80,48 @@ func TestDiffAggregateRapid(t *testing.T) {
 	})
 }
 
-func TestDiffAggregateSortValidation(t *testing.T) {
+func TestDiffStageParseErrorSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-
-	for _, tc := range []struct {
-		name     string
-		pipeline bson.A
-		code     mongoerr.Code
-	}{
-		{"empty", bson.A{bD(bE("$sort", bD()))}, mongoerr.CodeSortStageEmpty},
-		{"duplicate", bson.A{bD(bE("$sort", bD(bE("a", int32(1)), bE("a", int32(-1)))))}, mongoerr.CodeSortKeyDuplicate},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := bD(bE("aggregate", coll), bE("pipeline", tc.pipeline), bE("cursor", bD()))
-			oracle := runAggregate(t, b.oracle, cmd)
-			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, byteExactSpec())
-			for _, res := range []struct {
-				backend string
-				got     findResult
-			}{{"oracle", oracle}, {"moncko", moncko}} {
-				if !res.got.failed || res.got.code != int32(tc.code) {
-					t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, tc.code)
-				}
+	payloads := stageParseErrorPayloadsBySurface()
+	for _, row := range stageParseErrorSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing stage parse error payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runStageParseErrorPayload(t, b, row, payload)
+				})
 			}
 		})
+	}
+}
+
+func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee, payload stageParseErrorPayload) {
+	t.Helper()
+	expectedCode, ok := stageParseErrorExpectedCode(row)
+	if !ok {
+		t.Fatalf("%s: missing expected code", describeSurface(row))
+	}
+	coll := freshColl()
+	defer dropColl(b, coll)
+	cmd := bD(bE("aggregate", coll), bE("pipeline", payload.pipeline), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	compareResults(t, oracle, moncko, byteExactSpec())
+	if !oracle.failed || !moncko.failed {
+		t.Fatalf("%s succeeded; expected both backends to reject (oracle failed=%v moncko failed=%v)", payload.label, oracle.failed, moncko.failed)
+	}
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracle}, {"moncko", moncko}} {
+		if res.got.code != int32(expectedCode) {
+			t.Fatalf("%s %s code=%d, want %d", payload.label, res.backend, res.got.code, expectedCode)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/greatliontech/moncko/internal/command"
 	"github.com/greatliontech/moncko/internal/expr"
+	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/pipeline"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/surface"
@@ -138,6 +139,36 @@ func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range stageParseErrorSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	payloadsByKey := stageParseErrorPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("stage parse error payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty stage parse error payload list", describeSurface(row))
+		}
+		if _, ok := stageParseErrorExpectedCode(row); !ok {
+			t.Fatalf("%s: missing stage parse expected code", describeSurface(row))
+		}
+		for _, payload := range payloads {
+			if payload.label == "" || len(payload.pipeline) == 0 {
+				t.Fatalf("%s: incomplete stage parse error payload %#v", describeSurface(row), payload)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing stage parse error payload", describeSurface(row))
+		}
+	}
+}
+
 func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range cursorBatchSurfaceGuarantees() {
@@ -252,6 +283,46 @@ func commandErrorSurfaceGuarantees() []surface.Guarantee {
 	return rows
 }
 
+func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if isStageParseErrorSurface(row) {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
+	return rows
+}
+
+func isStageParseErrorSurface(row surface.Guarantee) bool {
+	if row.Atom.Family != surface.FamilyStage || row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementParseTime {
+		return false
+	}
+	switch row.Atom.Name {
+	case "$sort":
+		_, ok := stageParseErrorExpectedCode(row)
+		return ok
+	default:
+		return false
+	}
+}
+
+func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	if row.Atom.Family != surface.FamilyStage {
+		return 0, false
+	}
+	switch row.Atom.Name {
+	case "$sort":
+		switch row.Region {
+		case "empty sort spec":
+			return mongoerr.CodeSortStageEmpty, true
+		case "duplicate sort key":
+			return mongoerr.CodeSortKeyDuplicate, true
+		}
+	}
+	return 0, false
+}
+
 func cursorBatchSurfaceGuarantees() []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, row := range allSurfaceGuarantees() {
@@ -271,6 +342,7 @@ func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
+	addStageParseErrorEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
 	return m
