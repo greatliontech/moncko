@@ -57,9 +57,8 @@ it stays package-local, typed, and minimal.
 
 A recognized surface is not one behavioral guarantee. Some rapid differentials deliberately use a narrow
 input envelope because that envelope is byte-faithful, while the rest of the MongoDB-valid input space is
-covered by a weaker but still explicit projection, a fail-loud fixture, an error-code comparison, or a
-tracked deferral. The registry shape must represent that directly instead of treating a surface atom as a
-single status bit.
+covered by a weaker but still explicit projection, a fail-loud fixture, or an error-code comparison. The
+registry shape must represent that directly instead of treating a surface atom as a single status bit.
 
 The useful unit is:
 
@@ -79,8 +78,110 @@ Examples:
 
 The registry-ledger meta-test should therefore require either a whole-surface guarantee row or explicit
 partition rows whose complement is accounted for. Narrow byte-faithful generators are acceptable only when
-the excluded complement is visible and claimed as another guarantee, fail-loud, oracle error, or filed
-deferral.
+the excluded complement is visible and claimed as another executable guarantee: parity under another
+compare mode, fail-loud, or error-code parity.
+
+## Pressure-test result
+
+The registry axis is not only `family`. The unit that must be covered is the product of several axes:
+
+```text
+surface family x atom x input region x expectation x compare mode x oracle reachability x error placement x evidence
+```
+
+Where:
+
+| Axis | Examples | Why it matters |
+|---|---|---|
+| Family | command, option, nested write option, query path op, query pathless op, expression, pipeline stage, index spec field, index key kind, external engine | The same spelling can mean different things in different families, e.g. `expr:$sum`, group accumulator `$sum`, and window `$sum` |
+| Atom | `command:serverStatus`, `option:find.collation`, `query-path:$geoWithin`, `expr:$function`, `stage:$geoNear`, `index-key:text` | Atoms bind to production recognition seams |
+| Input region | `int/long/double`, `decimal`, `decimal+int/long`, `with collation`, `in $facet`, `update pipeline`, `standalone oracle` | One atom can have multiple behavioral guarantees |
+| Expectation | oracle OK + moncko OK, oracle OK + moncko 115, same error code | A surface row is an executable guarantee claim, not just a recognized-name entry |
+| Compare mode | `byteExact`, `logicalOrdered`, `logicalSet`, `boundedDoubleApprox`, `errorCode`, `oracleOKMonckoUnsupported` | Narrow byte-faithful tests must have visible complement rows |
+| Oracle reachability | standalone OK, standalone rejects, separate oracle config required | The pinned standalone oracle bounds this ledger; a replica-set/auth/sharded oracle is a separate ledger/suite, not a placeholder row |
+| Error placement | command error, write error, parse-time, eval-time, lite-parse, facet/update placement error | Moving a row across placement can change behavior even when the code is the same |
+| Evidence | conformance fixture, rapid test, unit/meta-test | Every guarantee claim needs executable evidence |
+| Implementation note | optional `docs/issues/<file>.md` | Tracks why the current executable guarantee is fail-loud or weaker than byte-exact; it is not a guarantee row |
+
+This means the production registry and conformance ledger are related but not identical:
+
+- Owning production packages expose atoms and static classification next to the dispatch/parser seam.
+- `internal/mongotest` owns guarantee rows, oracle fixtures, compare modes, and evidence labels.
+- A row key is `(atom, region)`, not only `atom`.
+- A meta-test rejects duplicate rows and requires every claimed fail-loud atom to have either an
+  `oracleOKMonckoUnsupported` fixture or a same-code standalone oracle rejection row.
+- Parser/dispatch registries can land as metadata first; replacing parser switches is a later step only
+  where it makes the production code simpler.
+
+## Family pressure-test findings
+
+| Family | Current seam | Registry pressure-test outcome |
+|---|---|---|
+| Command dispatch | `internal/command/command.go` `commands` map | Fits a package-local `commandSpec` slice that can build the dispatch map and expose command atoms; validate duplicate/lowercase names at build time |
+| Command options | `findFields`, `aggregateFields`, handler-local `rejectUnsupportedOptions` calls | Needs option atoms with states such as parsed, accepted/ignored, and unsupported; do not fold generic args into every command |
+| Nested write options | `updateStatementFields`, `deleteStatementFields`, statement parser checks | Fits nested atoms like `option:update.updates[].collation`, but must preserve error precedence such as `multi + sort` producing `FailedToParse` before loud unsupported |
+| Query operators | `parsePathOp`, `parsePathless`, source catalogue tests | Fits `query-path` and `query-pathless` atom families; `$regex`/`$options` pairing and `$expr` seam need explicit special statuses |
+| Expressions | `parseExprOp` switch plus `unimplementedExprOps` | Fits expression atoms, but guarantees need regions because parse-time implemented ops can still be runtime fail-loud for decimal inputs |
+| Pipeline stages | `implementedStages`, `knownStages`, placement maps | Fits stage atoms with flags for implemented, known-unimplemented, facet-disallowed, write-stage, collectionless source, and update-allowed; preserve unknown vs unimplemented vs placement errors |
+| Index spec / key kinds | `parseIndexSpec`, text key detection, unsupported index options | Fits index-field and index-key atoms; keep parsing/emitted-document ordering bespoke to avoid changing index reply parity |
+| Guarantee ledger | `internal/mongotest/*_diff_test.go`, compare helpers, fail-loud fixtures | Ledger lives in conformance code and points at test evidence; it models guarantee rows and complement accounting rather than production dispatch |
+
+## Shape decision
+
+The smallest shape that survives the full matrix is:
+
+```text
+Atom:       family + name + optional owner/context
+Region:     named input/context partition
+Expectation: parity | fail-loud | error-code
+Compare:    byteExact | logicalOrdered | logicalSet | boundedDoubleApprox | errorCode | oracleOKMonckoUnsupported
+Oracle:     standaloneOK | standaloneRejects
+Placement:  commandError | writeError | parseTime | evalTime | liteParse | containerRestriction
+Evidence:   test/fixture label
+Note:       optional docs/issues/<file>.md rationale for current non-byte/non-parity implementation state
+```
+
+`deferred` is not part of this guarantee model. It is an implementation-tracking state in issue docs. A
+row in the test ledger always states the current executable guarantee and the compare mode under which the
+test passes. If an implementation issue exists, it is a note attached to that row, not the row's
+expectation or comparison. Likewise, an unprobed region is not a ledger row; either probe it and encode the
+resulting executable guarantee, or keep it as an implementation/internal issue until it can be probed.
+
+The shape covers mixed ranges by using multiple rows for the same atom, each with a named region. For
+example:
+
+| Atom | Region | Expectation | Compare | Evidence |
+|---|---|---|---|---|
+| `expr:$exp` | `int/long/double` | parity | `boundedDoubleApprox` | `TestDiffMathRapid` |
+| `expr:$exp` | `decimal` | fail-loud | `oracleOKMonckoUnsupported` | decimal math fail-loud fixture; note `decimal-math-ops.md` |
+| decimal arithmetic | `decimal+int/long` | parity | `byteExact` | `TestDiffDecimalArithBytesRapid` |
+| decimal arithmetic | `decimal+double value` | parity | `logicalOrdered` | `TestDiffArithmeticRapid`; note `decimal-update-bytes.md` for the non-byte representation boundary |
+
+Rows for one atom must be either a whole-surface row or a set of explicit regions whose complement is
+accounted for by another row. That is how a byte-faithful rapid test can stay narrow without silently
+claiming the full MongoDB-valid range.
+
+The shape deliberately avoids global mutable registration. Package-local registries own atoms; explicit
+aggregation in tests owns coverage.
+
+## Implementation checklist from pressure test
+
+- [ ] Define minimal data-only atom and guarantee-row types; keep evidence/test semantics out of
+  production packages.
+- [ ] Add package-local command atoms for dispatch, plus option/nested-option/index atoms where the
+  existing lists already exist.
+- [ ] Add query path/pathless atom views without replacing parser switches in the first cut.
+- [ ] Add expression atom views and guarantee regions for known partitioned math/decimal cases.
+- [ ] Add pipeline stage atom views for recognition and placement flags without replacing stage parser
+  switches in the first cut.
+- [ ] Move fail-loud fixtures into ledger rows keyed by `(atom, region)`, preserving current executable
+  fixtures.
+- [ ] Add a hermetic meta-test for duplicate rows, missing fail-loud fixtures or same-code oracle
+  rejection rows, and bounded compare path constraints.
+- [ ] Keep byte-faithful sibling tests and add explicit complement rows instead of widening their input
+  envelopes beyond the byte-faithful region.
+- [ ] After registry-backed meta-tests pass, delete or retarget this issue doc by promoting the rationale
+  into the kept-current testing/surface docs.
 
 ## Immediate approximate-compare hardening
 
