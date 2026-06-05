@@ -47,7 +47,8 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
   separate validation registry.
 - [x] Continue collapsing duplicate aggregation/update-pipeline behavior at parse/bind boundaries when
   the same stage semantics are consumed by both paths.
-- [ ] Keep window/group/densify helpers local unless a cross-stage abstraction has repeated real users.
+- [x] Keep window/group/densify helpers local unless a cross-stage abstraction has repeated real users;
+  survey found existing narrow reuse at accumulator/parser seams, not a new extraction target.
 
 ## Guardrails
 
