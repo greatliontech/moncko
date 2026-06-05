@@ -346,6 +346,53 @@ func TestListCollectionsReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestRenameCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range renameCommandReplySurfaceGuarantees() {
+		if !isRenameCommandReplySurface(row) {
+			t.Fatalf("%s: incompatible rename command reply evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := renameCommandReplyPayloadsBySurface()
+	expectedStates := renameCommandReplyExpectedStates()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("rename command reply payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty rename command reply payload list", describeSurface(row))
+		}
+		if _, ok := renameCommandReplyExpectedCases(row); !ok {
+			t.Fatalf("%s: missing rename command reply case contract", describeSurface(row))
+		}
+		seenStates := map[renameCommandReplyState]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" {
+				t.Fatalf("%s: incomplete rename command reply payload %#v", describeSurface(row), payload)
+			}
+			if !expectedStates[payload.state] {
+				t.Fatalf("%s: unexpected rename command reply state %#v", describeSurface(row), payload.state)
+			}
+			if seenStates[payload.state] {
+				t.Fatalf("%s: duplicate rename command reply state %#v", describeSurface(row), payload.state)
+			}
+			seenStates[payload.state] = true
+		}
+		for state := range expectedStates {
+			if !seenStates[state] {
+				t.Fatalf("%s: missing rename command reply state %#v", describeSurface(row), state)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing rename command reply payload", describeSurface(row))
+		}
+	}
+}
+
 func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range cursorBatchSurfaceGuarantees() {
@@ -507,6 +554,10 @@ func listCollectionsReplySurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceListCollectionsReply)
 }
 
+func renameCommandReplySurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceRenameCommandReply)
+}
+
 func isCreateCommandReplySurface(row surface.Guarantee) bool {
 	return row.Evidence.Runner == surface.EvidenceCreateCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "create" && row.Region == "target states byte-exact ok reply" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
 }
@@ -569,6 +620,44 @@ func listCollectionsReplyExpectedCases(row surface.Guarantee) (map[surface.Evide
 	return want, true
 }
 
+func isRenameCommandReplySurface(row surface.Guarantee) bool {
+	return row.Evidence.Runner == surface.EvidenceRenameCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "renamecollection" && row.Region == "state matrix ok/code reply and byte-exact post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
+}
+
+func renameCommandReplyExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if !isRenameCommandReplySurface(row) {
+		return nil, false
+	}
+	want := map[surface.EvidenceCase]bool{surface.EvidenceCaseRenameStateMatrix: true}
+	got := evidenceCaseSet(row.Evidence.Cases)
+	if len(row.Evidence.Cases) != len(want) {
+		return nil, false
+	}
+	for evidenceCase := range want {
+		if !got[evidenceCase] {
+			return nil, false
+		}
+	}
+	return want, true
+}
+
+func renameCommandReplyExpectedStates() map[renameCommandReplyState]bool {
+	states := map[renameCommandReplyState]bool{}
+	for _, srcExists := range []bool{false, true} {
+		for _, dstExists := range []bool{false, true} {
+			for _, sameNS := range []bool{false, true} {
+				for _, dropTarget := range []bool{false, true} {
+					if sameNS && dstExists != srcExists {
+						continue
+					}
+					states[renameCommandReplyState{srcExists: srcExists, dstExists: dstExists, sameNS: sameNS, dropTarget: dropTarget}] = true
+				}
+			}
+		}
+	}
+	return states
+}
+
 func cursorBatchSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCursorBatch)
 }
@@ -585,6 +674,7 @@ func surfaceEvidence() map[string][]string {
 	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
 	addListCollectionsReplyEvidence(m)
+	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
 	return m

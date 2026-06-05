@@ -155,7 +155,7 @@ var commandSpecs = []commandSpec{
 	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
 	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
 	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
-	strictSpec("renamecollection", (*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID")),
+	strictSpec("renamecollection", (*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID"), renameCommandReplyParity()),
 	lenientSpec("collmod", (*Dispatcher).collMod, failLoud(surface.FamilyCommand, "collMod", "recognized collection command")),
 	lenientSpec("converttocapped", (*Dispatcher).convertToCapped, failLoud(surface.FamilyCommand, "convertToCapped", "recognized collection command")),
 	lenientSpec("reindex", (*Dispatcher).reIndex),
@@ -355,6 +355,20 @@ func listCollectionsReplyParity() surface.Guarantee {
 				surface.EvidenceCaseListCollectionsNameFilter,
 				surface.EvidenceCaseListCollectionsNameFilterNoMatch,
 			},
+		},
+	}
+}
+
+func renameCommandReplyParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "state matrix ok/code reply and byte-exact post-state",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareByteExact,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceRenameCommandReply,
+			Cases:  []surface.EvidenceCase{surface.EvidenceCaseRenameStateMatrix},
 		},
 	}
 }

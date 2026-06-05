@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -419,72 +418,77 @@ func TestDiffLenientUnknownField(t *testing.T) {
 	}
 }
 
-// TestDiffRename enumerates renameCollection over the FULL cross-product of the state dimensions
-// mongod's command branches on — srcExists × dstExists × sameNs × dropTarget — rather than hand-picked
-// examples. The dimensions are grounded in rename_collection{_cmd}.cpp's validation order: the command
-// handler rejects sameNs (rename-to-self) with IllegalOperation 20 BEFORE the catalog source-existence
-// check (26), then target-exists-without-dropTarget is NamespaceExists 48, and dropTarget replaces.
-// Crossing sameNs as a dimension is exactly what makes the rename-to-self case impossible to forget. For
-// each combination both backends must agree on the reply (ok/code) and on the resulting documents in
-// both namespaces. It is an admin command whose arguments are full namespaces.
-func TestDiffRename(t *testing.T) {
+func TestDiffRenameCommandReplySurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	admin := func(c *mongo.Client, cmd bson.D) (int32, bool) {
-		err := c.Database("admin").RunCommand(ctx, cmd).Err()
-		if err == nil {
-			return 0, true
-		}
+	payloads := renameCommandReplyPayloadsBySurface()
+	for _, row := range renameCommandReplySurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing rename command reply payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runRenameCommandReplyPayload(t, b, ctx, byID, row, payload)
+				})
+			}
+		})
+	}
+}
+
+func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context, byID *options.FindOptionsBuilder, row surface.Guarantee, payload renameCommandReplyPayload) {
+	t.Helper()
+	if !isRenameCommandReplySurface(row) {
+		t.Fatalf("%s: incompatible rename command reply row", describeSurface(row))
+	}
+	src := freshColl()
+	dst := src
+	if !payload.state.sameNS {
+		dst = freshColl()
+	}
+	defer dropColl(b, src)
+	if !payload.state.sameNS {
+		defer dropColl(b, dst)
+	}
+	if payload.state.srcExists {
+		insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
+	}
+	if payload.state.dstExists && !payload.state.sameNS {
+		insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
+	}
+	cmd := bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", payload.state.dropTarget))
+	o, oc, ook := runAdminCommandReply(t, b.oracle, ctx, cmd)
+	m, mc, mok := runAdminCommandReply(t, b.moncko, ctx, cmd)
+	if ook != mok || oc != mc {
+		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
+		return
+	}
+	if ook && !bytes.Equal(o, m) {
+		t.Errorf("%s reply differs: oracle=%s moncko=%s", payload.label, o.String(), m.String())
+	}
+	compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), byteExactSpec())
+	if !payload.state.sameNS {
+		compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), byteExactSpec())
+	}
+}
+
+func runAdminCommandReply(t failer, c *mongo.Client, ctx context.Context, cmd bson.D) (bson.Raw, int32, bool) {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("admin").RunCommand(ctx, cmd).Raw()
+	if err != nil {
 		var ce mongo.CommandError
 		if errors.As(err, &ce) {
-			return ce.Code, false
+			return nil, ce.Code, false
 		}
-		t.Fatalf("rename: %v", err)
-		return 0, false
+		fatalOp(t, "admin command", err)
+		return nil, 0, false
 	}
-
-	for _, srcExists := range []bool{false, true} {
-		for _, dstExists := range []bool{false, true} {
-			for _, sameNs := range []bool{false, true} {
-				for _, dropTarget := range []bool{false, true} {
-					// sameNs collapses dst into src (one collection), so dstExists must equal srcExists;
-					// skip the contradictory setups rather than build an impossible state.
-					if sameNs && dstExists != srcExists {
-						continue
-					}
-					name := fmt.Sprintf("src=%v/dst=%v/same=%v/drop=%v", srcExists, dstExists, sameNs, dropTarget)
-					t.Run(name, func(t *testing.T) {
-						src := freshColl()
-						dst := src
-						if !sameNs {
-							dst = freshColl()
-						}
-						defer dropColl(b, src)
-						defer dropColl(b, dst)
-						if srcExists {
-							insertBoth(t, b, src, []bson.Raw{vdoc(1, value.Int32(1))})
-						}
-						if dstExists && !sameNs {
-							insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
-						}
-						cmd := bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", dropTarget))
-						oc, ook := admin(b.oracle, cmd)
-						mc, mok := admin(b.moncko, cmd)
-						if ook != mok || oc != mc {
-							t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", name, ook, oc, mok, mc)
-						}
-						// The resulting documents in both namespaces must match regardless of outcome (a moved/
-						// replaced target, or both namespaces untouched after a rejected rename).
-						compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), byteExactSpec())
-						if !sameNs {
-							compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), byteExactSpec())
-						}
-					})
-				}
-			}
-		}
-	}
+	return res, 0, true
 }
 
 // TestDiffDropDatabase: dropDatabase removes a database (its reply, and the absence of every

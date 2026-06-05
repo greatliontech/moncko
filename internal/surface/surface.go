@@ -130,6 +130,7 @@ const (
 	EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
 	EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
 	EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+	EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
 	EvidenceExprParity           EvidenceRunner = "exprParity"
 )
 
@@ -137,7 +138,8 @@ const (
 func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
-		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceExprParity:
+		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply,
+		EvidenceRenameCommandReply, EvidenceExprParity:
 		return true
 	default:
 		return false
@@ -158,6 +160,7 @@ const (
 	EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
 	EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
 	EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
+	EvidenceCaseRenameStateMatrix                EvidenceCase = "renameStateMatrix"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
@@ -166,7 +169,8 @@ func (c EvidenceCase) Valid() bool {
 	case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs,
 		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
-		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch:
+		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
+		EvidenceCaseRenameStateMatrix:
 		return true
 	default:
 		return false
@@ -193,7 +197,7 @@ func (e Evidence) Valid() bool {
 		seen[c] = true
 	}
 	switch e.Runner {
-	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply:
+	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceRenameCommandReply:
 		return len(e.Cases) > 0
 	default:
 		return len(e.Cases) == 0
@@ -224,6 +228,8 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 		default:
 			return false
 		}
+	case EvidenceRenameCommandReply:
+		return c == EvidenceCaseRenameStateMatrix
 	default:
 		return false
 	}

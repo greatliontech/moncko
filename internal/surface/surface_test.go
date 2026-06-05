@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceRenameCommandReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -83,7 +83,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence runner reported valid")
 	}
 
-	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch} {
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseRenameStateMatrix} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
 		}
@@ -118,6 +118,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
 		t.Fatal("listCollections reply accepted target-state evidence case")
+	}
+	if !(Evidence{Runner: EvidenceRenameCommandReply, Cases: []EvidenceCase{EvidenceCaseRenameStateMatrix}}).Valid() {
+		t.Fatal("rename command reply rejected state-matrix evidence case")
+	}
+	if (Evidence{Runner: EvidenceRenameCommandReply, Cases: []EvidenceCase{EvidenceCaseListCollectionsFull}}).Valid() {
+		t.Fatal("rename command reply accepted listCollections evidence case")
 	}
 	if (Evidence{Runner: EvidenceStageParseError, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec, EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("duplicate evidence case reported valid")

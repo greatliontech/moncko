@@ -101,6 +101,7 @@ const (
     EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
     EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
     EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+    EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
     EvidenceExprParity           EvidenceRunner = "exprParity"
 )
 
@@ -114,6 +115,7 @@ const (
     EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
     EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
     EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
+    EvidenceCaseRenameStateMatrix                EvidenceCase = "renameStateMatrix"
 )
 ```
 
