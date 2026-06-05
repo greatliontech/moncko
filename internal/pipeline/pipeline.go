@@ -596,6 +596,18 @@ var facetDisallowed = map[string]bool{
 	"$planCacheStats": true, "$currentOp": true, "$geoNear": true, "$documents": true,
 	"$changeStream": true, "$listSessions": true, "$listLocalSessions": true, "$listCatalog": true,
 	"$queryStats": true, "$listSampledQueries": true, "$listSearchIndexes": true, "$vectorSearch": true,
+	"$changeStreamSplitLargeEvent": true, "$operationMetrics": true, "$querySettings": true,
+	"$search": true, "$searchBeta": true,
+	"$_internalAllCollectionStats": true, "$_internalApplyOplogUpdate": true,
+	"$_internalChangeStreamAddPostImage": true, "$_internalChangeStreamAddPreImage": true,
+	"$_internalChangeStreamCheckInvalidate": true, "$_internalChangeStreamCheckResumability": true,
+	"$_internalChangeStreamCheckTopologyChange": true, "$_internalChangeStreamHandleTopologyChange": true,
+	"$_internalChangeStreamOplogMatch": true, "$_internalChangeStreamTransform": true,
+	"$_internalChangeStreamUnwindTransaction": true, "$_internalConvertBucketIndexStats": true,
+	"$_internalFindAndModifyImageLookup": true, "$_internalListCollections": true,
+	"$_internalSearchIdLookup": true, "$_internalSearchMongotRemote": true,
+	"$_internalShardServerInfo": true, "$_internalUnpackBucket": true, "$_unpackBucket": true,
+	"$queue": true, "$setVariableFromSubPipeline": true,
 }
 
 func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
@@ -2052,8 +2064,23 @@ func isOperatorDoc(rv bson.RawValue) bool {
 // loud-fails CommandNotSupported, distinct from mongod's 16436 for an unregistered name). The
 // implemented stages ($match/$sort/$limit/$skip/$count) are handled above and are not listed here.
 var knownStages = map[string]bool{
-	"$collStats": true, "$indexStats": true,
-	"$listCatalog": true, "$listSessions": true, "$listLocalSessions": true, "$planCacheStats": true,
-	"$currentOp": true, "$geoNear": true, "$search": true, "$searchMeta": true, "$vectorSearch": true,
-	"$listSearchIndexes": true, "$changeStream": true, "$queryStats": true, "$indexes": true,
+	"$changeStream": true, "$changeStreamSplitLargeEvent": true, "$collStats": true, "$currentOp": true,
+	"$geoNear": true, "$indexStats": true, "$indexes": true, "$listCatalog": true,
+	"$listClusterCatalog": true, "$listLocalSessions": true, "$listSampledQueries": true,
+	"$listSearchIndexes": true, "$listSessions": true, "$operationMetrics": true, "$planCacheStats": true,
+	"$querySettings": true, "$queryStats": true, "$rankFusion": true, "$search": true, "$searchBeta": true,
+	"$searchMeta": true, "$shardedDataDistribution": true, "$vectorSearch": true,
+	"$_internalAllCollectionStats": true, "$_internalApplyOplogUpdate": true, "$_internalBoundedSort": true,
+	"$_internalChangeStreamAddPostImage": true, "$_internalChangeStreamAddPreImage": true,
+	"$_internalChangeStreamCheckInvalidate": true, "$_internalChangeStreamCheckResumability": true,
+	"$_internalChangeStreamCheckTopologyChange": true, "$_internalChangeStreamHandleTopologyChange": true,
+	"$_internalChangeStreamOplogMatch": true, "$_internalChangeStreamTransform": true,
+	"$_internalChangeStreamUnwindTransaction": true, "$_internalComputeGeoNearDistance": true,
+	"$_internalConvertBucketIndexStats": true, "$_internalDensify": true,
+	"$_internalFindAndModifyImageLookup": true, "$_internalInhibitOptimization": true,
+	"$_internalListCollections": true, "$_internalProjection": true, "$_internalReplaceRoot": true,
+	"$_internalSearchIdLookup": true, "$_internalSearchMongotRemote": true, "$_internalSetWindowFields": true,
+	"$_internalShardServerInfo": true, "$_internalShredDocuments": true, "$_internalSplitPipeline": true,
+	"$_internalStreamingGroup": true, "$_internalUnpackBucket": true, "$_unpackBucket": true,
+	"$queue": true, "$setMetadata": true, "$setVariableFromSubPipeline": true,
 }

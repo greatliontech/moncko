@@ -212,7 +212,14 @@ func parsePathOp(op, path string, rv bson.RawValue) (MatchExpr, error) {
 		return parseRegex(path, rv, bson.RawValue{}) // a lone $regex; $regex+$options is paired in parseSub
 	case "$options":
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "$options needs a $regex")
-	case "$geoWithin", "$geoIntersects", "$near", "$nearSphere":
+	case "$geoWithin", "$geoIntersects", "$geoNear", "$near", "$nearSphere", "$within",
+		"$_internalEqHash", "$_internalExprEq", "$_internalExprGt", "$_internalExprGte",
+		"$_internalExprLt", "$_internalExprLte", "$_internalSchemaAllElemMatchFromIndex",
+		"$_internalSchemaBinDataEncryptedType", "$_internalSchemaBinDataSubType",
+		"$_internalSchemaEq", "$_internalSchemaFmod", "$_internalSchemaMatchArrayIndex",
+		"$_internalSchemaMaxItems", "$_internalSchemaMaxLength", "$_internalSchemaMinItems",
+		"$_internalSchemaMinLength", "$_internalSchemaObjectMatch", "$_internalSchemaType",
+		"$_internalSchemaUniqueItems":
 		return nil, mongoerr.Unimplemented(op)
 	default:
 		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown operator: %s", op)
@@ -343,7 +350,10 @@ func parsePathless(op string, rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (
 			return nil, err
 		}
 		return &exprMatch{e: e, vars: vars, sbeExpr: sbeExpr}, nil
-	case "$where", "$text", "$jsonSchema":
+	case "$alwaysFalse", "$alwaysTrue", "$sampleRate", "$where", "$text", "$jsonSchema",
+		"$db", "$id", "$ref", "$_internalBucketGeoWithin", "$_internalPath",
+		"$_internalSchemaAllowedProperties", "$_internalSchemaCond", "$_internalSchemaMaxProperties",
+		"$_internalSchemaMinProperties", "$_internalSchemaRootDocEq", "$_internalSchemaXor":
 		return nil, mongoerr.Unimplemented(op)
 	default:
 		return nil, mongoerr.Newf(mongoerr.CodeBadValue, "unknown top level operator: %s", op)

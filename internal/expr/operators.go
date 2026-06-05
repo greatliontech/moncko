@@ -1009,9 +1009,26 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 
 // unimplementedExprOps is every aggregation-expression operator the r8.0.23 source registers that M.3
 // does not yet implement (names without the '$'). Recognized → loud Unimplemented, so an unknown name
-// (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set;
-// $_internal* are excluded.
+// (168) stays distinct from a known-but-pending one. Generated from the REGISTER_*_EXPRESSION set.
 var unimplementedExprOps = map[string]bool{
-	"dateFromString": true,
-	"function":       true,
+	"_internalFindAllValuesAtPath": true,
+	"_internalFleBetween":          true,
+	"_internalFleEq":               true,
+	"_internalJsEmit":              true,
+	"_internalKeyStringValue":      true,
+	"_internalSortKey":             true,
+	"avg":                          true,
+	"dateFromString":               true,
+	"firstN":                       true,
+	"function":                     true,
+	"lastN":                        true,
+	"max":                          true,
+	"maxN":                         true,
+	"median":                       true,
+	"min":                          true,
+	"minN":                         true,
+	"percentile":                   true,
+	"stdDevPop":                    true,
+	"stdDevSamp":                   true,
+	"sum":                          true,
 }

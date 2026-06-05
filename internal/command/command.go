@@ -74,6 +74,32 @@ func lenientCommand(h handlerFunc) handlerFunc {
 	}
 }
 
+var findFields = newFieldSet("filter", "projection", "sort", "hint", "querySettings", "collation", "skip",
+	"limit", "batchSize", "singleBatch", "allowDiskUse", "min", "max", "returnKey", "showRecordId",
+	"$queryOptions", "tailable", "oplogReplay", "noCursorTimeout", "awaitData", "allowPartialResults",
+	"let", "term", "readOnce", "allowSpeculativeMajorityRead", "$_requestResumeToken", "$_resumeAfter",
+	"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
+	"mirrored", "sampleId", "includeQueryStatsMetrics")
+
+var getMoreFields = newFieldSet("collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")
+
+var countFields = newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId")
+
+var aggregateFields = newFieldSet("pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation", "readConcern", "collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions", "collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken", "useNewUpsert", "includeQueryStatsMetrics")
+
+var insertFields = newFieldSet("documents", "bypassDocumentValidation", "ordered", "stmtIds",
+	"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
+
+var updateFields = newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
+	"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
+
+var deleteFields = newFieldSet("deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds",
+	"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
+
+var findAndModifyFields = newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
+	"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
+	"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID")
+
 // commands is the dispatch table: each recognized command (lower-cased wire name) → its handler method
 // with the relevant validation envelope. A name absent here is not a real MongoDB command (CommandNotFound).
 // Implemented handlers are in this file; the rest are in unimplemented.go and return
@@ -88,31 +114,21 @@ var commands = map[string]handlerFunc{
 	"buildinfo":   lenientCommand((*Dispatcher).buildInfo), // no IDL
 
 	// reads + cursors
-	"find": strictCommand((*Dispatcher).find, newFieldSet("filter", "projection", "sort", "hint", "querySettings", "collation", "skip",
-		"limit", "batchSize", "singleBatch", "allowDiskUse", "min", "max", "returnKey", "showRecordId",
-		"$queryOptions", "tailable", "oplogReplay", "noCursorTimeout", "awaitData", "allowPartialResults",
-		"let", "term", "readOnce", "allowSpeculativeMajorityRead", "$_requestResumeToken", "$_resumeAfter",
-		"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
-		"mirrored", "sampleId", "includeQueryStatsMetrics")),
-	"getmore":         strictCommand((*Dispatcher).getMore, newFieldSet("collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")),
+	"find":            strictCommand((*Dispatcher).find, findFields),
+	"getmore":         strictCommand((*Dispatcher).getMore, getMoreFields),
 	"killcursors":     strictCommand((*Dispatcher).killCursors, newFieldSet("cursors")),
-	"count":           strictCommand((*Dispatcher).count, newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId")),
+	"count":           strictCommand((*Dispatcher).count, countFields),
 	"distinct":        strictCommand((*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
-	"aggregate":       strictCommand((*Dispatcher).aggregate, newFieldSet("pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation", "readConcern", "collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions", "collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken", "useNewUpsert", "includeQueryStatsMetrics")),
+	"aggregate":       strictCommand((*Dispatcher).aggregate, aggregateFields),
 	"listcollections": strictCommand((*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops")),
 	"listindexes":     strictCommand((*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
 
 	// writes
-	"insert": strictCommand((*Dispatcher).insert, newFieldSet("documents", "bypassDocumentValidation", "ordered", "stmtIds",
-		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
-	"update": strictCommand((*Dispatcher).update, newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
-		"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
-	"delete": strictCommand((*Dispatcher).delete, newFieldSet("deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds",
-		"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")),
-	"findandmodify": strictCommand((*Dispatcher).findAndModify, newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
-		"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
-		"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID")),
-	"bulkwrite": lenientCommand((*Dispatcher).bulkWrite),
+	"insert":        strictCommand((*Dispatcher).insert, insertFields),
+	"update":        strictCommand((*Dispatcher).update, updateFields),
+	"delete":        strictCommand((*Dispatcher).delete, deleteFields),
+	"findandmodify": strictCommand((*Dispatcher).findAndModify, findAndModifyFields),
+	"bulkwrite":     lenientCommand((*Dispatcher).bulkWrite),
 
 	// DDL
 	"create": strictCommand((*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
