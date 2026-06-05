@@ -259,25 +259,70 @@ func setupCollState(t *testing.T, b *backends, coll string, s collState) {
 	}
 }
 
-// TestDiffCreate enumerates create over the full target-state dimension {absent, empty, withDocs}:
-// absent creates, and existing collections are idempotent ok:1 on both backends.
-func TestDiffCreate(t *testing.T) {
+func TestDiffCreateCommandReplySurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
-
-	createBoth := func(coll string) {
-		_, oc, ook := runCmd(t, b.oracle, bD(bE("create", coll)))
-		_, mc, mok := runCmd(t, b.moncko, bD(bE("create", coll)))
-		if ook != mok || oc != mc {
-			t.Errorf("create %q: oracle ok=%v code=%d, moncko ok=%v code=%d", coll, ook, oc, mok, mc)
-		}
-	}
-	for _, s := range []collState{collAbsent, collEmpty, collWithDocs} {
-		t.Run("create/"+s.String(), func(t *testing.T) {
-			c := freshColl()
-			defer dropColl(b, c)
-			setupCollState(t, b, c, s)
-			createBoth(c) // absent → creates; existing → idempotent ok:1 (mongod makes create on an existing collection a no-op success)
+	payloads := createCommandReplyPayloadsBySurface()
+	for _, row := range createCommandReplySurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing create command reply payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runCreateCommandReplyPayload(t, b, row, payload)
+				})
+			}
 		})
+	}
+}
+
+func runCreateCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee, payload createCommandReplyPayload) {
+	t.Helper()
+	if !isCreateCommandReplySurface(row) {
+		t.Fatalf("%s: incompatible create command reply row", describeSurface(row))
+	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	coll := freshColl()
+	defer dropColl(b, coll)
+	setupCollState(t, b, coll, createCommandReplyCollState(t, payload))
+	compareCreateCommandReply(t, b, payload.label, coll)
+}
+
+func createCommandReplyCollState(t *testing.T, payload createCommandReplyPayload) collState {
+	t.Helper()
+	switch payload.evidenceCase {
+	case surface.EvidenceCaseAbsent:
+		return collAbsent
+	case surface.EvidenceCaseEmpty:
+		return collEmpty
+	case surface.EvidenceCaseWithDocs:
+		return collWithDocs
+	default:
+		t.Fatalf("%s: unknown create command reply case %q", payload.label, payload.evidenceCase)
+		return collAbsent
+	}
+}
+
+// compareCreateCommandReply compares create's contract-relevant reply: success/failure, command error
+// code, and on success the full ok-only reply bytes.
+func compareCreateCommandReply(t *testing.T, b *backends, label, coll string) {
+	t.Helper()
+	o, oc, ook := runCmd(t, b.oracle, bD(bE("create", coll)))
+	m, mc, mok := runCmd(t, b.moncko, bD(bE("create", coll)))
+	if ook != mok || oc != mc {
+		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, ook, oc, mok, mc)
+		return
+	}
+	if !ook {
+		return
+	}
+	if !bytes.Equal(o, m) {
+		t.Errorf("%s reply differs: oracle=%s moncko=%s", label, o.String(), m.String())
 	}
 }
 

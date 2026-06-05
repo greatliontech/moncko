@@ -205,6 +205,53 @@ func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestCreateCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range createCommandReplySurfaceGuarantees() {
+		if !isCreateCommandReplySurface(row) {
+			t.Fatalf("%s: incompatible create command reply evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := createCommandReplyPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("create command reply payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty create command reply payload list", describeSurface(row))
+		}
+		wantCases, ok := createCommandReplyExpectedCases(row)
+		if !ok {
+			t.Fatalf("%s: missing create command reply case contract", describeSurface(row))
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" || !payload.evidenceCase.Valid() {
+				t.Fatalf("%s: incomplete create command reply payload %#v", describeSurface(row), payload)
+			}
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected create command reply case %q", describeSurface(row), payload.evidenceCase)
+			}
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate create command reply case %q", describeSurface(row), payload.evidenceCase)
+			}
+			seenCases[payload.evidenceCase] = true
+		}
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing create command reply case %q", describeSurface(row), evidenceCase)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing create command reply payload", describeSurface(row))
+		}
+	}
+}
+
 func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range dropCommandReplySurfaceGuarantees() {
@@ -405,6 +452,35 @@ func dropCommandReplySurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceDropCommandReply)
 }
 
+func createCommandReplySurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCreateCommandReply)
+}
+
+func isCreateCommandReplySurface(row surface.Guarantee) bool {
+	return row.Evidence.Runner == surface.EvidenceCreateCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "create" && row.Region == "target states byte-exact ok reply" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
+}
+
+func createCommandReplyExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if !isCreateCommandReplySurface(row) {
+		return nil, false
+	}
+	want := map[surface.EvidenceCase]bool{
+		surface.EvidenceCaseAbsent:   true,
+		surface.EvidenceCaseEmpty:    true,
+		surface.EvidenceCaseWithDocs: true,
+	}
+	got := evidenceCaseSet(row.Evidence.Cases)
+	if len(row.Evidence.Cases) != len(want) {
+		return nil, false
+	}
+	for evidenceCase := range want {
+		if !got[evidenceCase] {
+			return nil, false
+		}
+	}
+	return want, true
+}
+
 func isDropCommandReplySurface(row surface.Guarantee) bool {
 	return row.Evidence.Runner == surface.EvidenceDropCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "drop" && row.Region == "target states ns/nIndexesWas reply and empty post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
 }
@@ -429,6 +505,7 @@ func surfaceEvidence() map[string][]string {
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
 	addStageParseErrorEvidence(m)
+	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)

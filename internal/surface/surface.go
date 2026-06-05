@@ -123,19 +123,20 @@ func (p Placement) Valid() bool {
 type EvidenceRunner string
 
 const (
-	EvidenceFailLoud         EvidenceRunner = "failLoud"
-	EvidenceCommandError     EvidenceRunner = "commandError"
-	EvidenceStageParseError  EvidenceRunner = "stageParseError"
-	EvidenceCursorBatch      EvidenceRunner = "cursorBatch"
-	EvidenceDropCommandReply EvidenceRunner = "dropCommandReply"
-	EvidenceExprParity       EvidenceRunner = "exprParity"
+	EvidenceFailLoud           EvidenceRunner = "failLoud"
+	EvidenceCommandError       EvidenceRunner = "commandError"
+	EvidenceStageParseError    EvidenceRunner = "stageParseError"
+	EvidenceCursorBatch        EvidenceRunner = "cursorBatch"
+	EvidenceCreateCommandReply EvidenceRunner = "createCommandReply"
+	EvidenceDropCommandReply   EvidenceRunner = "dropCommandReply"
+	EvidenceExprParity         EvidenceRunner = "exprParity"
 )
 
 // Valid reports whether r is one of the declared evidence runner enum values.
 func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
-		EvidenceDropCommandReply, EvidenceExprParity:
+		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceExprParity:
 		return true
 	default:
 		return false
@@ -185,7 +186,7 @@ func (e Evidence) Valid() bool {
 		seen[c] = true
 	}
 	switch e.Runner {
-	case EvidenceStageParseError, EvidenceDropCommandReply:
+	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply:
 		return len(e.Cases) > 0
 	default:
 		return len(e.Cases) == 0
@@ -201,7 +202,7 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 		default:
 			return false
 		}
-	case EvidenceDropCommandReply:
+	case EvidenceCreateCommandReply, EvidenceDropCommandReply:
 		switch c {
 		case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs:
 			return true

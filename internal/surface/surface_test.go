@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceDropCommandReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -103,6 +103,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceDropCommandReply}).Valid() {
 		t.Fatal("case-required runner accepted empty evidence cases")
+	}
+	if !(Evidence{Runner: EvidenceCreateCommandReply, Cases: []EvidenceCase{EvidenceCaseWithDocs}}).Valid() {
+		t.Fatal("create command reply rejected target-state evidence case")
+	}
+	if (Evidence{Runner: EvidenceCreateCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
+		t.Fatal("create command reply accepted stage parse evidence case")
 	}
 	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("drop command reply accepted stage parse evidence case")

@@ -150,7 +150,7 @@ var commandSpecs = []commandSpec{
 	strictSpec("create", (*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
 		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
 		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
-		"expireAfterSeconds", "encryptedFields", "temp", "flags")),
+		"expireAfterSeconds", "encryptedFields", "temp", "flags"), createCommandReplyParity()),
 	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"), dropCommandReplyParity()),
 	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet()),
 	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
@@ -309,6 +309,20 @@ func cursorReplyParity(family surface.Family, name, region string) surface.Guara
 		Oracle:      surface.OracleStandaloneOK,
 		Placement:   surface.PlacementCursorReply,
 		Evidence:    surface.Evidence{Runner: surface.EvidenceCursorBatch},
+	}
+}
+
+func createCommandReplyParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "target states byte-exact ok reply",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareByteExact,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceCreateCommandReply,
+			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
+		},
 	}
 }
 

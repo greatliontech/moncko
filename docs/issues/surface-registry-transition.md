@@ -94,12 +94,13 @@ type EvidenceRunner string
 type EvidenceCase string
 
 const (
-    EvidenceFailLoud         EvidenceRunner = "failLoud"
-    EvidenceCommandError     EvidenceRunner = "commandError"
-    EvidenceStageParseError  EvidenceRunner = "stageParseError"
-    EvidenceCursorBatch      EvidenceRunner = "cursorBatch"
-    EvidenceDropCommandReply EvidenceRunner = "dropCommandReply"
-    EvidenceExprParity       EvidenceRunner = "exprParity"
+    EvidenceFailLoud           EvidenceRunner = "failLoud"
+    EvidenceCommandError       EvidenceRunner = "commandError"
+    EvidenceStageParseError    EvidenceRunner = "stageParseError"
+    EvidenceCursorBatch        EvidenceRunner = "cursorBatch"
+    EvidenceCreateCommandReply EvidenceRunner = "createCommandReply"
+    EvidenceDropCommandReply   EvidenceRunner = "dropCommandReply"
+    EvidenceExprParity         EvidenceRunner = "exprParity"
 )
 
 const (
