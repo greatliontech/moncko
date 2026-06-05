@@ -236,6 +236,102 @@ func TestDiffFailLoudUnsupportedFindBoundsOptions(t *testing.T) {
 	}
 }
 
+func TestDiffFailLoudUnsupportedCreateOptions(t *testing.T) {
+	b := dialBackends(t)
+
+	for _, tc := range []struct {
+		name string
+		cmd  func(string) bson.D
+	}{
+		{
+			name: "create-capped",
+			cmd: func(coll string) bson.D {
+				return bD(bE("create", coll), bE("capped", true), bE("size", int32(4096)))
+			},
+		},
+		{
+			name: "create-validator",
+			cmd: func(coll string) bson.D {
+				return bD(bE("create", coll), bE("validator", bD(bE("a", bD(bE("$type", "int"))))))
+			},
+		},
+		{
+			name: "create-collation",
+			cmd: func(coll string) bson.D {
+				return bD(bE("create", coll), bE("collation", bD(bE("locale", "en"))))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coll := freshColl()
+			defer dropColl(b, coll)
+			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd(coll))
+		})
+	}
+}
+
+func TestDiffFailLoudUnsupportedIndexOptions(t *testing.T) {
+	b := dialBackends(t)
+
+	for _, tc := range []struct {
+		name string
+		idx  bson.D
+	}{
+		{
+			name: "index-sparse",
+			idx:  bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_sparse"), bE("sparse", true)),
+		},
+		{
+			name: "index-partial-filter",
+			idx:  bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_partial"), bE("partialFilterExpression", bD(bE("a", bD(bE("$gt", int32(0))))))),
+		},
+		{
+			name: "index-collation",
+			idx:  bD(bE("key", bD(bE("s", int32(1)))), bE("name", "s_collation"), bE("collation", bD(bE("locale", "en")))),
+		},
+		{
+			name: "index-ttl",
+			idx:  bD(bE("key", bD(bE("expires", int32(1)))), bE("name", "expires_ttl"), bE("expireAfterSeconds", int32(60))),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coll := freshColl()
+			defer dropColl(b, coll)
+			cmd := bD(bE("createIndexes", coll), bE("indexes", bson.A{tc.idx}))
+			assertOracleOKMonckoUnsupported(t, b, tc.name, cmd)
+		})
+	}
+}
+
+func TestDiffFailLoudCollectionCommands(t *testing.T) {
+	b := dialBackends(t)
+
+	for _, tc := range []struct {
+		name string
+		cmd  func(string) bson.D
+	}{
+		{
+			name: "collMod",
+			cmd: func(coll string) bson.D {
+				return bD(bE("collMod", coll), bE("validationLevel", "off"))
+			},
+		},
+		{
+			name: "convertToCapped",
+			cmd: func(coll string) bson.D {
+				return bD(bE("convertToCapped", coll), bE("size", int32(4096)))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coll := freshColl()
+			defer dropColl(b, coll)
+			seedFailLoudCollection(t, b, coll)
+			assertOracleOKMonckoUnsupported(t, b, tc.name, tc.cmd(coll))
+		})
+	}
+}
+
 func TestDiffFailLoudUnsupportedOperatorsAndStages(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
