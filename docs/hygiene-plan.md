@@ -27,11 +27,11 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
 
 ## Package Shape
 
-- [ ] Keep current package boundaries unless a concrete repeated seam justifies movement:
-  `value`, `expr`, `query`, `update`, `store`, `wire`, and `command` remain valid boundaries.
-- [ ] Evaluate extracting pipeline stage parsing/execution from `internal/command` into an
+- [x] Extract `internal/pipeline` only after a concrete repeated seam justifies movement; `command`
+  remains the wire/reply adapter and `pipeline` owns stage parse/execute.
+- [x] Evaluate extracting pipeline stage parsing/execution from `internal/command` into an
   `internal/pipeline` package once the shared aggregate/update-pipeline stage model stabilizes.
-- [ ] Before any pipeline package extraction, read `docs/design/pipeline.md` and preserve the contract:
+- [x] Before any pipeline package extraction, read `docs/design/pipeline.md` and preserve the contract:
   pipeline is an ordered stage AST/execution layer consumed by aggregate and update pipelines, while
   command owns wire/reply translation.
 - [ ] Do not merge packages unless dependency direction or duplicated behavior demonstrates the merge;
@@ -39,11 +39,12 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
 
 ## Command / Pipeline Code Hygiene
 
+- [x] Identify and move the stable stage parse/exec seam from `command` into `pipeline`.
 - [ ] Identify stable command helper seams before moving code: request/reply helpers, cursor helpers,
-  write outcome helpers, and stage parse/exec helpers.
-- [ ] Keep command dispatch as the command-owned strict-field envelope plus handler table; avoid a
+  and write outcome helpers.
+- [x] Keep command dispatch as the command-owned strict-field envelope plus handler table; avoid a
   separate validation registry.
-- [ ] Continue collapsing duplicate aggregation/update-pipeline behavior at parse/bind boundaries when
+- [x] Continue collapsing duplicate aggregation/update-pipeline behavior at parse/bind boundaries when
   the same stage semantics are consumed by both paths.
 - [ ] Keep window/group/densify helpers local unless a cross-stage abstraction has repeated real users.
 

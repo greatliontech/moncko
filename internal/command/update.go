@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/pipeline"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/store"
 	"github.com/greatliontech/moncko/internal/update"
@@ -25,7 +26,7 @@ func (d *Dispatcher) update(req *wire.Request) (bson.D, error) {
 	// name in any pipeline `u` fails the whole command (UnknownStage) before any statement executes. The
 	// allow-check (a known-but-disallowed stage) is a per-statement writeError, raised in applyUpdate.
 	for _, st := range stmts {
-		if err := liteParseUpdatePipeline(st.u); err != nil {
+		if err := pipeline.LiteParseUpdate(st.u); err != nil {
 			return nil, err
 		}
 	}
@@ -121,7 +122,7 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 	}
 	db, _, _ := strings.Cut(ns, ".")
 	buildPipeline := func(spec bson.RawValue) (update.PipelineApplier, error) {
-		return d.buildUpdatePipeline(db, spec)
+		return pipeline.ParseUpdate(pipeline.Context{Store: d.store, DB: db}, spec, nil)
 	}
 	upd, err := update.Parse(st.u, filters, buildPipeline)
 	if err != nil {

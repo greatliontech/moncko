@@ -1,4 +1,4 @@
-package command
+package pipeline
 
 import (
 	"github.com/greatliontech/moncko/internal/expr"

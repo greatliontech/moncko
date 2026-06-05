@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/pipeline"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/update"
 	"github.com/greatliontech/moncko/internal/value"
@@ -54,7 +55,7 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		// update applies identically — the single-document N=1 case of the update command's path.
 		db, _, _ := strings.Cut(ns, ".")
 		buildPipeline := func(spec bson.RawValue) (update.PipelineApplier, error) {
-			return d.buildUpdatePipeline(db, spec)
+			return pipeline.ParseUpdate(pipeline.Context{Store: d.store, DB: db}, spec, nil)
 		}
 		var perr error
 		if upd, perr = update.Parse(req.Body.Lookup("update"), nil, buildPipeline); perr != nil {
@@ -77,7 +78,7 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 	var less func(a, b bson.Raw) bool
 	var sortCheck func([]bson.Raw) *mongoerr.CommandError
 	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
-		if less, sortCheck, err = sortLess(sortSpec); err != nil {
+		if less, sortCheck, err = pipeline.SortLess(sortSpec); err != nil {
 			return nil, err
 		}
 	}

@@ -1,4 +1,4 @@
-package command
+package pipeline
 
 import (
 	"slices"
@@ -315,6 +315,16 @@ func (e *projExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		out = append(out, rb)
 	}
 	return out, nil
+}
+
+// ParseFindProjection compiles a find projection into a raw-document stage. Find allows an empty
+// projection {} (a no-op exclusion) and has no correlated variables.
+func ParseFindProjection(spec bson.Raw) (RawStage, error) {
+	exec, err := parseProject(spec, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	return exec.stage, nil
 }
 
 // --- $addFields / $set ---

@@ -33,8 +33,8 @@ type Update interface {
 }
 
 // PipelineApplier runs a compiled pipeline-style update against one document, returning the single
-// transformed document. The command layer supplies the implementation — it owns the aggregation stage
-// executors, so the update package stays free of the pipeline engine (mongo's PipelineExecutor,
+// transformed document. The pipeline package supplies the implementation, and command injects the
+// builder, so update stays free of the pipeline engine (mongo's PipelineExecutor,
 // pipeline_executor.cpp).
 type PipelineApplier interface {
 	ApplyPipeline(doc *value.Document) (*value.Document, error)

@@ -1,10 +1,8 @@
 package command
 
 import (
-	"sort"
-	"strings"
-
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/pipeline"
 	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/value"
 	"github.com/greatliontech/moncko/internal/wire"
@@ -27,9 +25,9 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 	// empty collection). find allows an empty projection {} (a no-op); reshaping reuses the $project
 	// executor (inclusion/exclusion/computed). The find-only $slice/$elemMatch/positional operators are
 	// not yet supported (they would be parsed as computed fields and loud-fail).
-	var proj *projExec
+	var proj pipeline.RawStage
 	if p := subDoc(req.Body, "projection"); p != nil {
-		proj, err = parseProject(p, true, nil) // find projections have no correlated variables
+		proj, err = pipeline.ParseFindProjection(p)
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +47,7 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 		return nil, err
 	}
 	if sortSpec := subDoc(req.Body, "sort"); sortSpec != nil {
-		if err := sortDocs(docs, sortSpec); err != nil {
+		if err := pipeline.SortDocs(docs, sortSpec); err != nil {
 			return nil, err
 		}
 	}
@@ -63,7 +61,7 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 	}
 	docs = skipLimit(docs, skip, limit)
 	if proj != nil { // projection applies after sort/skip/limit, to the result documents
-		if docs, err = proj.stage(docs); err != nil {
+		if docs, err = proj(docs); err != nil {
 			return nil, err
 		}
 	}
@@ -116,112 +114,6 @@ func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D
 		}},
 		{Key: "ok", Value: float64(1)},
 	}
-}
-
-// sortLess compiles a sort spec ({field: ±1, …}) into a less-comparator over raw documents and a
-// parallel-array pre-check. Comparison is value.Compare; an absent sort field is Missing (ordered per
-// the canonical rank); ties keep insertion order via the caller's stable sort (sort tie-break is a
-// documented lib choice). The check (value.KeyTuples) rejects a document whose sort fields reach two
-// distinct arrays before any comparison — a bool comparator cannot raise, so it is a separate pass run
-// by every caller over the documents being sorted.
-func sortLess(sortSpec bson.Raw) (func(a, b bson.Raw) bool, func([]bson.Raw) *mongoerr.CommandError, error) {
-	elems, err := sortSpec.Elements()
-	if err != nil {
-		return nil, nil, mongoerr.New(mongoerr.CodeBadValue, "malformed sort")
-	}
-	paths := make([][]string, 0, len(elems))
-	desc := make([]bool, 0, len(elems))
-	for _, e := range elems {
-		dir, _, err := intArg(sortSpec, e.Key())
-		if err != nil {
-			return nil, nil, err
-		}
-		if dir != 1 && dir != -1 {
-			return nil, nil, mongoerr.Newf(mongoerr.CodeBadValue, "bad sort direction for %q; only 1 and -1 are supported", e.Key())
-		}
-		paths = append(paths, strings.Split(e.Key(), "."))
-		desc = append(desc, dir == -1)
-	}
-	less := func(a, b bson.Raw) bool {
-		return lessTuple(sortKeyTuple(a, paths, desc), sortKeyTuple(b, paths, desc), desc)
-	}
-	check := func(docs []bson.Raw) *mongoerr.CommandError {
-		if len(paths) < 2 { // a single sort field can never conflict with itself
-			return nil
-		}
-		for _, raw := range docs {
-			doc, derr := value.FromRaw(raw)
-			if derr != nil {
-				continue
-			}
-			if _, parallel := value.KeyTuples(doc, paths); parallel {
-				return mongoerr.New(mongoerr.CodeBadValue, "cannot sort with keys that are parallel arrays")
-			}
-		}
-		return nil
-	}
-	return less, check, nil
-}
-
-// sortKeyTuple computes a document's sort key under mongod's SortKeyGenerator: the MINIMUM multikey index
-// key for the sort pattern, ordered by each field's direction. Ascending picks the smallest element of an
-// array-valued field, descending the largest; fields sharing one array prefix are correlated (the key is
-// a whole tuple from one array element, not per-field minima — value.KeyTuples). A missing field is null;
-// an empty array is undefined (rank 0, below null). A parallel-array document is rejected by sortLess's
-// pre-check before any comparison, so the parallel/empty fallback to an all-null key is never reached.
-func sortKeyTuple(raw bson.Raw, paths [][]string, desc []bool) []value.Value {
-	doc, err := value.FromRaw(raw)
-	if err != nil {
-		return nullTuple(len(paths))
-	}
-	tuples, parallel := value.KeyTuples(doc, paths)
-	if parallel || len(tuples) == 0 {
-		return nullTuple(len(paths))
-	}
-	best := tuples[0]
-	for _, t := range tuples[1:] {
-		if lessTuple(t, best, desc) {
-			best = t
-		}
-	}
-	return best
-}
-
-func nullTuple(n int) []value.Value {
-	t := make([]value.Value, n)
-	for i := range t {
-		t[i] = value.Null{}
-	}
-	return t
-}
-
-// lessTuple reports whether sort key a sorts before b under the per-field directions: the first differing
-// component decides (ascending value.Compare < 0, descending > 0).
-func lessTuple(a, b []value.Value, desc []bool) bool {
-	for i := range a {
-		c := value.Compare(a[i], b[i])
-		if c == 0 {
-			continue
-		}
-		if desc[i] {
-			return c > 0
-		}
-		return c < 0
-	}
-	return false
-}
-
-// sortDocs stably sorts docs in place by the sort spec; a parallel-array document errors before sorting.
-func sortDocs(docs []bson.Raw, sortSpec bson.Raw) error {
-	less, check, err := sortLess(sortSpec)
-	if err != nil {
-		return err
-	}
-	if ce := check(docs); ce != nil {
-		return ce
-	}
-	sort.SliceStable(docs, func(i, j int) bool { return less(docs[i], docs[j]) })
-	return nil
 }
 
 // skipLimit applies skip then limit. limit ≤ 0 means no limit.

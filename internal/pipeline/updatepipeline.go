@@ -1,9 +1,8 @@
-package command
+package pipeline
 
 import (
 	"github.com/greatliontech/moncko/internal/expr"
 	"github.com/greatliontech/moncko/internal/mongoerr"
-	"github.com/greatliontech/moncko/internal/update"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -17,25 +16,29 @@ var allowedUpdatePipelineStages = map[string]bool{
 	"$replaceRoot": true, "$replaceWith": true,
 }
 
-// buildUpdatePipeline compiles the array form of an update (`u`) into an update.PipelineApplier
-// (injected into update.Parse). It mirrors mongod's pipeline-update parse order exactly: the whole
-// pipeline is FULLY parsed first via the shared aggregate parser — so any stage's own content error
-// (an unrecognized name → UnknownStage; a $set path conflict → 40176; a bad stage spec) surfaces in
-// stage order, just as mongod's Pipeline::parse runs before the allow-check — and only then is the
+// UpdateApplier runs a compiled pipeline-style update against one document.
+type UpdateApplier interface {
+	ApplyPipeline(doc *value.Document) (*value.Document, error)
+}
+
+// ParseUpdate compiles the array form of an update (`u`) into an UpdateApplier (injected into
+// update.Parse by the command layer). It mirrors mongod's pipeline-update parse order exactly: the
+// whole pipeline is FULLY parsed first via the shared aggregate parser — so any stage's own content
+// error (an unrecognized name → UnknownStage; a $set path conflict → 40176; a bad stage spec) surfaces
+// in stage order, just as mongod's Pipeline::parse runs before the allow-check — and only then is the
 // allow-check applied (mongod's PipelineExecutor validation loop): every stage must be one of the six
 // SingleDocumentTransformation stages, else the first violation is InvalidOptions (72) "<stage> is not
 // allowed to be used within an update". The update executor reuses the aggregate parser's compiled
 // docStage payloads rather than reparsing allowed stages. An empty pipeline compiles to the identity.
 //
-// (Unrecognized stage names are also caught earlier, at command parse, by liteParseUpdatePipeline,
+// (Unrecognized stage names are also caught earlier, at command parse, by LiteParseUpdate,
 // which fails the whole command — mongod's LiteParsedPipeline. By the time this runs per statement the
 // names are all known, so parsePipeline's own unknown-name path is not reached for the update command.)
-func (d *Dispatcher) buildUpdatePipeline(db string, spec bson.RawValue) (update.PipelineApplier, error) {
-	pc := &pipeCtx{store: d.store, db: db}
-	return buildUpdatePipelineInScope(pc, spec, nil)
+func ParseUpdate(ctx Context, spec bson.RawValue, vars *expr.Vars) (UpdateApplier, error) {
+	return buildUpdatePipelineInScope(ctx.pipeCtx(), spec, vars)
 }
 
-func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars) (update.PipelineApplier, error) {
+func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars) (UpdateApplier, error) {
 	spc := *pc
 	spc.vars = vars
 	// parsePipelineStages is the canonical validator and binder: it runs the full mongod parse (lite-parse
@@ -47,8 +50,12 @@ func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars
 	if err != nil {
 		return nil, err
 	}
-	stages := make([]docStage, 0, len(parsed))
-	for _, st := range parsed {
+	pipe := &Pipeline{stages: parsed}
+	if err := pipe.Optimize(); err != nil {
+		return nil, err
+	}
+	stages := make([]docStage, 0, len(pipe.stages))
+	for _, st := range pipe.stages {
 		if !allowedUpdatePipelineStages[st.name] {
 			return nil, mongoerr.Newf(mongoerr.CodeInvalidOptions, "%s is not allowed to be used within an update", st.name)
 		}
@@ -66,14 +73,14 @@ type docStage interface {
 	apply(*value.Document) (*value.Document, error)
 }
 
-// liteParseUpdatePipeline recognizes the stage names of a pipeline-style update at COMMAND-parse time,
+// LiteParseUpdate recognizes the stage names of a pipeline-style update at COMMAND-parse time,
 // mirroring mongod's LiteParsedPipeline: an unrecognized stage name fails the whole command with
 // UnknownStage (40324) before any write statement executes — distinct from the allow-check (a
 // known-but-disallowed stage), which is a per-statement writeError raised later by buildUpdatePipeline.
 // rv that is not an array is not a pipeline update (no-op). Only well-formed single-field stage objects
 // are name-checked here; a structurally malformed stage is deferred to the per-statement parse (it is
 // not part of the command-vs-write channel the lite parse pins).
-func liteParseUpdatePipeline(rv bson.RawValue) error {
+func LiteParseUpdate(rv bson.RawValue) error {
 	if rv.Type != bson.TypeArray {
 		return nil
 	}
