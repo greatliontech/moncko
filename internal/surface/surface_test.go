@@ -37,6 +37,44 @@ func TestRegistryRejectsDuplicateNames(t *testing.T) {
 	})
 }
 
+func TestEnumValidity(t *testing.T) {
+	for _, v := range []Expectation{ExpectationParity, ExpectationFailLoud, ExpectationError} {
+		if !v.Valid() {
+			t.Fatalf("Expectation(%q).Valid() = false", v)
+		}
+	}
+	if Expectation("bogus").Valid() {
+		t.Fatal("bogus expectation reported valid")
+	}
+
+	for _, v := range []Compare{CompareByteExact, CompareLogicalOrdered, CompareLogicalSet, CompareBoundedDoubleApprox, CompareErrorCode, CompareOracleOKMonckoUnsupported} {
+		if !v.Valid() {
+			t.Fatalf("Compare(%q).Valid() = false", v)
+		}
+	}
+	if Compare("bogus").Valid() {
+		t.Fatal("bogus compare reported valid")
+	}
+
+	for _, v := range []Oracle{OracleStandaloneOK, OracleStandaloneRejects} {
+		if !v.Valid() {
+			t.Fatalf("Oracle(%q).Valid() = false", v)
+		}
+	}
+	if Oracle("bogus").Valid() {
+		t.Fatal("bogus oracle reported valid")
+	}
+
+	for _, v := range []Placement{PlacementCursorReply, PlacementCommandError, PlacementWriteError, PlacementParseTime, PlacementEvalTime, PlacementLiteParse, PlacementContainerRestriction} {
+		if !v.Valid() {
+			t.Fatalf("Placement(%q).Valid() = false", v)
+		}
+	}
+	if Placement("bogus").Valid() {
+		t.Fatal("bogus placement reported valid")
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }

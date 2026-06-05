@@ -41,6 +41,16 @@ const (
 	ExpectationError    Expectation = "error-code"
 )
 
+// Valid reports whether e is one of the declared expectation enum values.
+func (e Expectation) Valid() bool {
+	switch e {
+	case ExpectationParity, ExpectationFailLoud, ExpectationError:
+		return true
+	default:
+		return false
+	}
+}
+
 // Compare is the comparison mode under which a guarantee row is asserted.
 type Compare string
 
@@ -53,6 +63,17 @@ const (
 	CompareOracleOKMonckoUnsupported Compare = "oracleOKMonckoUnsupported"
 )
 
+// Valid reports whether c is one of the declared compare enum values.
+func (c Compare) Valid() bool {
+	switch c {
+	case CompareByteExact, CompareLogicalOrdered, CompareLogicalSet, CompareBoundedDoubleApprox,
+		CompareErrorCode, CompareOracleOKMonckoUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Oracle records the oracle posture for the executable row. This package currently models the
 // standalone mongo:8.0.23 oracle used by conformance.
 type Oracle string
@@ -62,10 +83,21 @@ const (
 	OracleStandaloneRejects Oracle = "standaloneRejects"
 )
 
-// Placement records where an error guarantee is observed.
+// Valid reports whether o is one of the declared oracle posture enum values.
+func (o Oracle) Valid() bool {
+	switch o {
+	case OracleStandaloneOK, OracleStandaloneRejects:
+		return true
+	default:
+		return false
+	}
+}
+
+// Placement records where a guarantee is observed.
 type Placement string
 
 const (
+	PlacementCursorReply          Placement = "cursorReply"
 	PlacementCommandError         Placement = "commandError"
 	PlacementWriteError           Placement = "writeError"
 	PlacementParseTime            Placement = "parseTime"
@@ -73,6 +105,17 @@ const (
 	PlacementLiteParse            Placement = "liteParse"
 	PlacementContainerRestriction Placement = "containerRestriction"
 )
+
+// Valid reports whether p is one of the declared placement enum values.
+func (p Placement) Valid() bool {
+	switch p {
+	case PlacementCursorReply, PlacementCommandError, PlacementWriteError, PlacementParseTime,
+		PlacementEvalTime, PlacementLiteParse, PlacementContainerRestriction:
+		return true
+	default:
+		return false
+	}
+}
 
 // Guarantee is one executable guarantee for a named input/context region of a surface atom. Issue is an
 // optional implementation note explaining why the current executable guarantee is weaker than byte-exact

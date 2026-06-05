@@ -22,14 +22,17 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 		if row.Atom.Family == "" || row.Atom.Name == "" || row.Region == "" {
 			t.Fatalf("incomplete surface guarantee row: %#v", row)
 		}
-		if !validExpectation(row.Expectation) {
+		if !row.Expectation.Valid() {
 			t.Fatalf("%s: invalid expectation %q", describeSurface(row), row.Expectation)
 		}
-		if !validCompare(row.Compare) {
+		if !row.Compare.Valid() {
 			t.Fatalf("%s: invalid compare mode %q", describeSurface(row), row.Compare)
 		}
-		if row.Oracle == "" || row.Placement == "" {
-			t.Fatalf("%s: missing oracle/placement", describeSurface(row))
+		if !row.Oracle.Valid() {
+			t.Fatalf("%s: invalid oracle posture %q", describeSurface(row), row.Oracle)
+		}
+		if !row.Placement.Valid() {
+			t.Fatalf("%s: invalid placement %q", describeSurface(row), row.Placement)
 		}
 		if row.Issue != "" && !strings.HasPrefix(row.Issue, "docs/issues/") {
 			t.Fatalf("%s: issue note must be a docs/issues path, got %q", describeSurface(row), row.Issue)
@@ -135,6 +138,45 @@ func TestCommandErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range cursorBatchSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	payloadsByKey := cursorBatchPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("cursor batch payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty cursor batch payload list", describeSurface(row))
+		}
+		for _, payload := range payloads {
+			if payload.label == "" || payload.want.batchField == "" || payload.want.docs < 0 {
+				t.Fatalf("%s: incomplete cursor batch payload %#v", describeSurface(row), payload)
+			}
+			switch payload.setup {
+			case cursorBatchSetupInitial:
+				if payload.cmd == nil || payload.getMoreCmd != nil || payload.want.batchField != "firstBatch" {
+					t.Fatalf("%s: initial cursor batch payload has incompatible shape: %#v", describeSurface(row), payload)
+				}
+			case cursorBatchSetupOpenFindCursor:
+				if payload.cmd != nil || payload.getMoreCmd == nil || payload.want.batchField != "nextBatch" {
+					t.Fatalf("%s: getMore cursor batch payload has incompatible shape: %#v", describeSurface(row), payload)
+				}
+			default:
+				t.Fatalf("%s: unknown cursor batch setup %q", describeSurface(row), payload.setup)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing cursor batch payload", describeSurface(row))
+		}
+	}
+}
+
 func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range allSurfaceGuarantees() {
@@ -210,23 +252,15 @@ func commandErrorSurfaceGuarantees() []surface.Guarantee {
 	return rows
 }
 
-func validExpectation(v surface.Expectation) bool {
-	switch v {
-	case surface.ExpectationParity, surface.ExpectationFailLoud, surface.ExpectationError:
-		return true
-	default:
-		return false
+func cursorBatchSurfaceGuarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCursorReply {
+			rows = append(rows, row)
+		}
 	}
-}
-
-func validCompare(v surface.Compare) bool {
-	switch v {
-	case surface.CompareByteExact, surface.CompareLogicalOrdered, surface.CompareLogicalSet,
-		surface.CompareBoundedDoubleApprox, surface.CompareErrorCode, surface.CompareOracleOKMonckoUnsupported:
-		return true
-	default:
-		return false
-	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
+	return rows
 }
 
 func describeSurface(g surface.Guarantee) string {
@@ -237,6 +271,7 @@ func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
+	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
 	return m
 }

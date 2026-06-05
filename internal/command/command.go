@@ -229,6 +229,12 @@ func commandEntries(specs []commandSpec) []surface.Entry[handlerFunc] {
 func SurfaceGuarantees() []surface.Guarantee {
 	rows := commandRegistry.Guarantees()
 	rows = append(rows,
+		cursorReplyParity(surface.FamilyOption, "aggregate.cursor.batchSize", "one-doc firstBatch leaves cursor open"),
+		cursorReplyParity(surface.FamilyOption, "find.batchSize", "zero opens empty firstBatch"),
+		cursorReplyParity(surface.FamilyOption, "find.singleBatch", "batchSize 1 closes firstBatch"),
+		cursorReplyParity(surface.FamilyOption, "getMore.batchSize", "zero drains cursor"),
+		cursorReplyParity(surface.FamilyOption, "getMore.batchSize", "positive leaves cursor open"),
+
 		errorCode(surface.FamilyOption, "find.maxTimeMS", "negative"),
 		errorCode(surface.FamilyOption, "find.maxTimeMS", "non-numeric"),
 		errorCode(surface.FamilyOption, "ping.maxTimeMS", "non-numeric"),
@@ -282,6 +288,17 @@ func SurfaceGuarantees() []surface.Guarantee {
 		failLoud(surface.FamilyIndexKey, "text", "external text engine"),
 	)
 	return append([]surface.Guarantee(nil), rows...)
+}
+
+func cursorReplyParity(family surface.Family, name, region string) surface.Guarantee {
+	return surface.Guarantee{
+		Atom:        surface.Atom{Family: family, Name: name},
+		Region:      region,
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareByteExact,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCursorReply,
+	}
 }
 
 func errorCode(family surface.Family, name, region string) surface.Guarantee {
