@@ -566,14 +566,32 @@ func TestDiffDropDatabase(t *testing.T) {
 	})
 }
 
-// TestDiffListCollections: listCollections must report the same collection name set on moncko and the
-// oracle (order and the server-generated uuid are excluded). Uses a dedicated database so the set is
-// exactly the created collections. Covers full, nameOnly, and a name filter.
-func TestDiffListCollections(t *testing.T) {
+func TestDiffListCollectionsReplySurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
 	db := "lc_" + freshColl()
 	defer dropDatabaseBoth(b, db)
+	seedListCollectionsReplyDB(t, b, ctx, db)
+	payloads := listCollectionsReplyPayloadsBySurface()
+	for _, row := range listCollectionsReplySurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing listCollections reply payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runListCollectionsReplyPayload(t, b, ctx, db, row, payload)
+				})
+			}
+		})
+	}
+}
+
+func seedListCollectionsReplyDB(t *testing.T, b *backends, ctx context.Context, db string) {
+	t.Helper()
 	for _, c := range []string{"alpha", "beta", "gamma"} {
 		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
 			t.Fatalf("oracle seed %s: %v", c, err)
@@ -582,36 +600,74 @@ func TestDiffListCollections(t *testing.T) {
 			t.Fatalf("moncko seed %s: %v", c, err)
 		}
 	}
-	names := func(c *mongo.Client, cmd bson.D) []string {
-		res, err := c.Database(db).RunCommand(ctx, cmd).Raw()
-		if err != nil {
-			t.Fatalf("listCollections: %v", err)
+}
+
+func runListCollectionsReplyPayload(t *testing.T, b *backends, ctx context.Context, db string, row surface.Guarantee, payload listCollectionsReplyPayload) {
+	t.Helper()
+	if !isListCollectionsReplySurface(row) {
+		t.Fatalf("%s: incompatible listCollections reply row", describeSurface(row))
+	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	o, oc, ook := listCollectionNameSet(t, b.oracle, ctx, db, payload.cmd)
+	m, mc, mok := listCollectionNameSet(t, b.moncko, ctx, db, payload.cmd)
+	if ook != mok || oc != mc {
+		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
+		return
+	}
+	if !ook {
+		return
+	}
+	if !slices.Equal(o, payload.wantNames) {
+		t.Errorf("%s oracle collection names differ from fixture: got=%v want=%v", payload.label, o, payload.wantNames)
+	}
+	if !slices.Equal(m, payload.wantNames) {
+		t.Errorf("%s moncko collection names differ from fixture: got=%v want=%v", payload.label, m, payload.wantNames)
+	}
+	if !slices.Equal(o, m) {
+		t.Errorf("%s collection names differ: oracle=%v moncko=%v", payload.label, o, m)
+	}
+}
+
+func listCollectionNameSet(t failer, c *mongo.Client, ctx context.Context, db string, cmd bson.D) ([]string, int32, bool) {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database(db).RunCommand(ctx, cmd).Raw()
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return nil, ce.Code, false
 		}
-		cur, _ := res.Lookup("cursor").DocumentOK()
-		fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
-		elems, _ := bson.Raw(fb).Elements()
-		out := make([]string, 0, len(elems))
-		for _, e := range elems {
-			ed, _ := e.Value().DocumentOK()
-			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
-			out = append(out, n)
+		fatalOp(t, "listCollections", err)
+		return nil, 0, false
+	}
+	cur, ok := res.Lookup("cursor").DocumentOK()
+	if !ok {
+		t.Fatalf("listCollections: missing cursor document in %s", res.String())
+	}
+	fb, ok := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+	if !ok {
+		t.Fatalf("listCollections: missing firstBatch array in %s", res.String())
+	}
+	elems, err := bson.Raw(fb).Elements()
+	if err != nil {
+		t.Fatalf("listCollections firstBatch: %v", err)
+	}
+	out := make([]string, 0, len(elems))
+	for _, e := range elems {
+		ed, ok := e.Value().DocumentOK()
+		if !ok {
+			t.Fatalf("listCollections: non-document batch element %s", e.Value().String())
 		}
-		slices.Sort(out)
-		return out
+		n, ok := bson.Raw(ed).Lookup("name").StringValueOK()
+		if !ok {
+			t.Fatalf("listCollections: batch element missing name %s", bson.Raw(ed).String())
+		}
+		out = append(out, n)
 	}
-	cases := map[string]bson.D{
-		"full":              bD(bE("listCollections", 1)),
-		"nameOnly":          bD(bE("listCollections", 1), bE("nameOnly", true)),
-		"nameFilter":        bD(bE("listCollections", 1), bE("filter", bD(bE("name", "beta"))), bE("nameOnly", true)),
-		"nameFilterNoMatch": bD(bE("listCollections", 1), bE("filter", bD(bE("name", "nonesuch"))), bE("nameOnly", true)),
-	}
-	for name, cmd := range cases {
-		t.Run(name, func(t *testing.T) {
-			if o, m := names(b.oracle, cmd), names(b.moncko, cmd); !slices.Equal(o, m) {
-				t.Errorf("collection names differ: oracle=%v moncko=%v", o, m)
-			}
-		})
-	}
+	slices.Sort(out)
+	return out, 0, true
 }
 
 // TestDiffListDatabases: the system databases (admin/config/local) and any freshly-created user

@@ -123,20 +123,21 @@ func (p Placement) Valid() bool {
 type EvidenceRunner string
 
 const (
-	EvidenceFailLoud           EvidenceRunner = "failLoud"
-	EvidenceCommandError       EvidenceRunner = "commandError"
-	EvidenceStageParseError    EvidenceRunner = "stageParseError"
-	EvidenceCursorBatch        EvidenceRunner = "cursorBatch"
-	EvidenceCreateCommandReply EvidenceRunner = "createCommandReply"
-	EvidenceDropCommandReply   EvidenceRunner = "dropCommandReply"
-	EvidenceExprParity         EvidenceRunner = "exprParity"
+	EvidenceFailLoud             EvidenceRunner = "failLoud"
+	EvidenceCommandError         EvidenceRunner = "commandError"
+	EvidenceStageParseError      EvidenceRunner = "stageParseError"
+	EvidenceCursorBatch          EvidenceRunner = "cursorBatch"
+	EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
+	EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
+	EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+	EvidenceExprParity           EvidenceRunner = "exprParity"
 )
 
 // Valid reports whether r is one of the declared evidence runner enum values.
 func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
-		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceExprParity:
+		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceExprParity:
 		return true
 	default:
 		return false
@@ -148,18 +149,24 @@ func (r EvidenceRunner) Valid() bool {
 type EvidenceCase string
 
 const (
-	EvidenceCaseAbsent           EvidenceCase = "absent"
-	EvidenceCaseEmpty            EvidenceCase = "empty"
-	EvidenceCaseWithDocs         EvidenceCase = "withDocs"
-	EvidenceCaseSortEmptySpec    EvidenceCase = "sortEmptySpec"
-	EvidenceCaseSortDuplicateKey EvidenceCase = "sortDuplicateKey"
+	EvidenceCaseAbsent                           EvidenceCase = "absent"
+	EvidenceCaseEmpty                            EvidenceCase = "empty"
+	EvidenceCaseWithDocs                         EvidenceCase = "withDocs"
+	EvidenceCaseSortEmptySpec                    EvidenceCase = "sortEmptySpec"
+	EvidenceCaseSortDuplicateKey                 EvidenceCase = "sortDuplicateKey"
+	EvidenceCaseListCollectionsFull              EvidenceCase = "listCollectionsFull"
+	EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
+	EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
+	EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
 func (c EvidenceCase) Valid() bool {
 	switch c {
 	case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs,
-		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey:
+		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey,
+		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
+		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch:
 		return true
 	default:
 		return false
@@ -186,7 +193,7 @@ func (e Evidence) Valid() bool {
 		seen[c] = true
 	}
 	switch e.Runner {
-	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply:
+	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply:
 		return len(e.Cases) > 0
 	default:
 		return len(e.Cases) == 0
@@ -205,6 +212,14 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 	case EvidenceCreateCommandReply, EvidenceDropCommandReply:
 		switch c {
 		case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs:
+			return true
+		default:
+			return false
+		}
+	case EvidenceListCollectionsReply:
+		switch c {
+		case EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
+			EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch:
 			return true
 		default:
 			return false

@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -83,7 +83,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence runner reported valid")
 	}
 
-	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey} {
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
 		}
@@ -112,6 +112,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("drop command reply accepted stage parse evidence case")
+	}
+	if !(Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseListCollectionsNameFilter}}).Valid() {
+		t.Fatal("listCollections reply rejected listCollections evidence case")
+	}
+	if (Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+		t.Fatal("listCollections reply accepted target-state evidence case")
 	}
 	if (Evidence{Runner: EvidenceStageParseError, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec, EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("duplicate evidence case reported valid")

@@ -94,21 +94,26 @@ type EvidenceRunner string
 type EvidenceCase string
 
 const (
-    EvidenceFailLoud           EvidenceRunner = "failLoud"
-    EvidenceCommandError       EvidenceRunner = "commandError"
-    EvidenceStageParseError    EvidenceRunner = "stageParseError"
-    EvidenceCursorBatch        EvidenceRunner = "cursorBatch"
-    EvidenceCreateCommandReply EvidenceRunner = "createCommandReply"
-    EvidenceDropCommandReply   EvidenceRunner = "dropCommandReply"
-    EvidenceExprParity         EvidenceRunner = "exprParity"
+    EvidenceFailLoud             EvidenceRunner = "failLoud"
+    EvidenceCommandError         EvidenceRunner = "commandError"
+    EvidenceStageParseError      EvidenceRunner = "stageParseError"
+    EvidenceCursorBatch          EvidenceRunner = "cursorBatch"
+    EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
+    EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
+    EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+    EvidenceExprParity           EvidenceRunner = "exprParity"
 )
 
 const (
-    EvidenceCaseAbsent           EvidenceCase = "absent"
-    EvidenceCaseEmpty            EvidenceCase = "empty"
-    EvidenceCaseWithDocs         EvidenceCase = "withDocs"
-    EvidenceCaseSortEmptySpec    EvidenceCase = "sortEmptySpec"
-    EvidenceCaseSortDuplicateKey EvidenceCase = "sortDuplicateKey"
+    EvidenceCaseAbsent                           EvidenceCase = "absent"
+    EvidenceCaseEmpty                            EvidenceCase = "empty"
+    EvidenceCaseWithDocs                         EvidenceCase = "withDocs"
+    EvidenceCaseSortEmptySpec                    EvidenceCase = "sortEmptySpec"
+    EvidenceCaseSortDuplicateKey                 EvidenceCase = "sortDuplicateKey"
+    EvidenceCaseListCollectionsFull              EvidenceCase = "listCollectionsFull"
+    EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
+    EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
+    EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
 )
 ```
 

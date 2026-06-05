@@ -136,7 +136,7 @@ var commandSpecs = []commandSpec{
 	strictSpec("count", (*Dispatcher).count, countFields),
 	strictSpec("distinct", (*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
 	strictSpec("aggregate", (*Dispatcher).aggregate, aggregateFields),
-	strictSpec("listcollections", (*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops")),
+	strictSpec("listcollections", (*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops"), listCollectionsReplyParity()),
 	strictSpec("listindexes", (*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
 
 	// writes
@@ -336,6 +336,25 @@ func dropCommandReplyParity() surface.Guarantee {
 		Evidence: surface.Evidence{
 			Runner: surface.EvidenceDropCommandReply,
 			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
+		},
+	}
+}
+
+func listCollectionsReplyParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "full/nameOnly/filter collection name set",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareLogicalSet,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCursorReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceListCollectionsReply,
+			Cases: []surface.EvidenceCase{
+				surface.EvidenceCaseListCollectionsFull,
+				surface.EvidenceCaseListCollectionsNameOnly,
+				surface.EvidenceCaseListCollectionsNameFilter,
+				surface.EvidenceCaseListCollectionsNameFilterNoMatch,
+			},
 		},
 	}
 }

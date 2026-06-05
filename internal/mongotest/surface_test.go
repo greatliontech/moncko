@@ -299,6 +299,53 @@ func TestDropCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestListCollectionsReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range listCollectionsReplySurfaceGuarantees() {
+		if !isListCollectionsReplySurface(row) {
+			t.Fatalf("%s: incompatible listCollections reply evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := listCollectionsReplyPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("listCollections reply payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty listCollections reply payload list", describeSurface(row))
+		}
+		wantCases, ok := listCollectionsReplyExpectedCases(row)
+		if !ok {
+			t.Fatalf("%s: missing listCollections reply case contract", describeSurface(row))
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" || payload.cmd == nil || !payload.evidenceCase.Valid() {
+				t.Fatalf("%s: incomplete listCollections reply payload %#v", describeSurface(row), payload)
+			}
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected listCollections reply case %q", describeSurface(row), payload.evidenceCase)
+			}
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate listCollections reply case %q", describeSurface(row), payload.evidenceCase)
+			}
+			seenCases[payload.evidenceCase] = true
+		}
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing listCollections reply case %q", describeSurface(row), evidenceCase)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing listCollections reply payload", describeSurface(row))
+		}
+	}
+}
+
 func TestCursorBatchPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range cursorBatchSurfaceGuarantees() {
@@ -456,6 +503,10 @@ func createCommandReplySurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCreateCommandReply)
 }
 
+func listCollectionsReplySurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceListCollectionsReply)
+}
+
 func isCreateCommandReplySurface(row surface.Guarantee) bool {
 	return row.Evidence.Runner == surface.EvidenceCreateCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "create" && row.Region == "target states byte-exact ok reply" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
 }
@@ -492,6 +543,32 @@ func dropCommandReplyExpectedCases(row surface.Guarantee) (map[surface.EvidenceC
 	return evidenceCaseSet(row.Evidence.Cases), true
 }
 
+func isListCollectionsReplySurface(row surface.Guarantee) bool {
+	return row.Evidence.Runner == surface.EvidenceListCollectionsReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "listcollections" && row.Region == "full/nameOnly/filter collection name set" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareLogicalSet && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCursorReply && len(row.Evidence.Cases) > 0
+}
+
+func listCollectionsReplyExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if !isListCollectionsReplySurface(row) {
+		return nil, false
+	}
+	want := map[surface.EvidenceCase]bool{
+		surface.EvidenceCaseListCollectionsFull:              true,
+		surface.EvidenceCaseListCollectionsNameOnly:          true,
+		surface.EvidenceCaseListCollectionsNameFilter:        true,
+		surface.EvidenceCaseListCollectionsNameFilterNoMatch: true,
+	}
+	got := evidenceCaseSet(row.Evidence.Cases)
+	if len(row.Evidence.Cases) != len(want) {
+		return nil, false
+	}
+	for evidenceCase := range want {
+		if !got[evidenceCase] {
+			return nil, false
+		}
+	}
+	return want, true
+}
+
 func cursorBatchSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCursorBatch)
 }
@@ -507,6 +584,7 @@ func surfaceEvidence() map[string][]string {
 	addStageParseErrorEvidence(m)
 	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
+	addListCollectionsReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
 	return m
