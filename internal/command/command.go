@@ -254,6 +254,8 @@ func SurfaceGuarantees() []surface.Guarantee {
 		errorCode(surface.FamilyOption, "count.skip", "negative"),
 		errorCode(surface.FamilyOption, "getMore.batchSize", "negative"),
 		errorCode(surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"),
+		errorCode(surface.FamilyNestedOption, "update.updates[].notAField", "unknown field"),
+		errorCode(surface.FamilyNestedOption, "delete.deletes[].notAField", "unknown field"),
 
 		failLoud(surface.FamilyOption, "find.collation", "simple collation"),
 		failLoud(surface.FamilyOption, "find.let", "command variables"),

@@ -90,6 +90,14 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "getMore maxTimeMS non-awaitData", setup: commandErrorSetupCursor, getMoreCmd: func(coll string, id int64) bson.D {
 		return bD(bE("getMore", id), bE("collection", coll), bE("maxTimeMS", int32(1)))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"}}},
+	{name: "update statement unknown field", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
+		updates := bson.A{bD(bE("q", bD()), bE("u", bD(bE("$set", bD(bE("a", int32(1)))))), bE("notAField", int32(1)))}
+		return bD(bE("update", coll), bE("updates", updates))
+	}, evidence: []surfaceRef{{surface.FamilyNestedOption, "update.updates[].notAField", "unknown field"}}},
+	{name: "delete statement unknown field", setup: commandErrorSetupNone, cmd: func(coll string) bson.D {
+		deletes := bson.A{bD(bE("q", bD()), bE("limit", int32(1)), bE("notAField", int32(1)))}
+		return bD(bE("delete", coll), bE("deletes", deletes), bE("ordered", true))
+	}, evidence: []surfaceRef{{surface.FamilyNestedOption, "delete.deletes[].notAField", "unknown field"}}},
 }
 
 func addCommandErrorEvidence(m map[string][]string) {
