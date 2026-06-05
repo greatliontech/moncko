@@ -45,6 +45,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 		return parseLet(rv, pc)
 	case "$literal", "$const":
 		return parseLiteral(rv)
+	case "$meta":
+		return parseMeta(rv)
 	case "$add":
 		return parseVariadicArith(rv, pc, func(a []Expr) Expr { return &addExpr{args: a} })
 	case "$multiply":
@@ -958,6 +960,35 @@ func parseLiteral(rv bson.RawValue) (Expr, error) {
 	return &constant{v}, nil
 }
 
+// --- $meta (implemented only for names whose no-source value is missing) ---
+
+func parseMeta(rv bson.RawValue) (Expr, error) {
+	name, ok := rv.StringValueOK()
+	if !ok {
+		return nil, mongoerr.New(mongoerr.CodeMetaNonString, "$meta only supports string arguments")
+	}
+	switch name {
+	case "vectorSearchScore", "indexKey", "randVal", "searchHighlights", "searchScore",
+		"searchScoreDetails", "searchSequenceToken", "timeseriesBucketMinTime", "timeseriesBucketMaxTime":
+		return &metaExpr{}, nil
+	case "score", "scoreDetails":
+		return nil, mongoerr.New(mongoerr.CodeFailedToParse,
+			"'featureFlagRankFusionFull' must be enabled to use 'score' or 'scoreDetails' meta field")
+	case "textScore", "geoNearDistance", "geoNearPoint", "sortKey", "recordId":
+		return nil, mongoerr.Unimplemented("$meta " + name + " metadata")
+	default:
+		return nil, mongoerr.Newf(mongoerr.CodeMetaUnknown, "Unsupported $meta field: %s", name)
+	}
+}
+
+type metaExpr struct{}
+
+func (*metaExpr) isExpr() {}
+
+func (*metaExpr) Eval(*EvalCtx) (value.Value, error) { return value.Missing{}, nil }
+
+func (m *metaExpr) Optimize() (Expr, error) { return m, nil }
+
 // --- shared optimize for the fold-iff-all-const operators (cmp/bool/not/cond/ifNull) ---
 
 // optFold optimizes the children in place and, if they are all constant, folds the node to a Constant
@@ -983,5 +1014,4 @@ func optFold(node Expr, args []Expr) (Expr, error) {
 var unimplementedExprOps = map[string]bool{
 	"dateFromString": true,
 	"function":       true,
-	"meta":           true,
 }

@@ -21,6 +21,8 @@ const (
 	CodeExprWrongFieldCount Code = 15983 // an expression spec must contain exactly one field
 	CodeExprArity           Code = 16020 // an expression operator's fixed-arity mismatch
 	CodeExprUndefinedVar    Code = 17276 // use of an undefined variable
+	CodeMetaNonString       Code = 17307 // $meta only supports string arguments
+	CodeMetaUnknown         Code = 17308 // unsupported $meta field name
 
 	CodeExpectedObject Code = 10065 // "invalid parameter: expected an object (<field>)"
 

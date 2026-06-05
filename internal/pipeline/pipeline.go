@@ -559,7 +559,7 @@ func parseDocStage(pc *pipeCtx, name string, spec bson.RawValue) (docStage, erro
 		if spec.Type != bson.TypeEmbeddedDocument {
 			return nil, mongoerr.New(mongoerr.CodeProjectNotObject, "$project specification must be an object")
 		}
-		return parseProject(subDocOf(spec), false, pc.vars)
+		return parseProject(subDocOf(spec), false, false, pc.vars)
 	case "$unset":
 		return parseUnset(spec)
 	default:
@@ -679,7 +679,7 @@ func parseStage(pc *pipeCtx, stageObj bson.Raw) (stageFn, error) {
 		if spec.Type != bson.TypeEmbeddedDocument {
 			return nil, mongoerr.New(mongoerr.CodeProjectNotObject, "$project specification must be an object")
 		}
-		exec, err := parseProject(subDocOf(spec), false, pc.vars) // aggregate: an empty $project is 51272
+		exec, err := parseProject(subDocOf(spec), false, false, pc.vars) // aggregate: an empty $project is 51272
 		if err != nil {
 			return nil, err
 		}

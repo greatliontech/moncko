@@ -1,7 +1,7 @@
-# $meta — loud-unimplemented (SBE-vs-classic engine split + unmodeled query metadata)
+# $meta source-backed metadata — loud-unimplemented
 
-Lands: when moncko models mongod's SBE-vs-classic engine split (likely never) AND the query-execution
-metadata sources ($text / $search / $vectorSearch / $geoNear / sortKey / recordId) are implemented
+Lands: when moncko models the query-execution metadata sources ($text / $search / $vectorSearch /
+$geoNear / sortKey / recordId) and the remaining SBE-vs-classic unavailable-metadata split
 
 ## What $meta is
 
@@ -10,7 +10,21 @@ stages or query execution attach to a document — it has no operand of its own,
 of 16 metadata types (document_metadata_fields.cpp `kMetaNameToMetaType`). Each evaluates
 `root.metadata().get<type>()`, returning the value if the metadata is present or **missing** if not.
 
-## Why it is not implemented — the engine split
+## Implemented matchable subset
+
+11 of the 16 types are individually matchable with moncko's single engine and are implemented directly:
+
+- The 9 no-source metadata names (`vectorSearchScore`, `indexKey`, `randVal`, `searchHighlights`,
+  `searchScore`, `searchScoreDetails`, `searchSequenceToken`, `timeseriesBucketMinTime`,
+  `timeseriesBucketMaxTime`) evaluate to **missing**, matching both engines when no upstream source has
+  attached metadata.
+- `score`/`scoreDetails` reject at parse with `FailedToParse` (9), matching stock MongoDB 8.0 where
+  `featureFlagRankFusionFull` defaults off.
+- Non-string arguments and unknown names follow MongoDB's parser errors (17307 / 17308).
+
+This partial is intentionally source-free: moncko does not synthesize query-execution metadata.
+
+## Remaining blocker — the engine split
 
 The behaviour for an *unavailable* metadata field is **not the same across mongod's two execution
 engines**, which is the fatal problem for moncko's single engine. Probed against the pinned oracle
@@ -30,10 +44,10 @@ engines**, which is the fatal problem for moncko's single engine. Probed against
 A single engine cannot reproduce both the SBE eval-time error (40218 / BadValue) **and** classic's
 silent-missing for `textScore`/`geoNear*`/`sortKey`. The narrower observable engine splits that do not
 require metadata sources are modeled directly and pinned by `TestDiffCountDocumentsSBEMissingMinKey` and
-`TestDiffAggregateSwitchNoDefaultCodes`; `$meta` remains deferred because its unavailable-field errors
-and metadata values depend on per-document query-execution metadata moncko does not carry.
+`TestDiffAggregateSwitchNoDefaultCodes`; the remaining `$meta` blocker is the unavailable-field behavior
+and metadata values for the 5 source-backed names.
 
-## Why it is not implemented — unmodeled metadata sources
+## Remaining blocker — unmodeled metadata sources
 
 Even setting the engine split aside, the values themselves come from features moncko does not model:
 
@@ -48,33 +62,19 @@ Even setting the engine split aside, the values themselves come from features mo
 `recordId` in particular exposes a storage-engine internal (a per-scan record id) that has no faithful
 analogue in moncko's in-memory store.
 
-## The matchable subset (for a future partial)
-
-11 of the 16 types *are* individually matchable with a single engine, if a partial is ever wanted:
-
-- The 9 always-missing types (`vectorSearchScore`, `indexKey`, `randVal`, `searchHighlights`,
-  `searchScore`, `searchScoreDetails`, `searchSequenceToken`, `timeseriesBucketMinTime`,
-  `timeseriesBucketMaxTime`) → moncko returns missing, matching both engines.
-- `score`/`scoreDetails` → reject at parse with FailedToParse (9), matching the FF-off oracle (this is
-  FCV/feature-flag-dependent, so it is pinned to the stock-8.0 default).
-
 The 5 blocked types (`textScore`, `geoNearDistance`, `geoNearPoint`, `sortKey`, `recordId`) carry the
-engine split and the unmodeled-metadata problem and would have to stay loud-failed and curated out of
-the differential. Because the value of a partial $meta is marginal (these metas are meaningful only in
-their source-feature context, which moncko lacks) and the parse-success-then-loud-fail shape would
-itself diverge from the oracle for the 5 blocked types, $meta is deferred **whole** rather than shipped
-as a fragile partial.
+engine split and the unmodeled-metadata problem, so moncko keeps them loud-failed and curated out of the
+differential until their source feature exists.
 
-## Handling (until/unless this lands)
+## Handling
 
-`$meta` stays in `unimplementedExprOps` (operators.go) → it parses/evaluates to a loud `Unimplemented`
-(code 115, the recognized-but-unimplemented marker), never a wrong result. No differential exercises it
-(the oracle would error 40218 / return a sortKey/recordId value where moncko returns 115 — the
-deliberate unimplemented-loud state, not a silent divergence).
+`$meta` is an expression operator for the matchable subset above. Source-backed names parse to loud
+`Unimplemented` (code 115, the recognized-but-unimplemented marker), never a guessed missing/value. No
+differential exercises the 5 blocked names because the oracle would error 40218 / return a
+sortKey/recordId value where moncko deliberately returns 115.
 
 ## Resolution
 
-If/when moncko models the SBE-vs-classic engine split, implement the always-missing subset and the
-FF-gated parse rejects first (the matchable 11), then the source-feature-backed types as those features
-land ($sort sortKey metadata, $text/$search/$geoNear, storage record ids). On completion remove `meta`
-from `unimplementedExprOps`, add the differential, and delete this issue.
+Implement the source-feature-backed types as those features land ($sort sortKey metadata,
+`$text`/`$search`/`$geoNear`, storage record ids). On completion add the differential for those names and
+delete this issue.

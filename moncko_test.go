@@ -299,6 +299,31 @@ func TestFindUnimplementedOperatorIsLoud(t *testing.T) {
 	}
 }
 
+func TestMetaSourceBackedNamesAreLoud(t *testing.T) {
+	cli := testClient(t)
+	for _, name := range []string{"textScore", "geoNearDistance", "geoNearPoint", "sortKey", "recordId"} {
+		t.Run(name, func(t *testing.T) {
+			err := cli.Database("test").RunCommand(ctx(t), bson.D{
+				{Key: "aggregate", Value: "meta_loud"},
+				{Key: "pipeline", Value: bson.A{
+					bson.D{{Key: "$project", Value: bson.D{{Key: "m", Value: bson.D{{Key: "$meta", Value: name}}}}}},
+				}},
+				{Key: "cursor", Value: bson.D{}},
+			}).Err()
+			if err == nil {
+				t.Fatal("expected source-backed $meta to error")
+			}
+			var ce mongo.CommandError
+			if !errors.As(err, &ce) {
+				t.Fatalf("expected mongo.CommandError, got %T: %v", err, err)
+			}
+			if ce.Code != int32(mongoerr.CodeCommandNotSupported) {
+				t.Errorf("code = %d, want %d (Unimplemented)", ce.Code, mongoerr.CodeCommandNotSupported)
+			}
+		})
+	}
+}
+
 // TestConcurrentInsertFind exercises the store under concurrent connections (the RWMutex invariant);
 // run with -race.
 func TestConcurrentInsertFind(t *testing.T) {

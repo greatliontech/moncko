@@ -1082,6 +1082,30 @@ func TestDiffFindProjectionRapid(t *testing.T) {
 	})
 }
 
+func TestDiffFindProjectionMetaTypeRules(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)), bE("b", "x"), bE("m", "stored"))})
+
+	cases := []struct {
+		name string
+		proj bson.D
+	}{
+		{"meta-only", bD(bE("m", bD(bE("$meta", "randVal"))))},
+		{"meta-id-excluded", bD(bE("_id", int32(0)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"meta-id-included", bD(bE("_id", int32(1)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"exclusion-with-meta", bD(bE("a", int32(0)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"inclusion-with-meta", bD(bE("a", int32(1)), bE("m", bD(bE("$meta", "randVal"))))},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			opts := options.Find().SetProjection(c.proj).SetSort(bson.D{{Key: "_id", Value: 1}})
+			compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), logicalSpec())
+		})
+	}
+}
+
 // --- $group $addToSet / $mergeObjects differential ---
 
 // genGSMDoc builds {_id, g, v, d}: g is the group key, v a scalar for $addToSet, and d a document

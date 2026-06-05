@@ -128,6 +128,12 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 			out.MarkMaterialized()
 		}
 		e.root.applyProjections(in, out, false, rawFastPath)
+		if e.root.hasComputed {
+			ctx := (&expr.EvalCtx{Root: in, SBESwitchNoMatchCode: e.sbeExpr}).WithVars(e.vars)
+			if err := e.root.applyExpressions(out, ctx); err != nil {
+				return nil, err
+			}
+		}
 		return out, nil
 	default: // addition
 		out := in.Clone()
@@ -320,7 +326,7 @@ func (e *projExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 // ParseFindProjection compiles a find projection into a raw-document stage. Find allows an empty
 // projection {} (a no-op exclusion) and has no correlated variables.
 func ParseFindProjection(spec bson.Raw) (RawStage, error) {
-	exec, err := parseProject(spec, true, nil)
+	exec, err := parseProject(spec, true, true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -477,17 +483,19 @@ func fieldPathComponents(key string) ([]string, error) {
 type projParseCtx struct {
 	typeKnown   bool
 	inclusion   bool
+	find        bool
+	hasMeta     bool
 	idSpecified bool
 	idIncluded  bool
 	idExcluded  bool
 }
 
 // parseProject compiles a $project / find-projection spec (projection_parser.cpp parseAndAnalyze,
-// aggregate subset: no find-only $slice/$elemMatch/positional/$meta). It determines the projection
+// aggregate subset: no find-only $slice/$elemMatch/positional). It determines the projection
 // type, validates inclusion/exclusion mixing, and applies the _id default rules. allowEmpty selects
 // the find policy (an empty spec {} is a valid no-op exclusion) versus the aggregate policy (an empty
 // $project is 51272).
-func parseProject(spec bson.Raw, allowEmpty bool, vars *expr.Vars) (*projExec, error) {
+func parseProject(spec bson.Raw, allowEmpty bool, find bool, vars *expr.Vars) (*projExec, error) {
 	elems, err := spec.Elements()
 	if err != nil {
 		return nil, mongoerr.New(mongoerr.CodeBadValue, "malformed $project specification")
@@ -495,7 +503,7 @@ func parseProject(spec bson.Raw, allowEmpty bool, vars *expr.Vars) (*projExec, e
 	if len(elems) == 0 && !allowEmpty {
 		return nil, mongoerr.New(mongoerr.CodeProjectEmpty, "projection specification must have at least one field")
 	}
-	pc := &projParseCtx{}
+	pc := &projParseCtx{find: find}
 	root := newProjNode()
 	for _, e := range elems {
 		if k := e.Key(); k == "_id" || strings.HasPrefix(k, "_id.") {
@@ -505,10 +513,14 @@ func parseProject(spec bson.Raw, allowEmpty bool, vars *expr.Vars) (*projExec, e
 			return nil, err
 		}
 	}
-	// Ambiguous specs (only _id and/or no inclusions) fall back to the _id-driven default: an {_id:1}
-	// is inclusion, an {_id:0} (or nothing) is exclusion.
+	// Ambiguous specs (only _id, $meta, and/or no inclusions) fall back to mongo's compatibility rules:
+	// aggregate {$meta} defaults to inclusion, while find {$meta} is exclusion unless {_id:1} is present.
 	if !pc.typeKnown {
-		pc.inclusion = pc.idIncluded
+		if pc.hasMeta {
+			pc.inclusion = !pc.find || pc.idIncluded
+		} else {
+			pc.inclusion = pc.idIncluded
+		}
 	}
 	// _id default rules: inclusion keeps _id unless excluded; an explicit {_id:1} in an exclusion is
 	// redundant (exclusion keeps _id anyway) so its leaf is dropped, leaving every remaining path leaf
@@ -553,10 +565,15 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 		sub := bson.Raw(doc)
 		sel, _ := sub.Elements()
 		if len(sel) == 1 && strings.HasPrefix(sel[0].Key(), "$") { // an expression (computed field)
-			if pc.typeKnown && !pc.inclusion {
+			isMeta := sel[0].Key() == "$meta"
+			if pc.typeKnown && !pc.inclusion && !isMeta {
 				return mongoerr.New(mongoerr.CodeProjectExprInExcl, "Cannot use expression other than $meta in exclusion projection")
 			}
-			pc.typeKnown, pc.inclusion = true, true
+			if isMeta {
+				pc.hasMeta = true
+			} else {
+				pc.typeKnown, pc.inclusion = true, true
+			}
 			e, perr := expr.ParseWith(val, vars)
 			if perr != nil {
 				return perr

@@ -161,6 +161,61 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	}
 }
 
+func TestDiffMetaAlwaysMissingProject(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)), bE("m", "stored"))})
+
+	for _, name := range []string{
+		"vectorSearchScore", "indexKey", "randVal", "searchHighlights", "searchScore",
+		"searchScoreDetails", "searchSequenceToken", "timeseriesBucketMinTime", "timeseriesBucketMaxTime",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+				bD(bE("$project", bD(bE("_id", int32(0)), bE("m", bD(bE("$meta", name)))))),
+			}), bE("cursor", bD()))
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+		})
+	}
+}
+
+func TestDiffMetaParseValidation(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)))})
+
+	cases := []struct {
+		name string
+		arg  any
+		code mongoerr.Code
+	}{
+		{"non-string", int32(1), mongoerr.CodeMetaNonString},
+		{"unknown-name", "nosuchMeta", mongoerr.CodeMetaUnknown},
+		{"score-feature-flag", "score", mongoerr.CodeFailedToParse},
+		{"score-details-feature-flag", "scoreDetails", mongoerr.CodeFailedToParse},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+				bD(bE("$project", bD(bE("m", bD(bE("$meta", c.arg)))))),
+			}), bE("cursor", bD()))
+			oracle := runAggregate(t, b.oracle, cmd)
+			moncko := runAggregate(t, b.moncko, cmd)
+			compareResults(t, oracle, moncko, byteExactSpec())
+			for _, res := range []struct {
+				backend string
+				got     findResult
+			}{{"oracle", oracle}, {"moncko", moncko}} {
+				if !res.got.failed || res.got.code != int32(c.code) {
+					t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, c.code)
+				}
+			}
+		})
+	}
+}
+
 // --- array-accessor expression differential ($size/$arrayElemAt/$first/$last) ---
 
 // genArrayAccessorDoc builds {_id, arr} where arr spans every accessor branch: an array of curated
