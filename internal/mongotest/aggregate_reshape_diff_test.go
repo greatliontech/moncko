@@ -182,12 +182,7 @@ func genArrayAccessorDoc(t *rapid.T, id int) bson.Raw {
 	case 2:
 		d.Set("arr", value.Int32(int32(rapid.IntRange(-5, 5).Draw(t, "scalar")))) // non-array
 	default:
-		n := rapid.IntRange(0, 5).Draw(t, "alen")
-		a := make(value.Array, n)
-		for i := range a {
-			a[i] = genGroupScalar(t)
-		}
-		d.Set("arr", a)
+		d.Set("arr", genGroupScalarArray(t, "alen", 5))
 	}
 	return mustRawDoc(d)
 }
@@ -356,12 +351,7 @@ func genSetArrayDoc(t *rapid.T, id int) bson.Raw {
 		case 2:
 			d.Set(f, value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "sc_"+f)))) // non-array
 		default:
-			nn := rapid.IntRange(0, 4).Draw(t, "n_"+f)
-			arr := make(value.Array, nn)
-			for i := range arr {
-				arr[i] = genGroupScalar(t)
-			}
-			d.Set(f, arr)
+			d.Set(f, genGroupScalarArray(t, "n_"+f, 4))
 		}
 	}
 	return mustRawDoc(d)

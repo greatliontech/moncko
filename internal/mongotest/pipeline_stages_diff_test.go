@@ -1637,12 +1637,7 @@ func TestDiffBucketAutoGranularityRapid(t *testing.T) {
 
 // genScalarArray draws a 0–4 element array of curated scalars (genGroupScalar — no MinKey/MaxKey).
 func genScalarArray(t *rapid.T) value.Array {
-	n := rapid.IntRange(0, 4).Draw(t, "alen")
-	a := make(value.Array, n)
-	for i := range a {
-		a[i] = genGroupScalar(t)
-	}
-	return a
+	return genGroupScalarArray(t, "alen", 4)
 }
 
 // genUnwindDoc builds an $unwind corpus document {_id, arr, x}: arr is missing, null, an empty array,

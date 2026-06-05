@@ -618,6 +618,15 @@ func genSetScalarB(t *rapid.T) any {
 	}
 }
 
+func genSetScalarArrayB(t *rapid.T, lengthLabel string) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, lengthLabel)
+	a := make(bson.A, n)
+	for i := range a {
+		a[i] = genSetScalarB(t)
+	}
+	return a
+}
+
 // genSetOperand draws one operand for a set expression: a field path into the corpus (resolves to its
 // array/non-array/null/missing value at runtime — the runtime error and null paths) or an inline
 // constant (an array literal, or a bare scalar/null — the constant-operand paths, incl. $setEquals's
@@ -629,12 +638,7 @@ func genSetOperand(t *rapid.T) any {
 	case 4:
 		return genSetScalarB(t) // constant non-array
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "scn")
-		a := make(bson.A, n)
-		for i := range a {
-			a[i] = genSetScalarB(t)
-		}
-		return a // constant array
+		return genSetScalarArrayB(t, "scn") // constant array
 	}
 }
 
@@ -1390,12 +1394,7 @@ func genArrayOperandB(t *rapid.T) any {
 	case 3:
 		return genSetScalarB(t) // constant non-array / null
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "acn")
-		a := make(bson.A, n)
-		for i := range a {
-			a[i] = genSetScalarB(t)
-		}
-		return a
+		return genSetScalarArrayB(t, "acn")
 	}
 }
 
@@ -1654,12 +1653,7 @@ func TestDiffReduceRapid(t *testing.T) {
 		case 0:
 			input = genSetScalarB(t) // constant non-array / null
 		case 1:
-			n := rapid.IntRange(0, 4).Draw(t, "ricn")
-			a := make(bson.A, n)
-			for i := range a {
-				a[i] = genSetScalarB(t)
-			}
-			input = a
+			input = genSetScalarArrayB(t, "ricn")
 		}
 		// initialValue: 0, 1, [], a small scalar, or the $b field.
 		initial := rapid.SampledFrom([]any{int32(0), int32(1), bson.A{}, "$b"}).Draw(t, "rinit")
@@ -1798,12 +1792,7 @@ func genZipInput(t *rapid.T) any {
 	case 4:
 		return genSetScalarB(t) // constant non-array / null
 	default:
-		n := rapid.IntRange(0, 4).Draw(t, "zcn")
-		a := make(bson.A, n)
-		for i := range a {
-			a[i] = genSetScalarB(t)
-		}
-		return a
+		return genSetScalarArrayB(t, "zcn")
 	}
 }
 

@@ -127,6 +127,15 @@ func genGroupScalar(t *rapid.T) value.Value {
 	}
 }
 
+func genGroupScalarArray(t *rapid.T, lengthLabel string, maxLen int) value.Array {
+	n := rapid.IntRange(0, maxLen).Draw(t, lengthLabel)
+	a := make(value.Array, n)
+	for i := range a {
+		a[i] = genGroupScalar(t)
+	}
+	return a
+}
+
 // genGroupSpec builds a $group specification: an _id group key ("$g", null, or a constant) and a
 // random subset of the implemented accumulators ($sum/$avg over the non-decimal numeric field n, $min/$max/
 // $first/$last/$push over the scalar field v, $count, and a constant $sum). Occasionally it emits a
@@ -256,18 +265,13 @@ func TestDiffGroupDecimalAccumulators(t *testing.T) {
 
 // --- $setWindowFields differential (chunk 1: documents-window $sum/$avg/$min/$max/$count/$push) ---
 
-// drawPermutation draws a Fisher-Yates permutation for unique sort-key corpora while preserving the
-// existing per-swap rapid label.
+// drawPermutation delegates to rapid's shrink-friendly permutation generator for unique sort-key corpora.
 func drawPermutation(t *rapid.T, n int) []int {
 	perm := make([]int, n)
 	for i := range perm {
 		perm[i] = i
 	}
-	for i := n - 1; i > 0; i-- {
-		j := rapid.IntRange(0, i).Draw(t, "perm")
-		perm[i], perm[j] = perm[j], perm[i]
-	}
-	return perm
+	return rapid.Permutation(perm).Draw(t, "perm")
 }
 
 // genWindowDoc builds a corpus document: a unique _id, a small-int partition key g, a UNIQUE sort key s
@@ -844,6 +848,13 @@ func TestDiffWindowLocf(t *testing.T) {
 
 // --- $setWindowFields $linearFill (linear interpolation fill) ---
 
+func fillSortValue(s int, dateMode bool) value.Value {
+	if dateMode {
+		return value.Datetime(int64(s) * 86400000) // unique day offsets → a strictly increasing date key
+	}
+	return value.Int32(int32(s))
+}
+
 // genWindowLinearFillDoc builds a corpus document for the $linearFill differential as a mutable
 // *value.Document (the test mutates it per error mode): a unique _id, a partition key g, a UNIQUE sort
 // key s (numeric or a date, per dateMode), and a fill field val that is ~2/5 nullish (missing or null,
@@ -853,11 +864,7 @@ func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Documen
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fg"))))
-	if dateMode {
-		d.Set("s", value.Datetime(int64(s)*86400000)) // unique day offsets → a strictly increasing date key
-	} else {
-		d.Set("s", value.Int32(int32(s)))
-	}
+	d.Set("s", fillSortValue(s, dateMode))
 	// Fill values stay within the exactly-representable-double regime (|v| < 2^53), where moncko's float64
 	// interpolation equals mongod's Value arithmetic exactly; a known point returns its exact value.
 	switch rapid.IntRange(0, 5).Draw(t, "fvk") {
@@ -1056,11 +1063,7 @@ func genFillDoc(t *rapid.T, id, s int, dateMode bool) bson.Raw {
 	h := value.NewDocument()
 	h.Set("k", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "fhk")))) // nested partition-key source
 	d.Set("h", h)
-	if dateMode {
-		d.Set("s", value.Datetime(int64(s)*86400000)) // strictly-increasing day offsets → a unique date key
-	} else {
-		d.Set("s", value.Int32(int32(s)))
-	}
+	d.Set("s", fillSortValue(s, dateMode))
 	if v, ok := genFillNumeric(t, "lin"); ok {
 		d.Set("lin", v)
 	}
