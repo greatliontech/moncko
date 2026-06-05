@@ -43,7 +43,12 @@ func exprEntries() []surface.Entry[exprParser] {
 		exprOp("$let", parseLet),
 		exprOp("$literal", func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseLiteral(rv) }),
 		exprOp("$const", func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseLiteral(rv) }),
-		exprOp("$meta", func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseMeta(rv) }),
+		exprOp("$meta", func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseMeta(rv) },
+			metaParseError("project non-string argument", surface.EvidenceCaseMetaNonString),
+			metaParseError("project unknown name", surface.EvidenceCaseMetaUnknownName),
+			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
+			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
+		),
 		exprOp("$add", func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 			return parseVariadicArith(rv, pc, func(a []Expr) Expr { return &addExpr{args: a} })
 		}, parity("$add", "decimal+int/long", surface.CompareByteExact)),
@@ -338,6 +343,18 @@ func failLoud(name, region string, placement surface.Placement, issue string) su
 		Placement:   placement,
 		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
 		Issue:       issue,
+	}
+}
+
+func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
+	return surface.Guarantee{
+		Atom:        surface.Atom{Family: surface.FamilyExpr, Name: "$meta"},
+		Region:      region,
+		Expectation: surface.ExpectationError,
+		Compare:     surface.CompareErrorCode,
+		Oracle:      surface.OracleStandaloneRejects,
+		Placement:   surface.PlacementParseTime,
+		Evidence:    surface.Evidence{Runner: surface.EvidenceMetaParseError, Cases: []surface.EvidenceCase{evidenceCase}},
 	}
 }
 

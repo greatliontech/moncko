@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceRenameCommandReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -83,7 +83,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence runner reported valid")
 	}
 
-	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseRenameStateMatrix} {
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
 		}
@@ -118,6 +118,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
 		t.Fatal("listCollections reply accepted target-state evidence case")
+	}
+	if !(Evidence{Runner: EvidenceMetaParseError, Cases: []EvidenceCase{EvidenceCaseMetaUnknownName}}).Valid() {
+		t.Fatal("meta parse error rejected meta evidence case")
+	}
+	if (Evidence{Runner: EvidenceMetaParseError, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
+		t.Fatal("meta parse error accepted stage parse evidence case")
 	}
 	if !(Evidence{Runner: EvidenceRenameCommandReply, Cases: []EvidenceCase{EvidenceCaseRenameStateMatrix}}).Valid() {
 		t.Fatal("rename command reply rejected state-matrix evidence case")

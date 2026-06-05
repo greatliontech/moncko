@@ -130,6 +130,7 @@ const (
 	EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
 	EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
 	EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+	EvidenceMetaParseError       EvidenceRunner = "metaParseError"
 	EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
 	EvidenceExprParity           EvidenceRunner = "exprParity"
 )
@@ -139,7 +140,7 @@ func (r EvidenceRunner) Valid() bool {
 	switch r {
 	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
 		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply,
-		EvidenceRenameCommandReply, EvidenceExprParity:
+		EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity:
 		return true
 	default:
 		return false
@@ -160,6 +161,10 @@ const (
 	EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
 	EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
 	EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
+	EvidenceCaseMetaNonString                    EvidenceCase = "metaNonString"
+	EvidenceCaseMetaUnknownName                  EvidenceCase = "metaUnknownName"
+	EvidenceCaseMetaScoreFeatureFlag             EvidenceCase = "metaScoreFeatureFlag"
+	EvidenceCaseMetaScoreDetailsFeatureFlag      EvidenceCase = "metaScoreDetailsFeatureFlag"
 	EvidenceCaseRenameStateMatrix                EvidenceCase = "renameStateMatrix"
 )
 
@@ -170,6 +175,8 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
+		EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
+		EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag,
 		EvidenceCaseRenameStateMatrix:
 		return true
 	default:
@@ -197,7 +204,7 @@ func (e Evidence) Valid() bool {
 		seen[c] = true
 	}
 	switch e.Runner {
-	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceRenameCommandReply:
+	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply:
 		return len(e.Cases) > 0
 	default:
 		return len(e.Cases) == 0
@@ -224,6 +231,14 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 		switch c {
 		case EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 			EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch:
+			return true
+		default:
+			return false
+		}
+	case EvidenceMetaParseError:
+		switch c {
+		case EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
+			EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag:
 			return true
 		default:
 			return false

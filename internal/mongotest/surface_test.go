@@ -205,6 +205,56 @@ func TestStageParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestMetaParseErrorPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range metaParseErrorSurfaceGuarantees() {
+		if !isMetaParseErrorSurface(row) {
+			t.Fatalf("%s: incompatible meta parse error evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := metaParseErrorPayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("meta parse error payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty meta parse error payload list", describeSurface(row))
+		}
+		wantCases, ok := metaParseErrorExpectedCases(row)
+		if !ok {
+			t.Fatalf("%s: missing meta parse error case contract", describeSurface(row))
+		}
+		if _, ok := metaParseErrorExpectedCode(row); !ok {
+			t.Fatalf("%s: missing meta parse expected code", describeSurface(row))
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" || !payload.evidenceCase.Valid() {
+				t.Fatalf("%s: incomplete meta parse error payload %#v", describeSurface(row), payload)
+			}
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected meta parse evidence case %q", describeSurface(row), payload.evidenceCase)
+			}
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate meta parse evidence case %q", describeSurface(row), payload.evidenceCase)
+			}
+			seenCases[payload.evidenceCase] = true
+		}
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing meta parse evidence case %q", describeSurface(row), evidenceCase)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing meta parse error payload", describeSurface(row))
+		}
+	}
+}
+
 func TestCreateCommandReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range createCommandReplySurfaceGuarantees() {
@@ -500,6 +550,10 @@ func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceStageParseError)
 }
 
+func metaParseErrorSurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceMetaParseError)
+}
+
 func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, row := range allSurfaceGuarantees() {
@@ -537,6 +591,39 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 
 func stageParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
 	if row.Evidence.Runner != surface.EvidenceStageParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
+	}
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
+func isMetaParseErrorSurface(row surface.Guarantee) bool {
+	if row.Evidence.Runner != surface.EvidenceMetaParseError || row.Atom.Family != surface.FamilyExpr || row.Atom.Name != "$meta" || row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementParseTime {
+		return false
+	}
+	_, ok := metaParseErrorExpectedCases(row)
+	return ok
+}
+
+func metaParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	cases, ok := metaParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
+		return 0, false
+	}
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseMetaNonString:
+			return mongoerr.CodeMetaNonString, true
+		case surface.EvidenceCaseMetaUnknownName:
+			return mongoerr.CodeMetaUnknown, true
+		case surface.EvidenceCaseMetaScoreFeatureFlag, surface.EvidenceCaseMetaScoreDetailsFeatureFlag:
+			return mongoerr.CodeFailedToParse, true
+		}
+	}
+	return 0, false
+}
+
+func metaParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceMetaParseError || len(row.Evidence.Cases) == 0 {
 		return nil, false
 	}
 	return evidenceCaseSet(row.Evidence.Cases), true
@@ -671,6 +758,7 @@ func surfaceEvidence() map[string][]string {
 	addFailLoudFixtureEvidence(m)
 	addCommandErrorEvidence(m)
 	addStageParseErrorEvidence(m)
+	addMetaParseErrorEvidence(m)
 	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
 	addListCollectionsReplyEvidence(m)

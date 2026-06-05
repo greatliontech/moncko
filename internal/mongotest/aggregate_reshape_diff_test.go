@@ -232,39 +232,54 @@ func TestDiffMetaAlwaysMissingProject(t *testing.T) {
 	}
 }
 
-func TestDiffMetaParseValidation(t *testing.T) {
+func TestDiffMetaParseErrorSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
 	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)))})
-
-	cases := []struct {
-		name string
-		arg  any
-		code mongoerr.Code
-	}{
-		{"non-string", int32(1), mongoerr.CodeMetaNonString},
-		{"unknown-name", "nosuchMeta", mongoerr.CodeMetaUnknown},
-		{"score-feature-flag", "score", mongoerr.CodeFailedToParse},
-		{"score-details-feature-flag", "scoreDetails", mongoerr.CodeFailedToParse},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
-				bD(bE("$project", bD(bE("m", bD(bE("$meta", c.arg)))))),
-			}), bE("cursor", bD()))
-			oracle := runAggregate(t, b.oracle, cmd)
-			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, byteExactSpec())
-			for _, res := range []struct {
-				backend string
-				got     findResult
-			}{{"oracle", oracle}, {"moncko", moncko}} {
-				if !res.got.failed || res.got.code != int32(c.code) {
-					t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, c.code)
-				}
+	payloads := metaParseErrorPayloadsBySurface()
+	for _, row := range metaParseErrorSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing meta parse error payload", describeSurface(row))
+			}
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runMetaParseErrorPayload(t, b, coll, row, payload)
+				})
 			}
 		})
+	}
+}
+
+func runMetaParseErrorPayload(t *testing.T, b *backends, coll string, row surface.Guarantee, payload metaParseErrorPayload) {
+	t.Helper()
+	if !isMetaParseErrorSurface(row) {
+		t.Fatalf("%s: incompatible meta parse error row", describeSurface(row))
+	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	expectedCode, ok := metaParseErrorExpectedCode(row)
+	if !ok {
+		t.Fatalf("%s: missing meta parse expected code", describeSurface(row))
+	}
+	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
+		bD(bE("$project", bD(bE("m", bD(bE("$meta", payload.arg)))))),
+	}), bE("cursor", bD()))
+	oracle := runAggregate(t, b.oracle, cmd)
+	moncko := runAggregate(t, b.moncko, cmd)
+	compareResults(t, oracle, moncko, byteExactSpec())
+	for _, res := range []struct {
+		backend string
+		got     findResult
+	}{{"oracle", oracle}, {"moncko", moncko}} {
+		if !res.got.failed || res.got.code != int32(expectedCode) {
+			t.Fatalf("%s %s code = failed:%v code:%d, want %d", payload.label, res.backend, res.got.failed, res.got.code, expectedCode)
+		}
 	}
 }
 

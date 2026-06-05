@@ -101,6 +101,7 @@ const (
     EvidenceCreateCommandReply   EvidenceRunner = "createCommandReply"
     EvidenceDropCommandReply     EvidenceRunner = "dropCommandReply"
     EvidenceListCollectionsReply EvidenceRunner = "listCollectionsReply"
+    EvidenceMetaParseError       EvidenceRunner = "metaParseError"
     EvidenceRenameCommandReply   EvidenceRunner = "renameCommandReply"
     EvidenceExprParity           EvidenceRunner = "exprParity"
 )
@@ -115,6 +116,10 @@ const (
     EvidenceCaseListCollectionsNameOnly          EvidenceCase = "listCollectionsNameOnly"
     EvidenceCaseListCollectionsNameFilter        EvidenceCase = "listCollectionsNameFilter"
     EvidenceCaseListCollectionsNameFilterNoMatch EvidenceCase = "listCollectionsNameFilterNoMatch"
+    EvidenceCaseMetaNonString                    EvidenceCase = "metaNonString"
+    EvidenceCaseMetaUnknownName                  EvidenceCase = "metaUnknownName"
+    EvidenceCaseMetaScoreFeatureFlag             EvidenceCase = "metaScoreFeatureFlag"
+    EvidenceCaseMetaScoreDetailsFeatureFlag      EvidenceCase = "metaScoreDetailsFeatureFlag"
     EvidenceCaseRenameStateMatrix                EvidenceCase = "renameStateMatrix"
 )
 ```
