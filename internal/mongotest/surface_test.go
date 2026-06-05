@@ -396,6 +396,53 @@ func TestDropDatabaseOutcomePayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+func TestListDatabasesOutcomePayloadsMatchDeclaredSurfaceRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range listDatabasesOutcomeSurfaceGuarantees() {
+		if !isListDatabasesOutcomeSurface(row) {
+			t.Fatalf("%s: incompatible listDatabases outcome evidence binding", describeSurface(row))
+		}
+		declared[row.Key()] = row
+	}
+	payloadsByKey := listDatabasesOutcomePayloadsBySurface()
+	for key, payloads := range payloadsByKey {
+		row, ok := declared[key]
+		if !ok {
+			t.Fatalf("listDatabases outcome payloads for undeclared surface row %q -> %v", key, payloads)
+		}
+		if len(payloads) == 0 {
+			t.Fatalf("%s: empty listDatabases outcome payload list", describeSurface(row))
+		}
+		wantCases, ok := listDatabasesOutcomeExpectedCases(row)
+		if !ok {
+			t.Fatalf("%s: missing listDatabases outcome case contract", describeSurface(row))
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, payload := range payloads {
+			if payload.label == "" || !payload.evidenceCase.Valid() {
+				t.Fatalf("%s: incomplete listDatabases outcome payload %#v", describeSurface(row), payload)
+			}
+			if !wantCases[payload.evidenceCase] {
+				t.Fatalf("%s: unexpected listDatabases outcome case %q", describeSurface(row), payload.evidenceCase)
+			}
+			if seenCases[payload.evidenceCase] {
+				t.Fatalf("%s: duplicate listDatabases outcome case %q", describeSurface(row), payload.evidenceCase)
+			}
+			seenCases[payload.evidenceCase] = true
+		}
+		for evidenceCase := range wantCases {
+			if !seenCases[evidenceCase] {
+				t.Fatalf("%s: missing listDatabases outcome case %q", describeSurface(row), evidenceCase)
+			}
+		}
+	}
+	for key, row := range declared {
+		if len(payloadsByKey[key]) == 0 {
+			t.Fatalf("%s: missing listDatabases outcome payload", describeSurface(row))
+		}
+	}
+}
+
 func TestListCollectionsReplyPayloadsMatchDeclaredSurfaceRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range listCollectionsReplySurfaceGuarantees() {
@@ -684,6 +731,10 @@ func dropDatabaseOutcomeSurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceDropDatabaseOutcome)
 }
 
+func listDatabasesOutcomeSurfaceGuarantees() []surface.Guarantee {
+	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceListDatabasesOutcome)
+}
+
 func createCommandReplySurfaceGuarantees() []surface.Guarantee {
 	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCreateCommandReply)
 }
@@ -745,6 +796,30 @@ func dropDatabaseOutcomeExpectedCases(row surface.Guarantee) (map[surface.Eviden
 		surface.EvidenceCaseDropDatabaseMultipleCollections: true,
 		surface.EvidenceCaseDropDatabaseAbsent:              true,
 		surface.EvidenceCaseDropDatabaseRedrop:              true,
+	}
+	got := evidenceCaseSet(row.Evidence.Cases)
+	if len(row.Evidence.Cases) != len(want) {
+		return nil, false
+	}
+	for evidenceCase := range want {
+		if !got[evidenceCase] {
+			return nil, false
+		}
+	}
+	return want, true
+}
+
+func isListDatabasesOutcomeSurface(row surface.Guarantee) bool {
+	return row.Evidence.Runner == surface.EvidenceListDatabasesOutcome && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "listdatabases" && row.Region == "nameOnly/full command outcome and required/absent name membership" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareCommandOutcome && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
+}
+
+func listDatabasesOutcomeExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if !isListDatabasesOutcomeSurface(row) {
+		return nil, false
+	}
+	want := map[surface.EvidenceCase]bool{
+		surface.EvidenceCaseListDatabasesNameOnly: true,
+		surface.EvidenceCaseListDatabasesFull:     true,
 	}
 	got := evidenceCaseSet(row.Evidence.Cases)
 	if len(row.Evidence.Cases) != len(want) {
@@ -839,6 +914,7 @@ func surfaceEvidence() map[string][]string {
 	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
 	addDropDatabaseOutcomeEvidence(m)
+	addListDatabasesOutcomeEvidence(m)
 	addListCollectionsReplyEvidence(m)
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)

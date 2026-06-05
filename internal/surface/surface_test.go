@@ -74,7 +74,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
-	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
+	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
 		}
@@ -83,7 +83,7 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence runner reported valid")
 	}
 
-	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
+	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
 		if !v.Valid() {
 			t.Fatalf("EvidenceCase(%q).Valid() = false", v)
 		}
@@ -118,6 +118,12 @@ func TestEnumValidity(t *testing.T) {
 	}
 	if (Evidence{Runner: EvidenceDropDatabaseOutcome, Cases: []EvidenceCase{EvidenceCaseWithDocs}}).Valid() {
 		t.Fatal("dropDatabase outcome accepted collection target-state evidence case")
+	}
+	if !(Evidence{Runner: EvidenceListDatabasesOutcome, Cases: []EvidenceCase{EvidenceCaseListDatabasesNameOnly}}).Valid() {
+		t.Fatal("listDatabases outcome rejected listDatabases evidence case")
+	}
+	if (Evidence{Runner: EvidenceListDatabasesOutcome, Cases: []EvidenceCase{EvidenceCaseDropDatabaseAbsent}}).Valid() {
+		t.Fatal("listDatabases outcome accepted dropDatabase evidence case")
 	}
 	if !(Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseListCollectionsNameFilter}}).Valid() {
 		t.Fatal("listCollections reply rejected listCollections evidence case")

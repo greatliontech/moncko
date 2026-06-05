@@ -716,12 +716,7 @@ func listCollectionNameSet(t failer, c *mongo.Client, ctx context.Context, db st
 	return out, 0, true
 }
 
-// TestDiffListDatabases: the system databases (admin/config/local) and any freshly-created user
-// database must appear in listDatabases on BOTH backends — moncko pre-creates the system databases so
-// the name set matches mongod's. (The full set is compared by containment, since the oracle and moncko
-// accumulate the same user databases across the suite; sizeOnDisk/empty are environment state.) Covers
-// the nameOnly and full forms (same name set) and the absence of a never-created database.
-func TestDiffListDatabases(t *testing.T) {
+func TestDiffListDatabasesOutcomeSurfaceGuarantees(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
 	dbs := []string{"lda_" + freshColl(), "ldb_" + freshColl()}
@@ -736,38 +731,93 @@ func TestDiffListDatabases(t *testing.T) {
 			t.Fatalf("moncko seed %s: %v", db, err)
 		}
 	}
-	dbNames := func(c *mongo.Client, nameOnly bool) []string {
-		res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
-		if err != nil {
-			t.Fatalf("listDatabases: %v", err)
-		}
-		arr, _ := res.Lookup("databases").ArrayOK()
-		elems, _ := bson.Raw(arr).Elements()
-		out := make([]string, 0, len(elems))
-		for _, e := range elems {
-			ed, _ := e.Value().DocumentOK()
-			n, _ := bson.Raw(ed).Lookup("name").StringValueOK()
-			out = append(out, n)
-		}
-		return out
-	}
-	check := func(t *testing.T, nameOnly bool) {
-		o, m := dbNames(b.oracle, nameOnly), dbNames(b.moncko, nameOnly)
-		for _, db := range append([]string{"admin", "config", "local"}, dbs...) {
-			if !slices.Contains(o, db) {
-				t.Errorf("oracle listDatabases missing %q (got %v)", db, o)
+	absent := "ldz_" + freshColl()
+	payloads := listDatabasesOutcomePayloadsBySurface()
+	for _, row := range listDatabasesOutcomeSurfaceGuarantees() {
+		row := row
+		rowPayloads := payloads[row.Key()]
+		t.Run(describeSurface(row), func(t *testing.T) {
+			if len(rowPayloads) == 0 {
+				t.Fatalf("%s: missing listDatabases outcome payload", describeSurface(row))
 			}
-			if !slices.Contains(m, db) {
-				t.Errorf("moncko listDatabases missing %q (got %v)", db, m)
+			for _, payload := range rowPayloads {
+				payload := payload
+				t.Run(payload.label, func(t *testing.T) {
+					runListDatabasesOutcomePayload(t, b, ctx, row, payload, dbs, absent)
+				})
 			}
+		})
+	}
+}
+
+func runListDatabasesOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload listDatabasesOutcomePayload, dbs []string, absent string) {
+	t.Helper()
+	if !isListDatabasesOutcomeSurface(row) {
+		t.Fatalf("%s: incompatible listDatabases outcome row", describeSurface(row))
+	}
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	oracle := runListDatabasesOutcome(t, b.oracle, ctx, payload.nameOnly)
+	moncko := runListDatabasesOutcome(t, b.moncko, ctx, payload.nameOnly)
+	if oracle.outcome.ok != moncko.outcome.ok || oracle.outcome.code != moncko.outcome.code {
+		t.Errorf("%s listDatabases: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, oracle.outcome.ok, oracle.outcome.code, moncko.outcome.ok, moncko.outcome.code)
+		return
+	}
+	if !oracle.outcome.ok {
+		return
+	}
+	for _, db := range append([]string{"admin", "config", "local"}, dbs...) {
+		if !slices.Contains(oracle.names, db) {
+			t.Errorf("%s oracle listDatabases missing %q (got %v)", payload.label, db, oracle.names)
 		}
-		absent := "ldz_" + freshColl() // never created → must be listed by neither backend
-		if slices.Contains(o, absent) || slices.Contains(m, absent) {
-			t.Errorf("never-created db %q listed: oracle=%v moncko=%v", absent, slices.Contains(o, absent), slices.Contains(m, absent))
+		if !slices.Contains(moncko.names, db) {
+			t.Errorf("%s moncko listDatabases missing %q (got %v)", payload.label, db, moncko.names)
 		}
 	}
-	t.Run("nameOnly", func(t *testing.T) { check(t, true) })
-	t.Run("full", func(t *testing.T) { check(t, false) }) // full form lists the same name set
+	if slices.Contains(oracle.names, absent) || slices.Contains(moncko.names, absent) {
+		t.Errorf("%s never-created db %q listed: oracle=%v moncko=%v", payload.label, absent, slices.Contains(oracle.names, absent), slices.Contains(moncko.names, absent))
+	}
+}
+
+type listDatabasesOutcome struct {
+	names   []string
+	outcome commandOutcome
+}
+
+func runListDatabasesOutcome(t failer, c *mongo.Client, ctx context.Context, nameOnly bool) listDatabasesOutcome {
+	t.Helper()
+	guardOracle(t)
+	res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
+	if err != nil {
+		var ce mongo.CommandError
+		if errors.As(err, &ce) {
+			return listDatabasesOutcome{outcome: commandOutcome{code: ce.Code}}
+		}
+		fatalOp(t, "listDatabases", err)
+		return listDatabasesOutcome{}
+	}
+	arr, ok := res.Lookup("databases").ArrayOK()
+	if !ok {
+		t.Fatalf("listDatabases: missing databases array in %s", res.String())
+	}
+	elems, err := bson.Raw(arr).Elements()
+	if err != nil {
+		t.Fatalf("listDatabases databases: %v", err)
+	}
+	out := make([]string, 0, len(elems))
+	for _, e := range elems {
+		ed, ok := e.Value().DocumentOK()
+		if !ok {
+			t.Fatalf("listDatabases: non-document database element %s", e.Value().String())
+		}
+		n, ok := bson.Raw(ed).Lookup("name").StringValueOK()
+		if !ok {
+			t.Fatalf("listDatabases: database element missing name %s", bson.Raw(ed).String())
+		}
+		out = append(out, n)
+	}
+	return listDatabasesOutcome{names: out, outcome: commandOutcome{ok: true}}
 }
 
 // runUpdate sends a raw update command and projects the reply, distinguishing a command-level error

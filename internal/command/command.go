@@ -165,7 +165,7 @@ var commandSpecs = []commandSpec{
 	lenientSpec("serverstatus", (*Dispatcher).serverStatus, failLoud(surface.FamilyCommand, "serverStatus", "recognized command")),
 	lenientSpec("hostinfo", (*Dispatcher).hostInfo, failLoud(surface.FamilyCommand, "hostInfo", "recognized admin command")),
 	lenientSpec("connectionstatus", (*Dispatcher).connectionStatus, failLoud(surface.FamilyCommand, "connectionStatus", "recognized command")),
-	strictSpec("listdatabases", (*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter")),
+	strictSpec("listdatabases", (*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter"), listDatabasesOutcomeParity()),
 	lenientSpec("dbstats", (*Dispatcher).dbStats, failLoud(surface.FamilyCommand, "dbStats", "recognized command")),
 	lenientSpec("collstats", (*Dispatcher).collStats, failLoud(surface.FamilyCommand, "collStats", "recognized command")),
 	lenientSpec("datasize", (*Dispatcher).dataSize),
@@ -373,6 +373,23 @@ func listCollectionsReplyParity() surface.Guarantee {
 				surface.EvidenceCaseListCollectionsNameOnly,
 				surface.EvidenceCaseListCollectionsNameFilter,
 				surface.EvidenceCaseListCollectionsNameFilterNoMatch,
+			},
+		},
+	}
+}
+
+func listDatabasesOutcomeParity() surface.Guarantee {
+	return surface.Guarantee{
+		Region:      "nameOnly/full command outcome and required/absent name membership",
+		Expectation: surface.ExpectationParity,
+		Compare:     surface.CompareCommandOutcome,
+		Oracle:      surface.OracleStandaloneOK,
+		Placement:   surface.PlacementCommandReply,
+		Evidence: surface.Evidence{
+			Runner: surface.EvidenceListDatabasesOutcome,
+			Cases: []surface.EvidenceCase{
+				surface.EvidenceCaseListDatabasesNameOnly,
+				surface.EvidenceCaseListDatabasesFull,
 			},
 		},
 	}
