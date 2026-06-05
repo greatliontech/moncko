@@ -854,7 +854,7 @@ func fillSortValue(s int, dateMode bool) value.Value {
 // *value.Document (the test mutates it per error mode): a unique _id, a partition key g, a UNIQUE sort
 // key s (numeric or a date, per dateMode), and a fill field val that is ~2/5 nullish (missing or null,
 // to be interpolated) and otherwise a finite int32/int64/double (a known point). An interpolated result
-// is a double (approx-compared); a known point returns its exact fill value (byte-exact).
+// is a double that is exact in this corpus; a known point returns its exact fill value.
 func genWindowLinearFillDoc(t *rapid.T, id, s int, dateMode bool) *value.Document {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
@@ -1630,9 +1630,9 @@ func genWindowExpMovingAvgDoc(t *rapid.T, id, s int) bson.Raw {
 }
 
 // TestDiffWindowExpMovingAvg: random $expMovingAvg (N or alpha form) over the left-unbounded window must
-// agree with the oracle within a relative tolerance (approxSpec() — mongod carries the recurrence
-// in Decimal128 and rounds to double, moncko replays it in float64, so only the low bits differ; the
-// first value is exact). $expMovingAvg fixes its bounds to [unbounded, current] (rejecting a 'window'
+// agree with the oracle under bounded double approximation (mongod carries the recurrence in Decimal128
+// and rounds to double, moncko replays it in float64, so only same-type double low bits differ; the first
+// value is exact). $expMovingAvg fixes its bounds to [unbounded, current] (rejecting a 'window'
 // field) and requires a sortBy; the invalid branch pins the FailedToParse codes for the rejected window,
 // bad N/alpha, wrong field count, missing sortBy, and unrecognized field. A unique sortBy key makes the
 // incremental order deterministic; a trailing $sort on _id orders the output.
@@ -1688,7 +1688,7 @@ func TestDiffWindowExpMovingAvg(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), approxSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), boundedDoubleApproxSpec("ema"))
 	})
 }
 
@@ -2603,8 +2603,8 @@ func genStdDevSpec(t *rapid.T) any {
 }
 
 // TestDiffGroupStdDevRapid: random $stdDevPop/$stdDevSamp over a numeric corpus must agree with the
-// oracle on the standard deviation (within a relative tolerance — the result is irrational) and on the
-// null cases, and an array argument must fail with the same unary-operator code.
+// oracle on scalar result values and null cases under logicalSpec(), and an array argument must fail with
+// the same unary-operator code.
 func TestDiffGroupStdDevRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()

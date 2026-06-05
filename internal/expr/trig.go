@@ -12,8 +12,8 @@ import (
 // ($sin/$cos/$tan/$asin/$acos/$atanh/$acosh), unbounded ($atan/$sinh/$cosh/$tanh/$asinh), the
 // two-argument $atan2, and the $degreesToRadians/$radiansToDegrees conversions. A decimal argument is
 // loud-unimplemented (the single-arg ops via singleNumericExpr, $atan2 via twoNumericExpr) — mongod's
-// decimal128 trig has no Go equivalent in the available decimal backend. Results are doubles, compared
-// with a relative tolerance (libm vs Go math).
+// decimal128 trig has no Go equivalent in the available decimal backend. Results are doubles whose low
+// bits are compared under bounded tolerance (libm vs Go math).
 
 // trigUnbounded returns a single-numeric fn applying fn to the operand coerced to double.
 func trigUnbounded(fn func(float64) float64) func(value.Value) (value.Value, error) {

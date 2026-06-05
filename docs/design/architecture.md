@@ -256,8 +256,9 @@ redesign treats testing as a first-class part of the architecture, built *with* 
 ### 5.1 The differential is the primitive
 
 One well-built core — **seed both backends, run an operation, compare** — parameterized by operation
-and compare-mode (`byte-exact` | `set-equal` | `error-code`). Everything composes it; no per-test
-re-implementation. moncko-vs-`mongo:8.0.23` is the oracle for *all* parity claims.
+and compare-mode (`byteExact` | `logicalOrdered`/`logicalSet` | `boundedDoubleApprox` | `errorCode` |
+`oracleOKMonckoUnsupported`). Everything composes it; no per-test re-implementation.
+moncko-vs-`mongo:8.0.23` is the oracle for *all* parity claims.
 
 ### 5.2 Property-based with `pgregory.net/rapid`
 

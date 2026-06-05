@@ -952,8 +952,8 @@ func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.va
 // (accumulator_std_dev.cpp / sbe/vm/arith.cpp aggStdDevImpl — the two engines do the identical
 // operations in the same order). Inputs are evaluated as float64 (numToFloat). The result is
 // sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an empty group (pop) or
-// fewer than two values (samp) is null. The result is irrational, so the differential compares it with
-// a relative tolerance rather than byte-exact.
+// fewer than two values (samp) is null. Because the accumulation operations and order match mongod, the
+// differential compares the result exactly.
 type stdDevAcc struct {
 	samp  bool
 	count int64

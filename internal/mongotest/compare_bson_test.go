@@ -3,6 +3,7 @@ package mongotest
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -14,7 +15,7 @@ type compareOrder int
 const (
 	compareByteExact compareMode = iota
 	compareLogical
-	compareApprox
+	compareBoundedDoubleApprox
 )
 
 const (
@@ -26,6 +27,7 @@ type compareSpec struct {
 	order               compareOrder
 	mode                compareMode
 	constructedDocPaths []string
+	boundedDoublePaths  []string
 }
 
 func byteExactSpec() compareSpec { return compareSpec{mode: compareByteExact} }
@@ -38,8 +40,16 @@ func logicalSetSpec(paths ...string) compareSpec {
 	return compareSpec{order: compareSet, mode: compareLogical, constructedDocPaths: paths}
 }
 
-func approxSpec(paths ...string) compareSpec {
-	return compareSpec{mode: compareApprox, constructedDocPaths: paths}
+func boundedDoubleApproxSpec(paths ...string) compareSpec {
+	if len(paths) == 0 {
+		panic("mongotest: boundedDoubleApproxSpec requires at least one path")
+	}
+	for _, path := range paths {
+		if path == "" || strings.Contains(path, ".") || strings.Contains(path, "[]") {
+			panic("mongotest: boundedDoubleApproxSpec requires explicit top-level scalar paths")
+		}
+	}
+	return compareSpec{mode: compareBoundedDoubleApprox, boundedDoublePaths: paths}
 }
 
 func docsEqualBySpec(oracle, moncko bson.Raw, spec compareSpec) bool {
@@ -48,8 +58,8 @@ func docsEqualBySpec(oracle, moncko bson.Raw, spec compareSpec) bool {
 		return bytes.Equal(oracle, moncko)
 	case compareLogical:
 		return docLogicalEqual(oracle, moncko, spec.constructedDocPaths...)
-	case compareApprox:
-		return docApproxEqual(oracle, moncko, spec.constructedDocPaths...)
+	case compareBoundedDoubleApprox:
+		return docBoundedDoubleApproxEqual(oracle, moncko, spec.boundedDoublePaths, spec.constructedDocPaths...)
 	default:
 		panic("mongotest: unknown compare mode")
 	}
@@ -102,8 +112,8 @@ func (m compareMode) String() string {
 		return "byte-exact"
 	case compareLogical:
 		return "logical"
-	case compareApprox:
-		return "approx"
+	case compareBoundedDoubleApprox:
+		return "bounded-double-approx"
 	default:
 		return "unknown"
 	}
@@ -114,27 +124,33 @@ func (m compareMode) String() string {
 // is explicitly named. The root relaxation is for server-constructed result documents; passthrough
 // embedded documents stay byte/order-checked by default.
 func docLogicalEqual(a, b bson.Raw, constructedDocPaths ...string) bool {
-	return newRawCompare(false, constructedDocPaths...).docEqual(a, b, "")
+	return newRawCompare(nil, constructedDocPaths...).docEqual(a, b, "")
 }
 
-// docApproxEqual is docLogicalEqual with a relative tolerance on double-vs-double scalars (for
-// irrational results of $stdDevPop/$stdDevSamp and the like, whose last-bit rounding is not
-// contractually reproducible across mongod's execution engines); every non-double value is exact.
-func docApproxEqual(a, b bson.Raw, constructedDocPaths ...string) bool {
-	return newRawCompare(true, constructedDocPaths...).docEqual(a, b, "")
+// docBoundedDoubleApproxEqual is docLogicalEqual with a relative tolerance on explicitly named top-level,
+// same-type double scalar paths whose low bits are documented non-contracts. Every non-double value, BSON
+// type, field presence, array order, unlisted finite double path, and unlisted embedded-document byte
+// order remains exact; same-type double NaN payload/sign follows logical compare's documented
+// non-contract.
+func docBoundedDoubleApproxEqual(a, b bson.Raw, boundedDoublePaths []string, constructedDocPaths ...string) bool {
+	return newRawCompare(boundedDoublePaths, constructedDocPaths...).docEqual(a, b, "")
 }
 
 type rawCompare struct {
-	approx      bool
-	logicalDocs map[string]bool
+	boundedDoublePaths map[string]bool
+	logicalDocs        map[string]bool
 }
 
-func newRawCompare(approx bool, constructedDocPaths ...string) rawCompare {
+func newRawCompare(boundedDoublePaths []string, constructedDocPaths ...string) rawCompare {
 	logicalDocs := map[string]bool{"": true}
 	for _, p := range constructedDocPaths {
 		logicalDocs[p] = true
 	}
-	return rawCompare{approx: approx, logicalDocs: logicalDocs}
+	bounded := make(map[string]bool, len(boundedDoublePaths))
+	for _, p := range boundedDoublePaths {
+		bounded[p] = true
+	}
+	return rawCompare{boundedDoublePaths: bounded, logicalDocs: logicalDocs}
 }
 
 // docEqual compares one document at path. Only the root document and explicitly named constructed
@@ -194,8 +210,8 @@ func (c rawCompare) valEqual(a, b bson.RawValue, path string) bool {
 		}
 		return true
 	case bson.TypeDouble:
-		if c.approx {
-			return approxDoubleEqual(a.Double(), b.Double())
+		if c.boundedDoublePaths[path] {
+			return boundedDoubleApproxEqual(a.Double(), b.Double())
 		}
 		// A NaN double's bit pattern (sign + payload) is NOT contractual: an aggregation that yields NaN
 		// ($sum/$avg/arithmetic over a NaN or Inf+-Inf input) propagates whichever NaN the accumulation
@@ -211,7 +227,7 @@ func (c rawCompare) valEqual(a, b bson.RawValue, path string) bool {
 	}
 }
 
-func approxDoubleEqual(x, y float64) bool {
+func boundedDoubleApproxEqual(x, y float64) bool {
 	if x == y { // exact, including matching +/-Inf and +0/-0 (where the tolerance below would be NaN/Inf)
 		return true
 	}
@@ -222,6 +238,78 @@ func approxDoubleEqual(x, y float64) bool {
 		return false // a non-matching infinity (incl. +Inf vs -Inf, or Inf vs finite) is a real difference
 	}
 	return math.Abs(x-y) <= 1e-9*(1+math.Max(math.Abs(x), math.Abs(y)))
+}
+
+func TestBoundedDoubleApproxOnlyRelaxesDoubleScalars(t *testing.T) {
+	nearA := rawDoc(bson.D{{Key: "r", Value: 1.0}})
+	nearB := rawDoc(bson.D{{Key: "r", Value: 1.0 + 5e-10}})
+	if docsEqualBySpec(nearA, nearB, logicalSpec()) {
+		t.Fatal("logical compare must keep double bytes exact")
+	}
+	if !docsEqualBySpec(nearA, nearB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation should relax same-type finite double low bits")
+	}
+
+	typeMismatch := rawDoc(bson.D{{Key: "r", Value: int32(1)}})
+	if docsEqualBySpec(nearA, typeMismatch, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax BSON type")
+	}
+
+	shapeMismatch := rawDoc(bson.D{{Key: "r", Value: 1.0}, {Key: "extra", Value: int32(1)}})
+	if docsEqualBySpec(nearA, shapeMismatch, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax field presence")
+	}
+
+	arrayOrderA := rawDoc(bson.D{{Key: "a", Value: bson.A{1.0, 2.0}}})
+	arrayOrderB := rawDoc(bson.D{{Key: "a", Value: bson.A{2.0, 1.0}}})
+	if docsEqualBySpec(arrayOrderA, arrayOrderB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax array order")
+	}
+	arrayValueA := rawDoc(bson.D{{Key: "a", Value: bson.A{1.0}}})
+	arrayValueB := rawDoc(bson.D{{Key: "a", Value: bson.A{1.0 + 5e-10}}})
+	if docsEqualBySpec(arrayValueA, arrayValueB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax array element values")
+	}
+
+	nonDoubleA := rawDoc(bson.D{{Key: "r", Value: int64(10)}})
+	nonDoubleB := rawDoc(bson.D{{Key: "r", Value: int64(11)}})
+	if docsEqualBySpec(nonDoubleA, nonDoubleB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax non-double values")
+	}
+
+	passthroughA := rawDoc(bson.D{{Key: "r", Value: 1.0}, {Key: "passthrough", Value: 2.0}})
+	passthroughB := rawDoc(bson.D{{Key: "r", Value: 1.0 + 5e-10}, {Key: "passthrough", Value: 2.0 + 5e-10}})
+	if docsEqualBySpec(passthroughA, passthroughB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation must not relax unlisted finite double paths")
+	}
+
+	nanPayloadA := rawDoc(bson.D{{Key: "r", Value: 1.0}, {Key: "passthrough", Value: math.Float64frombits(0x7ff8000000000001)}})
+	nanPayloadB := rawDoc(bson.D{{Key: "r", Value: 1.0}, {Key: "passthrough", Value: math.Float64frombits(0x7ff8000000000002)}})
+	if !docsEqualBySpec(nanPayloadA, nanPayloadB, boundedDoubleApproxSpec("r")) {
+		t.Fatal("bounded double approximation should preserve logical compare's same-type NaN payload exception")
+	}
+}
+
+func TestBoundedDoubleApproxRequiresExplicitScalarPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path []string
+	}{
+		{name: "missing"},
+		{name: "empty", path: []string{""}},
+		{name: "nested scalar", path: []string{"a.r"}},
+		{name: "array element", path: []string{"a[]"}},
+		{name: "nested array element", path: []string{"a[].r"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("boundedDoubleApproxSpec should reject non-top-level scalar paths")
+				}
+			}()
+			_ = boundedDoubleApproxSpec(tc.path...)
+		})
+	}
 }
 
 func joinRawPath(base, field string) string {

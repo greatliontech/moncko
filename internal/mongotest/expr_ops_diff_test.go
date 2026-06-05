@@ -254,8 +254,8 @@ func genMathSpecExact(t *rapid.T) bson.D {
 }
 
 // genMathSpecTranscendental draws a libm transcendental: $exp/$ln/$log10/$log/$pow. These are NOT
-// correctly-rounded by IEEE, so Go's math and C++'s libm can differ in the last ULP — compared within a
-// relative tolerance.
+// correctly-rounded by IEEE, so Go's math and C++'s libm can differ in the last ULP; only same-type
+// double result low bits are compared with bounded tolerance.
 func genMathSpecTranscendental(t *rapid.T) bson.D {
 	switch rapid.IntRange(0, 4).Draw(t, "mtop") {
 	case 0:
@@ -272,8 +272,8 @@ func genMathSpecTranscendental(t *rapid.T) bson.D {
 }
 
 // TestDiffMathRapid: a random TRANSCENDENTAL math expression ($exp/$ln/$log10/$log/$pow) over
-// int/long/double operands must agree with the oracle on the result within a double tolerance (libm vs Go
-// math are not correctly-rounded, so the last ULP can differ), or on the argument/domain error code
+// int/long/double operands must agree with the oracle under bounded double approximation (libm vs Go math
+// are not correctly-rounded, so the last ULP can differ), or on the argument/domain error code
 // (28765/28766/28761/28762-28764). A leading $sort fixes the stream so a content-dependent error code is
 // deterministic. Decimal is excluded (decimal-math-ops.md). The exact ops ($abs/$ceil/$floor/$sqrt) are
 // byte-exact and split into TestDiffMathExactRapid.
@@ -294,7 +294,7 @@ func TestDiffMathRapid(t *testing.T) {
 			bD(bE("$project", genMathSpecTranscendental(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), approxSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), boundedDoubleApproxSpec("r"))
 	})
 }
 
@@ -374,7 +374,7 @@ func genTrigSpec(t *rapid.T) bson.D {
 }
 
 // TestDiffTrigRapid: a random trig expression over int/long/double operands must agree with the oracle
-// on the result within a double tolerance, or on the domain/type error code (50989 out-of-bounds,
+// on the result under bounded double approximation, or on the domain/type error code (50989 out-of-bounds,
 // 28765 non-numeric, 51044/51045 for $atan2). NaN passes through the bound check; ±Inf is out of
 // bounds for $sin/$cos/$tan. A leading $sort fixes the stream for deterministic error codes.
 func TestDiffTrigRapid(t *testing.T) {
@@ -394,7 +394,7 @@ func TestDiffTrigRapid(t *testing.T) {
 			bD(bE("$project", genTrigSpec(t))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), approxSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), boundedDoubleApproxSpec("r"))
 	})
 }
 

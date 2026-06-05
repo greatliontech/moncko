@@ -1608,7 +1608,8 @@ func isNaNValue(v value.Value) bool {
 // by unitMillis to re-express a 1/millisecond rate in 1/unit. An empty window, or a single-document /
 // zero-run window (divide by zero), yields null. With a 'unit' both endpoints' sortBy must be Date
 // (5624900); without, neither may be a Date (5624901) and both must be numeric (5624902); a null/missing
-// input at an endpoint is 5624903. The result is a double, compared with a relative tolerance.
+// input at an endpoint is 5624903. The differential corpus keeps operands in the exactly representable
+// double regime, so the result is compared exactly.
 func (w *windowExec) windowDerivative(o windowOutput, part []*windowEntry, in []value.Value, spans [][2]int) ([]value.Value, error) {
 	xv, err := w.sortByValues(part)
 	if err != nil {
@@ -1873,9 +1874,9 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 // Validation mirrors getNext's per-document checks in iteration order: the fill must be numeric or nullish
 // and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
 // value (6050106), and the sortBy type may not switch between numeric and date within a partition
-// (TypeMismatch). The interpolated result is irrational, so the differential compares it with a relative
-// tolerance by the differential harness's approxSpec(); known points are byte-exact. When any arithmetic operand is Decimal128,
-// the same expression arithmetic promotes the interpolated result to Decimal128.
+// (TypeMismatch). The differential corpus keeps interpolation in the exactly representable double regime;
+// known points are byte-exact. When any arithmetic operand is Decimal128, the same expression arithmetic
+// promotes the interpolated result to Decimal128.
 func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
 	fill := make([]value.Value, m)
@@ -1947,7 +1948,7 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 // numOrDateFloat renders a numeric or Date sortBy/window value as a float64: a numeric is coerced
 // directly, a Date is its epoch-millisecond count — so Date differences become millisecond differences,
 // matching mongod's implicit Date-subtraction arithmetic ($linearFill interpolation, $integral
-// trapezoids, $derivative slope) within the approx tolerance.
+// trapezoids, $derivative slope) for the differential corpora.
 func numOrDateFloat(v value.Value) float64 {
 	if dt, ok := v.(value.Datetime); ok {
 		return float64(int64(dt))
@@ -2084,9 +2085,9 @@ func windowPush(in []value.Value, spans [][2]int) []value.Value {
 // non-removable executor (AccumulatorStdDev::getValue): a population std-dev needs ≥1 value, a sample
 // std-dev ≥2 (else null), and the result is always Double(sqrt(m2/adjusted)) — a single-element
 // population window is Double(0.0). The incremental accumulation order matches mongod's (pure adds in
-// partition order), and the result is compared with a relative tolerance by approxSpec() since the
-// std-dev is irrational. (Bounded/removable windows use slideRemovableStdDev instead — their executor
-// diverges; a non-finite value would there flip the result to null, out of scope for the finite corpus.)
+// partition order), so the differential compares the result exactly. (Bounded/removable windows use
+// slideRemovableStdDev instead — their executor diverges; a non-finite value would there flip the result
+// to null, out of scope for the finite corpus.)
 func windowStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)

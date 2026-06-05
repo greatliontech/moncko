@@ -85,20 +85,24 @@ deferral.
 ## Immediate approximate-compare hardening
 
 `approx` must not be a generic safety valve. It is acceptable only as a narrowly justified compare mode for
-double-valued results whose last bits are not contractually reproducible between MongoDB's implementation
-path and moncko's implementation path. It must still require exact success/failure parity, document count,
-field shape, BSON type, non-double values, arrays, and all structural properties.
+explicitly named top-level double-valued result paths whose last bits are not contractually reproducible
+between MongoDB's implementation path and moncko's implementation path. It must still require exact
+success/failure parity, document count, field shape, BSON type, unlisted finite double paths, non-double
+values, arrays, and all structural properties. Same-type double NaN payload/sign remains the documented
+logical-compare non-contract, not part of bounded approximation.
 
 Next steps:
 
-- [ ] Rename or document `compareApprox` / `approxSpec()` as bounded double approximation, not general
-  approximate parity.
-- [ ] Update `docs/design/testing.md` so the compare-mode contract includes this bounded mode and still
+- [x] Rename `compareApprox` / `approxSpec()` as bounded double approximation, not general approximate
+  parity.
+- [x] Update `docs/design/testing.md` so the compare-mode contract includes this bounded mode and still
   forbids generic fuzzy normalization.
-- [ ] Add or tighten compare-harness tests proving the bounded mode relaxes only double scalar values and
-  does not relax BSON type, document shape, array order, field presence, non-double values, or error codes.
-- [ ] Audit every `approxSpec()` call site and ensure its comment states the exact non-contractual low-bit
-  source that justifies bounded double approximation.
+- [x] Add or tighten compare-harness tests proving the bounded mode relaxes only explicitly named
+  top-level double scalar paths and does not relax BSON type, document shape, array order, field presence,
+  unlisted finite double paths, or non-double values; error-code comparison remains outside document
+  compare modes.
+- [x] Audit every bounded-double approximation call site and ensure its comment states the exact
+  non-contractual low-bit source that justifies bounded double approximation.
 - [ ] Keep byte-faithful sibling tests where a stronger subdomain exists; add explicit complement rows in
   the registry ledger instead of widening the byte test beyond its faithful envelope.
 - [ ] Make the surface registry candidate support multiple guarantee rows per atom, keyed by named input

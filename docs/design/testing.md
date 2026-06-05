@@ -76,7 +76,15 @@ Compare modes (refines `wire-command-store.md` §8 decision #4):
 - **`logicalOrdered` / `logicalSet`** — field-order-**insensitive**, array-order-**sensitive**,
   value-exact: for documents containing **server-constructed fields** ($set/upsert/aggregation-computed),
   because mongod itself does not guarantee field order for constructed fields (intricate, version-
-  specific — a documented non-contract, not a divergence). Ordered vs set per the op's result contract.
+  specific — a documented non-contract, not a divergence). Same-type double NaN payload/sign is likewise
+  a documented non-contract; finite values, +/-0, and +/-Inf remain byte-exact. Ordered vs set per the
+  op's result contract.
+- **`boundedDoubleApprox`** — `logicalOrdered` with a relative tolerance only for explicitly named,
+  same-type `double` top-level scalar paths whose low bits are a documented non-contract (for example
+  libm/transcendental or recurrence rounding differences). It still compares success/failure, document
+  count, field presence, BSON type, unlisted finite double paths, non-double values, arrays, and all
+  structural properties exactly. Every use must name the low-bit source it is accepting; it is never a
+  generic fuzzy mode.
 - **`shape`** — per-field structural (type/constraint): for genuinely **generated** values (omitted
   `_id`→ObjectID, `$$NOW`/timestamps) *when generation is the behaviour under test*. Flagged per field;
   never blanket.
@@ -89,8 +97,9 @@ Compare modes (refines `wire-command-store.md` §8 decision #4):
   generator is needed for one unsupported family.
 - **envelope strip** (always) — cursor `id`, `$clusterTime`, `operationTime`, `topologyVersion`.
 
-**Never** generic payload normalization (it masks divergences). Inputs are controlled where possible
-(supply explicit `_id`; avoid nondeterministic generators except where they are under test).
+**Never** generic payload normalization or blanket numeric fuzziness (it masks divergences). Inputs are
+controlled where possible (supply explicit `_id`; avoid nondeterministic generators except where they are
+under test).
 
 ## 6. Generators — `rapid`, co-designed with the ASTs
 

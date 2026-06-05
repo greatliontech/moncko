@@ -10,7 +10,8 @@ import (
 
 // Math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig), grounded in
 // expression.cpp / expression_trigonometric.h (r8.0.23). int32/int64/double are computed with Go's math
-// (transcendental results compared under a relative tolerance — libm vs Go math differ by a few ULPs).
+// (transcendental result low bits compared under bounded double tolerance — libm vs Go math differ by a
+// few ULPs).
 //
 // Decimal: the EXACT/correctly-rounded ops $abs/$ceil/$floor/$sqrt go through the ericlagergren backend
 // (value/decimal_math.go) and are byte-exact with mongod. The transcendentals $exp/$ln/$log10/$pow/$log
