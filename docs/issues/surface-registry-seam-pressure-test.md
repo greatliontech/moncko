@@ -53,6 +53,57 @@ AST/source parsing in tests will work, but it is likely the wrong seam: it coupl
 does not make production code depend on the same source of truth. The registry approach is preferable if
 it stays package-local, typed, and minimal.
 
+## Parity-partition finding
+
+A recognized surface is not one behavioral guarantee. Some rapid differentials deliberately use a narrow
+input envelope because that envelope is byte-faithful, while the rest of the MongoDB-valid input space is
+covered by a weaker but still explicit projection, a fail-loud fixture, an error-code comparison, or a
+tracked deferral. The registry shape must represent that directly instead of treating a surface atom as a
+single status bit.
+
+The useful unit is:
+
+```text
+surface atom + input region -> expectation + compare mode + evidence
+```
+
+Examples:
+
+- `expr:$exp`, region `int/long/double` -> oracle OK, moncko OK, bounded double approximation, covered by
+  `TestDiffMathRapid`.
+- `expr:$exp`, region `decimal` -> oracle OK, moncko `CommandNotSupported(115)`, tracked by the decimal
+  math issue and fail-loud coverage.
+- Decimal arithmetic, region `decimal+int/long` -> oracle OK, moncko OK, byte-exact rapid coverage.
+- Decimal arithmetic, region `decimal+double` -> oracle OK, moncko OK, value/logical coverage; byte-level
+  NaN payload and cohort differences remain tracked in `decimal-update-bytes.md`.
+
+The registry-ledger meta-test should therefore require either a whole-surface guarantee row or explicit
+partition rows whose complement is accounted for. Narrow byte-faithful generators are acceptable only when
+the excluded complement is visible and claimed as another guarantee, fail-loud, oracle error, or filed
+deferral.
+
+## Immediate approximate-compare hardening
+
+`approx` must not be a generic safety valve. It is acceptable only as a narrowly justified compare mode for
+double-valued results whose last bits are not contractually reproducible between MongoDB's implementation
+path and moncko's implementation path. It must still require exact success/failure parity, document count,
+field shape, BSON type, non-double values, arrays, and all structural properties.
+
+Next steps:
+
+- [ ] Rename or document `compareApprox` / `approxSpec()` as bounded double approximation, not general
+  approximate parity.
+- [ ] Update `docs/design/testing.md` so the compare-mode contract includes this bounded mode and still
+  forbids generic fuzzy normalization.
+- [ ] Add or tighten compare-harness tests proving the bounded mode relaxes only double scalar values and
+  does not relax BSON type, document shape, array order, field presence, non-double values, or error codes.
+- [ ] Audit every `approxSpec()` call site and ensure its comment states the exact non-contractual low-bit
+  source that justifies bounded double approximation.
+- [ ] Keep byte-faithful sibling tests where a stronger subdomain exists; add explicit complement rows in
+  the registry ledger instead of widening the byte test beyond its faithful envelope.
+- [ ] Make the surface registry candidate support multiple guarantee rows per atom, keyed by named input
+  region.
+
 ## Resolution target
 
 Before committing the current fail-loud coverage-ledger design, pressure test the registry seam across
