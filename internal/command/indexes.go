@@ -150,7 +150,7 @@ func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
 	for _, s := range specs {
 		batch = append(batch, s)
 	}
-	return cursorBatchReply("firstBatch", ns, batch), nil
+	return exhaustedCursorReply("firstBatch", ns, batch), nil
 }
 
 // dropIndexes drops indexes by name, by "*" (all secondary indexes), by key pattern, or by an array of

@@ -101,7 +101,7 @@ func (d *Dispatcher) listCollections(req *wire.Request) (bson.D, error) {
 			batch = append(batch, full)
 		}
 	}
-	return cursorBatchReply("firstBatch", db+".$cmd.listCollections", batch), nil
+	return exhaustedCursorReply("firstBatch", db+".$cmd.listCollections", batch), nil
 }
 
 // collectionInfoDoc is one collection's full listCollections entry.
@@ -166,16 +166,4 @@ func matchEntry(m query.MatchExpr, entry bson.D) (bool, error) {
 		return false, mongoerr.Internal("decode listing entry: " + err.Error())
 	}
 	return m.Matches(doc, nil)
-}
-
-// cursorBatchReply builds a single-batch (exhausted, id 0) cursor reply over computed documents.
-func cursorBatchReply(batchField, ns string, batch bson.A) bson.D {
-	return bson.D{
-		{Key: "cursor", Value: bson.D{
-			{Key: batchField, Value: batch},
-			{Key: "id", Value: int64(0)},
-			{Key: "ns", Value: ns},
-		}},
-		{Key: "ok", Value: float64(1)},
-	}
 }

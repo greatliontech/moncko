@@ -40,8 +40,9 @@ Authoritative contracts still live in `docs/design/`; this plan is not a spec ov
 ## Command / Pipeline Code Hygiene
 
 - [x] Identify and move the stable stage parse/exec seam from `command` into `pipeline`.
-- [ ] Identify stable command helper seams before moving code: request/reply helpers, cursor helpers,
-  and write outcome helpers.
+- [x] Centralize command-owned cursor first-batch and exhausted cursor reply helpers.
+- [ ] Identify stable command helper seams before moving code: request/reply helpers and write outcome
+  helpers.
 - [x] Keep command dispatch as the command-owned strict-field envelope plus handler table; avoid a
   separate validation registry.
 - [x] Continue collapsing duplicate aggregation/update-pipeline behavior at parse/bind boundaries when

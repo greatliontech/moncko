@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	defaultBatchSize = 101              // find's default firstBatch document count
+	defaultBatchSize = 101              // find/aggregate default firstBatch document count
 	maxBatchBytes    = 16 * 1024 * 1024 // a batch fills until this many cumulative bytes
 )
 
@@ -70,8 +70,8 @@ func (r *cursorRegistry) remove(id int64) bool {
 	return false
 }
 
-// splitBatch returns the first batch (up to limit documents, and up to maxBatchBytes cumulative —
-// always at least one document) and the remainder.
+// splitBatch returns the first batch (up to limit documents, and up to maxBatchBytes cumulative) and
+// the remainder.
 func splitBatch(docs []bson.Raw, limit int) (batch, rest []bson.Raw) {
 	if limit <= 0 || limit > len(docs) {
 		limit = len(docs)
@@ -95,6 +95,48 @@ func batchLimit(body bson.Raw) (int, error) {
 		return int(bs), nil
 	}
 	return defaultBatchSize, nil
+}
+
+// firstCursorReply emits a firstBatch cursor reply for find/aggregate, registering a live cursor only
+// when documents remain after the first batch.
+func (d *Dispatcher) firstCursorReply(body bson.Raw, ns string, docs []bson.Raw) (bson.D, error) {
+	limit, err := batchLimit(body)
+	if err != nil {
+		return nil, err
+	}
+	first, rest := splitBatch(docs, limit)
+	id := int64(0)
+	if len(rest) > 0 {
+		id = d.cursors.register(ns, rest)
+	}
+	return cursorReply("firstBatch", id, ns, first), nil
+}
+
+// cursorReply builds {cursor: {<batchField>: [...], id, ns}, ok: 1}. The batch documents are raw BSON,
+// re-emitted verbatim for byte-faithful read paths.
+func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D {
+	batch := bson.A{}
+	for _, raw := range docs {
+		batch = append(batch, raw)
+	}
+	return cursorBatchReply(batchField, id, ns, batch)
+}
+
+// cursorBatchReply builds a cursor reply over already-computed batch documents.
+func cursorBatchReply(batchField string, id int64, ns string, batch bson.A) bson.D {
+	return bson.D{
+		{Key: "cursor", Value: bson.D{
+			{Key: batchField, Value: batch},
+			{Key: "id", Value: id},
+			{Key: "ns", Value: ns},
+		}},
+		{Key: "ok", Value: float64(1)},
+	}
+}
+
+// exhaustedCursorReply builds a single-batch cursor reply over computed documents.
+func exhaustedCursorReply(batchField, ns string, batch bson.A) bson.D {
+	return cursorBatchReply(batchField, 0, ns, batch)
 }
 
 // getMore returns the next batch for a cursor: {cursor: {nextBatch, id, ns}, ok}. An unknown or

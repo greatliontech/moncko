@@ -66,16 +66,7 @@ func (d *Dispatcher) find(req *wire.Request) (bson.D, error) {
 		}
 	}
 
-	firstLimit, err := batchLimit(req.Body)
-	if err != nil {
-		return nil, err
-	}
-	first, rest := splitBatch(docs, firstLimit)
-	id := int64(0)
-	if len(rest) > 0 {
-		id = d.cursors.register(ns, rest)
-	}
-	return cursorReply("firstBatch", id, ns, first), nil
+	return d.firstCursorReply(req.Body, ns, docs)
 }
 
 // match returns the stored documents in ns that satisfy the matcher. Each candidate is decoded to a
@@ -97,23 +88,6 @@ func (d *Dispatcher) match(ns string, m query.MatchExpr) ([]bson.Raw, error) {
 		}
 	}
 	return hits, nil
-}
-
-// cursorReply builds {cursor: {<batchField>: [...], id, ns}, ok: 1}. The batch documents are the
-// stored raw BSON, re-emitted verbatim (byte-faithful).
-func cursorReply(batchField string, id int64, ns string, docs []bson.Raw) bson.D {
-	batch := bson.A{}
-	for _, raw := range docs {
-		batch = append(batch, raw)
-	}
-	return bson.D{
-		{Key: "cursor", Value: bson.D{
-			{Key: batchField, Value: batch},
-			{Key: "id", Value: id},
-			{Key: "ns", Value: ns},
-		}},
-		{Key: "ok", Value: float64(1)},
-	}
 }
 
 // skipLimit applies skip then limit. limit ≤ 0 means no limit.

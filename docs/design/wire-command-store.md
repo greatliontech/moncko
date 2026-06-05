@@ -154,7 +154,7 @@ lands; the natural-order slice + `_id` index is the floor.)
   here as where it slots in.)
 
 **Result ordering & indexes (invariant).** An *unsorted* query returns the natural-order slice
-(insertion order). An *explicit* `sort` is the contract: `sortLess` (`internal/command/find.go`)
+(insertion order). An *explicit* `sort` is the contract: `sortLess` (`internal/pipeline/sort.go`)
 reproduces mongod's SortKeyGenerator over the shared key generator (`value.KeyTuples`, the faithful
 non-positional `BtreeKeyGenerator`) — an array-valued sort field contributes its MIN element (ascending)
 / MAX (descending), fields sharing one array prefix are *correlated* (the key is a whole tuple drawn

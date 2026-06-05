@@ -49,14 +49,5 @@ func (d *Dispatcher) aggregate(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit, err := batchLimit(req.Body)
-	if err != nil {
-		return nil, err
-	}
-	first, rest := splitBatch(rawOut, limit)
-	id := int64(0)
-	if len(rest) > 0 {
-		id = d.cursors.register(ns, rest)
-	}
-	return cursorReply("firstBatch", id, ns, first), nil
+	return d.firstCursorReply(req.Body, ns, rawOut)
 }
