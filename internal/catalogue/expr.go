@@ -46,9 +46,6 @@ func exprDecls() []surface.AtomDecl {
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$mergeObjects"),
-		exprAtom("$objectToArray"),
-		exprAtom("$arrayToObject"),
 		exprAtom("$dateToParts"),
 		exprAtom("$dateFromParts"),
 		exprAtom("$dateAdd"),
@@ -140,6 +137,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range arrayLogicalAtoms {
 		decls = append(decls, exprAtom(name, ArrayLogicalPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range objectAtoms {
+		decls = append(decls, exprAtom(name, ObjectPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -631,6 +631,30 @@ func ArrayLogicalPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arrayLogicalAtoms))
 	for _, n := range arrayLogicalAtoms {
 		m[n] = mapFilterPartition()
+	}
+	return m
+}
+
+// objectAtoms are the object operators ($mergeObjects merges documents last-wins, $objectToArray emits the
+// {k,v} pair array, $arrayToObject reconstructs a document from pairs) — each a single logicalOrdered
+// "object" region (mapFilterKinds {int,nullish,other}): a document/pair-array input yields the result
+// (server-constructed field order, hence the logical compare), a non-document/non-array rejects (40390/40400/
+// 40391-40398) and a nullish input yields null, all riding free through the outcome-aware compareResults. The
+// corpus emits only int among the numerics (no long/double/decimal) — claim what is proven.
+var objectAtoms = []string{"$mergeObjects", "$objectToArray", "$arrayToObject"}
+
+// objectPartition is the input-space partition for the object operators: one logicalOrdered "object" region.
+func objectPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("object", mapFilterKinds, surface.CompareLogicalOrdered),
+	}}
+}
+
+// ObjectPartitions maps each object operator to its logicalOrdered "object" partition (§3.1, §11.5).
+func ObjectPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(objectAtoms))
+	for _, n := range objectAtoms {
+		m[n] = objectPartition()
 	}
 	return m
 }

@@ -526,30 +526,9 @@ func genObjectSpec(t *rapid.T) bson.D {
 	}
 }
 
-// TestDiffObjectRapid: a random $mergeObjects/$objectToArray/$arrayToObject over random document and
-// pair-array inputs must agree with the oracle on the result (merge last-wins + missing-skip, {k,v}
-// emission with tombstones skipped, key-value reconstruction with last-wins, round-trip) or on the
-// argument-error code (40390/40400/40386/40391-40398). A leading $sort fixes the stream.
-func TestDiffObjectRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genObjectDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genObjectSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// The object operators ($mergeObjects/$objectToArray/$arrayToObject) are driven per region from the spine by
+// TestDiffObjectRegions (docs/design/surface.md §11.5): the single logicalOrdered "object" region.
+// genObjectDoc / genObjectSpec above are its bound corpus + spec generators.
 
 // --- $regexMatch differential ---
 
