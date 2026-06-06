@@ -272,7 +272,10 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
   11.4a/b (`RunnerDef`/`Runners` + `Evidence.Valid`/`Guarantee.RunnerConsistent`; production builds rows via
   `surface.Row`/`RowAt`), 11.4c (the `runner[P]` collapse, two registries), 11.4d (spine selector +
   bijection). See "Runner-contract migration — landed" below.
-- [ ] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5)
+- [~] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5) —
+  **math pilot + widening landed** (the explicit `surface.Partition` model + the spine-driven per-region
+  differential `TestDiffMathRegions`); the rest of the families remain. See "§11.5 — partition-driven
+  differential (handoff)" below.
 - [ ] Resolve the `surface.md` §12 open questions as their steps land.
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
   this issue doc and its index entry.
@@ -376,6 +379,87 @@ no `Exec`, so a unified mongotest view would re-bind every family's parsers and 
 RunnerDef↔runner **bijection** (`TestSurfaceCheckerRunnerBijection` hermetic +
 `TestSurfaceExecutorRunnerBijection` conformance) pins that every payload runner has exactly one checker and
 one executor — restoring the per-runner deletion signal the collapse would otherwise lose.
+
+## §11.5 — partition-driven differential (handoff)
+
+State: the **math pilot + widening landed** (commits: `docs(surface): amend §3.1 to the layered-strength
+region model`; `refactor(surface): add the explicit Partition type; derive math rows from it`; `… generalize
+Region to Kinds xor Classifier xor wildcard`; `… drive the math differential per-region from the spine
+(§11.5)`; `… widen the math coverage to the full input domain (§11.5)`). The full differential passes at 1000
+checks/region. **Remaining: migrate every other family** onto this model, converging on one generic
+spine-driven differential driver.
+
+### The model (canonical: `docs/design/surface.md` §3.1, §8, §12.3)
+
+Regions are a **layered-strength cover** of an atom's input space, not a flat no-overlap tiling: a region is
+a guarantee of a definite strength + the inputs it claims; a stronger guarantee (`byteExact`) holds on a
+subset of a weaker one (`approx`); overlap is consistent because stronger ⟹ weaker. Each region carries its
+own generator + compare and the differential **runs them all**; the weakest region of a concern covers its
+whole sub-space. Proven by **coverage** (every sampled input claimed by ≥1 region) + **consistency**
+(overlaps strength-comparable) + **region-coverage** (every region's generator fires); value-level
+boundaries are tightened by the **widening discipline** (push each generator as wide as its strength holds).
+
+`compareResults` is **universally outcome-aware** (same outcome required; success → the region's compare;
+failure → matching error code). So a region's compare is its **success** strength; the null/error outcomes
+ride free. This is why the math pilot's `int/long/double` region claims `{int,long,double,nullish,other}`
+under one `logicalOrdered`/`approx` compare — null → null result, non-numeric → matching code, both handled
+by `compareResults`. The decimal region is the `byteExact` strong layer alongside it.
+
+### The as-built shape (the template to copy)
+
+- **Spine, data-only** (no rapid): `surface.Partition` = `[]Region`. `Region` = `Name` + characterization
+  (`Kinds []OperandKind` **xor** `Classifier` token bound in mongotest **xor** wildcard/neither = claims all)
+  + runner contract (`Runner`/`Compare`/`Placement`/`Cases`/`Issue`). `Partition.Rows(atom)` derives one row
+  per region via `RowAt` (so a region can't drift from its runner; byte-identical to hand-authored rows).
+  `Partition.Consistent()` checks overlapping regions are strength-comparable (`mightOverlap` conservative;
+  `guaranteeStrength` ranks `byteExact > logicalOrdered > boundedDoubleApprox`, others singleton). `catalogue.
+  ExprPartitions()` is the spine source mapping each math atom → its partition; `exprDecls` derives the math
+  rows from it.
+- **mongotest, all generators/classifiers** (`internal/mongotest/expr_math_regions_test.go` hermetic +
+  `expr_math_regions_diff_test.go` conformance): `operandKind(value)` (the generic type evaluator);
+  `genMathOperand` (broad domain generator for coverage); `mathRegionBindings` (spine region → driver
+  subtest, the join); `addMathRegionEvidence` + `mathRegionBoundedPaths` (evidence read from the spine);
+  `mathRegionRuns` (binds operand+spec generators to each spine region); `compareSpecForRegion`
+  (`region.Compare` → `compareSpec`); `TestDiffMathRegions` (the run-them-all driver — reads
+  `ExprPartitions`, runs each region's generator, derives the compare from the spine). Meta-tests:
+  `TestExprPartitionConsistency`, `TestExprPartitionCoverage`, `TestMathRegionsCoverDeclaredParityRows`.
+- **`surface_test.go`**: `exprParityEvidenceSpecs` now holds only the non-partition arithmetic ($add); the
+  math evidence comes from `addMathRegionEvidence`/`mathRegionBoundedPaths`; the exprParity reverse-check
+  skips spine-owned (`ExprPartitions`) atoms (they are validated by `TestMathRegionsCoverDeclaredParityRows`).
+
+### Migration plan (go full force)
+
+1. **Single-region majority** — most `TestDiffXRapid` (`$map`/dates/`$convert`/strings/arrays/…) use one
+   compare and a generator that roams, with `compareResults` outcome-aware. Each becomes a **single-region
+   partition** (one full-kind or wildcard region) + a region run. Mechanical; many of these.
+2. **Compare-narrowing / byte-fidelity** — math (done); arithmetic `$add` (migrate next: `decimal+int/long`
+   byteExact, a multi-region arithmetic partition); decimal ops, `$group $sum`, date-tz — strong `byteExact`
+   subset + weaker/excluded layer, same shape as math (the issue-tracked divergences are the *excluded*,
+   undeclared sub-space; the curated generator is the strong region widened to its faithful boundary).
+3. **Structural-error regions** — parse errors / `$merge` modes / `$convert` matrix: either a `Classifier`
+   token (the value/structural form, bound to a mongotest predicate) where coverage isn't type-decidable, or
+   stay on the §11.4 **payload runners** (`failLoud`/`stageParseError`/the reply runners are payload-based
+   regions — they compose with the partition model: a region names its runner).
+4. **End-state** — **one generic spine-driven differential driver** over every atom's partition + a mongotest
+   `region → generator` registry (and `classifier-token → predicate fn`). `TestDiffMathRegions` is the
+   prototype; generalize it. New op = declare partition + register generator. This subsumes the
+   `TestDiffXRapid` long tail.
+
+### Gotchas / open decisions
+
+- **`exprEvalError` runner (deferred)** — to declare *tight* error regions (non-numeric → a distinct
+  declared error region rather than absorbed into the success region), add `EvidenceExprEvalError` to
+  `surface.Runners` (`expectation=error`, `oracle=standaloneRejects`, `compare=[errorCode]`,
+  `placement=[evalTime]`). The math pilot *absorbs* the error/null outcomes into the numeric region via
+  `compareResults` (the 2-region model is honest and matches the differential semantics); the tight per-
+  outcome split is the refinement. Decide per family whether finer regions earn their keep.
+- The region **Name** is the row's `Region` string — renaming breaks byte-identity and the evidence join;
+  **broaden `Kinds`**, don't rename.
+- Coverage is a static proof only where the characterization is **decidable** (`Kinds`, or a classifier-token
+  fn that can answer "is X in region R?"); purely structural regions fall back to generator-fires + the
+  differential (honest; `surface.md` §8 says so).
+- The generic driver must keep the **hermetic / `//go:build conformance` split** (payload-shape + coverage
+  validation hermetic; the live run conformance), as §11.4c established.
 
 ## Constraints
 
