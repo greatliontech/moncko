@@ -19,8 +19,12 @@ splits the 190 bare declared atoms into the two sub-classes:
 | query-path | 46 | 21 | **21** | 24 |
 | query-pathless | 22 | 5 | **5** | 15 |
 | stage | 83 | 28 | **24** | 53 |
-| expr | 160 | 140 | **0** | 18 |
-| **total** | | | **80** | **110** |
+| expr | 160 | 140 | **0** | ~~18~~ **0** (DONE) |
+| **total** | | | **80** | **110 → 92 left** |
+
+**Expr family is now TOTAL** (pilot landed): the 12 client-facing unimplemented ops attributed via failLoud
+(oracle-OK/moncko-loud) and the 6 internal-only via the new bothReject runner; `TestExprSurfaceIsTotal`
+enforces it. The two mechanisms below are the template for the remaining families.
 
 So **80 implemented-bare** (sub-class 1: working, differential-tested, unattributed) and **110
 unimplemented-bare** (sub-class 2: recognized-but-unimplemented, no loud row). The implemented expr surface
@@ -50,10 +54,14 @@ The implemented-bare set (sub-class 1, the attribution work):
    generalizes (a per-family "differential-covered" runner, evidence-mapped like exprParity), or the atom
    gets a proper region/payload row.
 2. **Unimplemented-without-a-loud-row** — recognized-but-unimplemented atoms that dispatch to loud 115 but
-   declare no failLoud row: e.g. expr `$avg`/`$min`/`$max`/`$median`/`$percentile`/`$stdDev*`/`$firstN`/
-   `$lastN`/`$dateFromString`/the `$_internal*` set. `catalogue.unimplementedGuarantees` returns a failLoud
-   row only for `$sum`/`$function`; the rest return `nil`. §3.1/§12.2 want each to declare its loud guarantee
-   (a failLoud row), so the surface states "recognized, loud-unimplemented" rather than going silent.
+   declare no row. Probing the oracle (per the expr pilot) splits them by what mongod returns to a client:
+   - **2a — client-facing** (mongod implements them, e.g. `$avg`/`$median`/`$dateFromString`): the oracle
+     *succeeds* while moncko loud-fails → **EvidenceFailLoud** (`CompareOracleOKMonckoUnsupported`), a row +
+     a per-atom payload fixture (`failLoudUnimplementedExprFixtures` is the template).
+   - **2b — internal-only** (`$_internal*`): the oracle *rejects* with its own code (e.g. `$_internalSortKey`
+     → 5491300), moncko loud-fails (115). NOT exempt (an earlier mistaken framing) — both reject. Attributed
+     via the new **EvidenceBothReject** runner (`CompareBothReject`): verifies both reject, pins moncko's loud
+     code, does not match the oracle's (`bothRejectExprFixtures` is the template).
 
 ## Enforcement net (the acceptance criterion)
 
