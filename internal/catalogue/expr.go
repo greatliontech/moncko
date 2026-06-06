@@ -60,9 +60,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$setDifference"),
 		exprAtom("$setEquals"),
 		exprAtom("$setIsSubset"),
-		exprAtom("$reverseArray"),
-		exprAtom("$slice"),
-		exprAtom("$indexOfArray"),
 		exprAtom("$range"),
 		exprAtom("$sortArray"),
 		exprAtom("$zip"),
@@ -138,6 +135,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range bitwiseAtoms {
 		decls = append(decls, exprAtom(name, BitwisePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range arrayOpAtoms {
+		decls = append(decls, exprAtom(name, ArrayOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -305,6 +306,31 @@ func BitwisePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(bitwiseAtoms))
 	for _, n := range bitwiseAtoms {
 		m[n] = bitwisePartition()
+	}
+	return m
+}
+
+// arrayOpAtoms are the array operators with a byteExact result region: $reverseArray (reversed array),
+// $slice (sub-array), $indexOfArray (the int index or -1). Each is a single byteExact "array" region — the
+// success holds for an array operand, while a non-array rejects (17043/17048/…) and a nullish operand yields
+// null, both riding free through the outcome-aware compareResults. The operand domain the corpus emits is
+// numericKinds (an array lands in OperandOther alongside non-numeric scalars; no decimal).
+var arrayOpAtoms = []string{"$reverseArray", "$slice", "$indexOfArray"}
+
+// arrayOpPartition is the input-space partition for the byteExact array operators: one "array" region.
+func arrayOpPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("array", numericKinds, surface.CompareByteExact),
+	}}
+}
+
+// ArrayOpPartitions maps each byteExact array atom to its input-space partition — the spine source from which
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffArrayOpRegions and the
+// partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func ArrayOpPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(arrayOpAtoms))
+	for _, n := range arrayOpAtoms {
+		m[n] = arrayOpPartition()
 	}
 	return m
 }

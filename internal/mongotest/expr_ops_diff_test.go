@@ -1181,62 +1181,11 @@ func genIdxArg(t *rapid.T) any {
 	}
 }
 
-// TestDiffArrayOpsRapid: $reverseArray/$slice/$indexOfArray must agree with the oracle byte-for-byte on
-// the result (reversed/sliced array, or the int index / -1) or on the same error/null. $indexOfArray's
-// search uses the value comparator (cross-type numeric), so a small scalar domain makes matches frequent.
-// A leading $sort makes a content-dependent error code deterministic.
-func TestDiffArrayOpsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genSetFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		var expr bson.D
-		switch rapid.SampledFrom([]string{"$reverseArray", "$slice", "$indexOfArray"}).Draw(t, "aop") {
-		case "$reverseArray":
-			expr = bD(bE("$reverseArray", genArrayOperandB(t)))
-		case "$slice":
-			args := bson.A{genArrayOperandB(t), genSliceIntArg(t)}
-			if rapid.Bool().Draw(t, "slice3") {
-				args = append(args, genSliceIntArg(t))
-			}
-			expr = bD(bE("$slice", args))
-		default: // $indexOfArray
-			args := bson.A{genArrayOperandB(t), genSetScalarB(t)}
-			if rapid.Bool().Draw(t, "idxStart") {
-				args = append(args, genIdxArg(t))
-				if rapid.Bool().Draw(t, "idxEnd") {
-					args = append(args, genIdxArg(t))
-				}
-			}
-			expr = bD(bE("$indexOfArray", args))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The byteExact array family ($reverseArray/$slice/$indexOfArray) is driven per region from the spine by
+// TestDiffArrayOpRegions (docs/design/surface.md §11.5): the single byteExact "array" region. genSetFieldV /
+// genArrayOperandB / genSliceIntArg / genSetScalarB / genIdxArg are its bound corpus + operand/arg
+// generators (genArrayOpDoc / genArrayOpSpec in expr_arrayop_regions_diff_test.go build the doc + $project
+// spec from them).
 
 // --- $range differential ---
 
