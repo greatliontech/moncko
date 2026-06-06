@@ -1048,49 +1048,10 @@ func genBitOperand(t *rapid.T) any {
 	}
 }
 
-// TestDiffBitwiseRapid: $bitAnd/$bitOr/$bitXor (variadic, fold from -1/0/0; nullish → null; non-int/long →
-// TypeMismatch 14; NumberLong iff any operand is long) and $bitNot (single int/long; non-numeric → 28765,
-// double/decimal → 14) over an int/long/double/null corpus must agree with the oracle byte-for-byte
-// (NumberInt/NumberLong value + error code).
-func TestDiffBitwiseRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genBitFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom([]string{"$bitAnd", "$bitOr", "$bitXor", "$bitNot"}).Draw(t, "bitop")
-		var expr any
-		if op == "$bitNot" {
-			expr = bD(bE(op, genBitOperand(t)))
-		} else {
-			expr = bD(bE(op, bson.A(rapid.SliceOfN(rapid.Custom(genBitOperand), 0, 3).Draw(t, "nops"))))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The bitwise family ($bitAnd/$bitOr/$bitXor/$bitNot) is driven per region from the spine by
+// TestDiffBitwiseRegions (docs/design/surface.md §11.5): the single byteExact "int/long" region. genBitFieldV
+// / genBitOperand are its bound corpus + operand generators (genBitwiseDoc / genBitwiseSpec in
+// expr_bitwise_regions_diff_test.go build the doc + $project spec from them).
 
 // The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
 // spine by TestDiffTypeOpRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.

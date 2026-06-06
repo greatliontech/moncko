@@ -274,6 +274,7 @@ func surfaceEvidence() map[string][]string {
 	addMathRegionEvidence(m)
 	addArithRegionEvidence(m)
 	addTypeOpRegionEvidence(m)
+	addBitwiseRegionEvidence(m)
 	return m
 }
 

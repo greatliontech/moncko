@@ -91,10 +91,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$indexOfCP"),
 		exprAtom("$replaceOne"),
 		exprAtom("$replaceAll"),
-		exprAtom("$bitAnd"),
-		exprAtom("$bitOr"),
-		exprAtom("$bitXor"),
-		exprAtom("$bitNot"),
 		exprAtom("$getField"),
 		exprAtom("$setField"),
 		exprAtom("$unsetField"),
@@ -138,6 +134,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range typeOpAtoms {
 		decls = append(decls, exprAtom(name, TypeOpPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range bitwiseAtoms {
+		decls = append(decls, exprAtom(name, BitwisePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -280,6 +280,31 @@ func TypeOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(typeOpAtoms))
 	for _, n := range typeOpAtoms {
 		m[n] = typeOpPartition()
+	}
+	return m
+}
+
+// bitwiseAtoms are the integer bitwise operators — each a single byteExact "int/long" region. A double or
+// decimal operand rejects (TypeMismatch 14), a non-numeric rejects ($bitNot's numeric() check, 28765), and a
+// nullish operand yields null — all riding free through the outcome-aware compareResults, so the region's
+// byteExact success claim is the integer kinds (it reuses numericKinds: int/long/double/nullish/other, no
+// decimal — the differential corpus emits no decimal).
+var bitwiseAtoms = []string{"$bitAnd", "$bitOr", "$bitXor", "$bitNot"}
+
+// bitwisePartition is the input-space partition for the bitwise operators: one byteExact "int/long" region.
+func bitwisePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("int/long", numericKinds, surface.CompareByteExact),
+	}}
+}
+
+// BitwisePartitions maps each bitwise atom to its input-space partition — the spine source from which
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffBitwiseRegions and the
+// partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func BitwisePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(bitwiseAtoms))
+	for _, n := range bitwiseAtoms {
+		m[n] = bitwisePartition()
 	}
 	return m
 }
