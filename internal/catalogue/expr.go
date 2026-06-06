@@ -71,9 +71,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$regexMatch"),
 		exprAtom("$regexFind"),
 		exprAtom("$regexFindAll"),
-		exprAtom("$toLower"),
-		exprAtom("$toUpper"),
-		exprAtom("$strcasecmp"),
 		exprAtom("$substrBytes"),
 		exprAtom("$substr"),
 		exprAtom("$substrCP"),
@@ -140,6 +137,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range stringConcatAtoms {
 		decls = append(decls, exprAtom(name, StringConcatPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range stringCaseAtoms {
+		decls = append(decls, exprAtom(name, StringCasePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -361,6 +362,32 @@ func StringConcatPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringConcatAtoms))
 	for _, n := range stringConcatAtoms {
 		m[n] = stringConcatPartition()
+	}
+	return m
+}
+
+// stringCaseAtoms are the coercing string-case operators: $toLower/$toUpper (coerce a number/decimal to its
+// string form, null/missing → "", then ASCII-fold case) and $strcasecmp (coerce both, compare → -1/0/1).
+// Each is a single byteExact "string-coercible" region claiming anyTypeKinds: the success spans string and
+// every numeric/decimal/nullish operand (which coerce), while a bool rejects (16007) — riding free through
+// the outcome-aware compareResults.
+var stringCaseAtoms = []string{"$toLower", "$toUpper", "$strcasecmp"}
+
+// stringCasePartition is the input-space partition for the coercing string-case operators: one byteExact
+// "string-coercible" region.
+func stringCasePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("string-coercible", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// StringCasePartitions maps each string-case atom to its input-space partition — the spine source from which
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffStringCaseRegions and the
+// partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func StringCasePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(stringCaseAtoms))
+	for _, n := range stringCaseAtoms {
+		m[n] = stringCasePartition()
 	}
 	return m
 }

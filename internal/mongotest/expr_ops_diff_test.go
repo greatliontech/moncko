@@ -596,49 +596,10 @@ func genCaseFieldV(t *rapid.T) value.Value {
 	}
 }
 
-// TestDiffStringCaseRapid: $toLower/$toUpper (coerce the argument to a string — numbers via %g, decimal
-// via its canonical string, null/missing → "" — then ASCII-fold case; a non-coercible type errors 16007)
-// and $strcasecmp (coerce both, ASCII-uppercase, compare → -1/0/1) over a string/number/decimal/null
-// corpus must agree with the oracle byte-for-byte (value + error code).
-func TestDiffStringCaseRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genCaseFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom([]string{"$toLower", "$toUpper", "$strcasecmp"}).Draw(t, "caseop")
-		var expr any
-		if op == "$strcasecmp" {
-			expr = bD(bE(op, bson.A{genStrOperand(t), genStrOperand(t)}))
-		} else {
-			expr = bD(bE(op, genStrOperand(t)))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The string-case family ($toLower/$toUpper/$strcasecmp) is driven per region from the spine by
+// TestDiffStringCaseRegions (docs/design/surface.md §11.5): the single byteExact "string-coercible" region.
+// genCaseFieldV / genStrOperand are its bound corpus + operand generators (genStringCaseDoc /
+// genStringCaseSpec in expr_stringcase_regions_diff_test.go build the doc + $project spec from them).
 
 // genSubstrStr draws the substring input field: ASCII / multibyte strings (so byte indices can split a
 // UTF-8 character — 28656/28657 — while code-point indices do not), a number (coerced to its string),
