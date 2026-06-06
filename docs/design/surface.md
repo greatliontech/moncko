@@ -122,7 +122,9 @@ without dragging every family's types into one package (§5, §7):
 
 - **Atoms** — `surface.Atom` (family + name + owner), every in-scope element of every family
   (`command`, `option`, `nested-option`, `index-option`, `index-key`, `query-path`, `query-pathless`,
-  `expr`, `stage`).
+  `expr`, `stage`). The dispatchable families (`command`, `query-*`, `expr`, `stage`) are declared and
+  bound; the guarantee-only option families (`option`, `nested-option`, `index-option`, `index-key`)
+  are **not** declared loose — their atoms are the rows *derived* from structured command options (§13).
 - **Contract** — the `surface.Guarantee` rows per atom+region (already a pure-data struct).
 - **Definition-metadata** — the data-only properties of an atom *as mongo defines it*: stage
   constraints (`facetDisallowed`, `writeStage`, `collectionlessSource`, `updateAllowed`), expression
@@ -368,8 +370,12 @@ is independently reviewable (one commit per family or tighter):
    against real examples. (Stages are the clearest win — they already enumerate the full set via
    `knownStage`.)
 3. **Expr, query, command** — same move per family: enumeration + contract → catalogue; `Exec` binding
-   stays. Command carries the most definition-metadata (option sets); migrate its option/nested-option
-   families with it.
+   stays. Expr and query are the straight collapse (done). **Command** is governed by §13: its option
+   surface is redesigned into structured `CommandMeta` (the single source from which the field set,
+   the unsupported-option list, and the option/nested/index guarantee rows all derive), so the
+   option/nested-option/index families need no separate mechanism — their atoms are the derived rows.
+   The command-dispatch migration (Bind + the §11.4 three-way `Bound` guard) rides on top and folds
+   `command-dispatch-unbound-exec`.
 4. **`mongotest` selects from the spine; runner contracts hoist to it** — promote each runner's
    row-shape to `surface.RunnerDef`, beside the `allowsCase` case domain the spine already owns (§8.1);
    the production helpers build rows from it and the per-runner `isXSurface` predicates delete. Collapse
@@ -410,9 +416,133 @@ Each step lands with the adversarial review loop per chunk; the suite (incl. the
    curated `stageParseErrorExpectedCode` switch deletes ~110 lines and the §1 spec-copy; code-
    correctness rides the live suite until the corpus subsumes it.
 
+6. **Command option modeling** — **full collapse** (§13). Each command's option set is structured
+   `CommandMeta` on the spine; the field set, the unsupported-option list, and the option/nested/index
+   guarantee rows all derive from that single declaration. This replaces the three hand-maintained copies
+   (`fieldSet` / `unsupportedCommandOptions` / guarantee rows) with one source; value-validation logic
+   stays in `command` as the Exec analog. Chosen over the lighter "guarantee-only declaration only" and
+   "disposition-only" variants because the redundancy is a structural-enforcement violation worth
+   collapsing fully.
+
 **Pinned at migration, not here:** the exact metadata fields per family (1) and the partition authoring
 structure (3) — both finalized when stages migrate (§11.2) against real examples, per "design
 holistically, build incrementally."
+
+## 13. Structured command options — the option space tiles too
+
+### 13.1 The three-way redundancy this replaces
+
+`command` declares each option in **three disconnected places** that must agree. `find.collation`:
+
+1. **`findFields`** (`command/command.go`) — a valid top-level field, so `validateFields` accepts it.
+2. **`unsupportedCommandOptions["find"]`** (`command/validate.go`) — recognized-but-unimplemented, so
+   `rejectUnsupportedCommandOptions` loud-fails it.
+3. **`failLoud(FamilyOption, "find.collation", "simple collation")`** — the guarantee row mongotest
+   proves.
+
+One fact ("`find` accepts `collation` but loud-fails it"), three hand-maintained copies — a
+structural-enforcement violation (the dual of §3's encoding ladder). The `errorCode` options
+(`find.maxTimeMS` negative/non-numeric) are the same shape: the accepted-field/generic-arg set, the
+validation logic, *and* the guarantee row. The option "families" (`option`, `nested-option`,
+`index-option`, `index-key`) are not underdesigned because they are *guarantee-only* — they are
+underdesigned because **an option's definition is shattered across validation, loud-fail, and contract,
+with no single source.**
+
+### 13.2 The model — an option is structured metadata of its command
+
+> A command's **option space tiles** the way an atom's input space does (§3.1): the command declares its
+> option set **once**, each option carries its disposition and any input-region contracts, and the field
+> set (validation), the unsupported-option list (loud-fail), and the option guarantee rows (contract)
+> all **derive** from that single declaration.
+
+```go
+// internal/surface — vocabulary
+type CommandMeta struct {
+    Strict  bool          // strict commands reject unknown top-level fields (IDLUnknownField)
+    Options []OptionDecl
+    Errors  []OptionError // command-level contracts not keyed to an option (e.g. "missing collection")
+}
+type OptionDecl struct {
+    Name   string             // the field name (e.g. "collation")
+    Disp   OptionDisposition  // implemented | unimplementedLoud
+    Region string             // failLoud region when unimplementedLoud (e.g. "simple collation")
+    Errors []OptionError      // input-region errorCode contracts (e.g. {"negative"}, {"non-numeric"})
+    Group  *OptionGroup       // sub-options for a nested array/doc (updates[], indexes[])
+}
+type OptionGroup struct {
+    Family  surface.Family    // FamilyNestedOption | FamilyIndexOption (the family of the sub-options)
+    Path    string            // path segment, e.g. "updates[]", "indexes[]"
+    Options []OptionDecl      // and an option here may itself carry Family override (index "key")
+}
+type OptionError struct{ Region string } // an errorCode contract region; the value-check is bound code
+```
+
+Instances live in `internal/catalogue` (each command's `CommandMeta` rides its command `AtomDecl`).
+
+### 13.3 What derives from the one declaration
+
+From a command's `CommandMeta`, `internal/command` derives — no second hand-list:
+
+- **the field set** (`validateFields`) — the top-level `Options` names (∪ the shared generic args, §13.5);
+- **the unsupported-option list** (`rejectUnsupportedCommandOptions`) — the `Options` with
+  `Disp == unimplementedLoud`;
+- **the guarantee rows** — `failLoud(FamilyOption, "cmd.opt", Region)` for each `unimplementedLoud`
+  option; `errorCode(FamilyOption, "cmd.opt", region)` for each option `Error`; the strict
+  "unknown top-level field" `errorCode(FamilyCommand, cmd, …)` when `Strict`; nested rows for each
+  `Group` (with its `Family` and `Path`); and the command-level `Errors`.
+
+The `find.collation` example collapses to a single line:
+`{Name:"collation", Disp:unimplementedLoud, Region:"simple collation"}` — and the field set, the
+loud-fail, and the row all fall out of it.
+
+### 13.4 What stays in `command` — the Exec analog
+
+The **value-validation logic** (is `maxTimeMS ≥ 0`? is `singleBatch` a bool?) is *behaviour*, not data —
+it stays in `command`, the same way the typed `Exec` does (§5). `OptionDecl.Errors` declares the
+*contract* (which error regions exist and are proven); the handler implements the *check*. So an
+`errorCode` option is the contract→implementation split applied to a value rule: spine owns "there is a
+`negative` error for `find.maxTimeMS`," `command` owns the comparison, mongotest owns the proof. The two
+pieces of validation that are **purely structural** — unknown-field rejection and unimplemented-option
+loud-fail — *do* collapse into derived code (they are `Disp`/field-set functions of the declaration).
+
+### 13.5 Family/path assignment and generic args
+
+- **Family by position** (preserving today's row keys): top-level options → `FamilyOption`; an
+  `update`/`delete` statement group (`updates[]`, `deletes[]`) → `FamilyNestedOption`; the
+  `createIndexes` `indexes[]` group → `FamilyIndexOption`, with its `key` sub-option overridden to
+  `FamilyIndexKey`. Each `OptionGroup` names its family; an option may override (the index `key`). The
+  row name path is computed from the command + group paths (`update.updates[].collation`).
+- **Generic args** (`apiVersion`, `$db`, `maxTimeMS`, …) stay a **single shared set** (they apply to
+  every command — not duplicated per command). A command may still attach per-command `errorCode`
+  contracts to a generic arg it value-checks (`find.maxTimeMS` negative) via an `OptionDecl` whose
+  `Disp == implemented` and `Errors` non-empty — declaring the contract without re-declaring the field.
+
+### 13.6 Collapse-check & what it fulfills
+
+This is the Structural-enforcement collapse (redundant representations → one source) applied to the
+option surface, and it finally delivers surface.md §11.1's "command carries the most definition-metadata
+(option sets)" — the field sets become spine `CommandMeta`, not `command`-local `fieldSet`s. It does not
+make the spine *finer* (no behaviour moves onto it; value-checks stay in `command`) nor *coarser*
+(every current row is still produced, with the same key) — it is the faithful collapse of the three
+copies into one. The guarantee-only families need no separate dispatch mechanism: their atoms are the
+**derived** rows of command option declarations, not loose lists.
+
+### 13.7 Transition
+
+Replaces the command step of §11.3:
+
+1. Add `surface.CommandMeta`/`OptionDecl`/`OptionGroup`/`OptionError` (vocabulary) + the derivation
+   helpers (field set, unsupported set, rows) in `internal/catalogue`.
+2. Author each command's `CommandMeta` in `internal/catalogue/command.go` (the single source). Verify the
+   derived field set == today's `fieldSet`, the derived unsupported set == `unsupportedCommandOptions`,
+   and the derived rows == today's `SurfaceGuarantees()` command/option/index rows (exact, both ways).
+3. `command` consumes the derived field set / unsupported set (deleting the hand-lists) and binds the
+   command handlers via `surface.Bind(catalogue.Commands(), …)` with the §11.4 three-way dispatch (the
+   `Bound` guard that folds `command-dispatch-unbound-exec`).
+4. `SurfaceGuarantees()` returns the derived rows; mongotest selection is unchanged (same keys).
+
+Build the model + derivation first behind the existing meta-tests; migrate commands against the
+exact-equality checks of step 2 so the collapse is provably behaviour-preserving.
 
 ## References
 - [`architecture.md`](architecture.md) §0 (trichotomy), §1 (spec ownership), §3.4/§5.3 ([D4]
