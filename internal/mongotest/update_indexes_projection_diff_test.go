@@ -981,8 +981,7 @@ func TestDiffHint(t *testing.T) {
 		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, del, true), runDelete(t, b.moncko, coll, del, true))
 	}
 
-	// count / findAndModify valid-hint wiring stays here; their unknown-index cases are row-driven.
-	// aggregate keeps both valid and unknown-index hint coverage in this local parity path.
+	// count / aggregate / findAndModify valid-hint wiring stays here; unknown-index cases are row-driven.
 	cmpCode := func(tag string, cmd bson.D) {
 		_, oc, ook := runCmd(t, b.oracle, cmd)
 		_, mc, mok := runCmd(t, b.moncko, cmd)
@@ -990,17 +989,12 @@ func TestDiffHint(t *testing.T) {
 			t.Errorf("%s: oracle ok=%v code=%d moncko ok=%v code=%d", tag, ook, oc, mok, mc)
 		}
 	}
-	for _, h := range []any{"a_1", "nope"} {
-		setup()
-		if h == "a_1" {
-			cmpCode("count hint", bD(bE("count", coll), bE("query", bD()), bE("hint", h)))
-		}
-		agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h))
-		compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), byteExactSpec())
-		if h == "a_1" {
-			cmpCode("findAndModify hint", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h)))
-		}
-	}
+	setup()
+	h := "a_1"
+	cmpCode("count hint", bD(bE("count", coll), bE("query", bD()), bE("hint", h)))
+	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h))
+	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), byteExactSpec())
+	cmpCode("findAndModify hint", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h)))
 }
 
 // --- find projection differential ---

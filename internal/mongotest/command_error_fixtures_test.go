@@ -120,6 +120,9 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "aggregate cursor batchSize negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("aggregate", coll), bE("pipeline", bson.A{}), bE("cursor", bD(bE("batchSize", int32(-1)))))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "aggregate.cursor.batchSize", "negative"}}},
+	{name: "aggregate hint unknown index", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", "nope"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "aggregate.hint", "unknown index"}}},
 	{name: "count skip negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("count", coll), bE("skip", int32(-1)))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "count.skip", "negative"}}},
