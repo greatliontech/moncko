@@ -67,6 +67,4 @@ tasks:
     cmds:
       # Clear rapid's failure-replay cache so a run reflects the current code, not a stale shrink.
       - rm -rf internal/mongotest/testdata/rapid
-      # -vet=off: the conformance test files carry pre-existing unkeyed bson.E literals (gofmt/vet of
-      # the hermetic suite stays clean via `task vet`).
-      - go test -tags conformance ./internal/mongotest/ -rapid.checks={{.CHECKS}} {{if .SEED}}-rapid.seed={{.SEED}} {{end}}-vet=off
+      - go test -tags conformance ./internal/mongotest/ -rapid.checks={{.CHECKS}} {{if .SEED}}-rapid.seed={{.SEED}} {{end}}

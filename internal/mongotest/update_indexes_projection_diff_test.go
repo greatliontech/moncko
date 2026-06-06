@@ -1864,7 +1864,7 @@ func TestDiffDateConstNullFold(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	mk := func(d bson.D) bson.Raw { r, _ := bson.Marshal(d); return r }
-	insertBoth(t, b, coll, []bson.Raw{mk(bson.D{{"_id", 0}, {"d", bson.DateTime(1717000000000)}, {"bad", "x"}})})
+	insertBoth(t, b, coll, []bson.Raw{mk(bson.D{bE("_id", 0), bE("d", bson.DateTime(1717000000000)), bE("bad", "x")})})
 
 	cases := []any{
 		bD(bE("$hour", bD(bE("date", "$bad"), bE("timezone", nil)))),                                                      // extractor: 16006 (no fold)
@@ -2091,7 +2091,7 @@ func TestDiffConvertRapid(t *testing.T) {
 			expr = bD(bE("$convert", args))
 		case 4: // 'to' as a numeric code / 2.5 / 99 / {type} / missing / invalid / null
 			tov := rapid.SampledFrom([]any{int32(1), int32(2), int32(16), int32(18), int32(19), int32(7), int32(8), int32(9),
-				int32(99), 2.0, 2.5, bson.D{{"type", "string"}}, "missing", "bogusType", "object", nil}).Draw(t, "tov")
+				int32(99), 2.0, 2.5, bson.D{bE("type", "string")}, "missing", "bogusType", "object", nil}).Draw(t, "tov")
 			if c, ok := tov.(int32); ok {
 				codeAlias := map[int32]string{1: "double", 2: "string", 16: "int", 18: "long", 19: "decimal", 7: "objectId", 8: "bool", 9: "date"}
 				if a := codeAlias[c]; a != "" && convDeferred(in, a) {
@@ -2108,7 +2108,7 @@ func TestDiffConvertRapid(t *testing.T) {
 			expr = bD(bE("$convert", bson.D{bE("input", "$v"), bE("to", to), bE("format", f)}))
 		case 6: // parse-error shapes
 			expr = bD(bE("$convert", rapid.SampledFrom([]any{
-				"x", bson.D{{"to", "int"}}, bson.D{{"input", int32(5)}}, bson.D{{"input", int32(5)}, {"to", "int"}, {"bogus", 1}},
+				"x", bson.D{bE("to", "int")}, bson.D{bE("input", int32(5))}, bson.D{bE("input", int32(5)), bE("to", "int"), bE("bogus", 1)},
 			}).Draw(t, "perr")))
 		default: // $to* aliases
 			al := rapid.SampledFrom([]string{"$toString", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toBool", "$toDate", "$toObjectId"}).Draw(t, "al")
@@ -2165,7 +2165,7 @@ func TestDiffConvertBinRapid(t *testing.T) {
 		var expr bson.D
 		switch rapid.IntRange(0, 4).Draw(t, "shape") {
 		case 0: // string → BinData {type, subtype} with format
-			to := bson.D{{"type", "binData"}, {"subtype", rapid.SampledFrom(convBinStrSubtypes).Draw(t, "st")}}
+			to := bson.D{bE("type", "binData"), bE("subtype", rapid.SampledFrom(convBinStrSubtypes).Draw(t, "st"))}
 			args := bson.D{bE("input", "$s"), bE("to", to)}
 			if rapid.Bool().Draw(t, "hf") {
 				args = append(args, bE("format", rapid.SampledFrom(convBinFormats).Draw(t, "f")))
@@ -2184,7 +2184,7 @@ func TestDiffConvertBinRapid(t *testing.T) {
 			}
 			expr = bD(bE("$convert", args))
 		case 2: // BinData → BinData (subtype change)
-			to := bson.D{{"type", "binData"}, {"subtype", rapid.SampledFrom(convBinBinSubtypes).Draw(t, "st")}}
+			to := bson.D{bE("type", "binData"), bE("subtype", rapid.SampledFrom(convBinBinSubtypes).Draw(t, "st"))}
 			expr = bD(bE("$convert", bson.D{bE("input", rapid.SampledFrom([]string{"$bin", "$uuid"}).Draw(t, "bi")), bE("to", to)}))
 		case 3: // $toUUID
 			if rapid.Bool().Draw(t, "arr") {
