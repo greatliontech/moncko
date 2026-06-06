@@ -52,11 +52,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$last"),
 		exprAtom("$concatArrays"),
 		exprAtom("$in"),
-		exprAtom("$setUnion"),
-		exprAtom("$setIntersection"),
-		exprAtom("$setDifference"),
-		exprAtom("$setEquals"),
-		exprAtom("$setIsSubset"),
 		exprAtom("$anyElementTrue"),
 		exprAtom("$allElementsTrue"),
 		exprAtom("$mergeObjects"),
@@ -154,6 +149,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range zipAtoms {
 		decls = append(decls, exprAtom(name, ZipPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range setOpAtoms {
+		decls = append(decls, exprAtom(name, SetOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -515,6 +513,20 @@ func SortArrayPartitions() map[string]surface.Partition {
 }
 func ZipPartitions() map[string]surface.Partition {
 	return map[string]surface.Partition{"$zip": arrayOpPartition()}
+}
+
+// setOpAtoms are the set expressions — each on the shared byteExact "array" region (arrayOpPartition,
+// numericKinds): array operands produce the byteExact sorted/deduped result (or bool for $setEquals/
+// $setIsSubset), a non-array rejects and a nullish operand yields null, riding free through compareResults.
+var setOpAtoms = []string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}
+
+// SetOpPartitions maps each set expression to the shared byteExact "array" partition (§3.1, §11.5).
+func SetOpPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(setOpAtoms))
+	for _, n := range setOpAtoms {
+		m[n] = arrayOpPartition()
+	}
+	return m
 }
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {

@@ -482,54 +482,10 @@ func genSetOperand(t *rapid.T) any {
 	}
 }
 
-// TestDiffSetOpsRapid: the set expressions must agree with the oracle byte-for-byte on the result —
-// $setUnion/$setIntersection return a SORTED, value-deduped array (mongod's ordered ValueSet, dedup
-// keeping the first-inserted representation among value-equal cross-type elements), $setDifference an
-// lhs-ordered deduped array, $setEquals/$setIsSubset a bool — or on the same error/null. A leading $sort
-// makes a content-dependent error code deterministic.
-func TestDiffSetOpsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genSetFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom([]string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}).Draw(t, "setop")
-		var nops int
-		switch op {
-		case "$setDifference", "$setIsSubset":
-			nops = 2 // fixed arity
-		case "$setEquals":
-			nops = rapid.IntRange(2, 3).Draw(t, "nops") // >= 2
-		default:
-			nops = rapid.IntRange(1, 3).Draw(t, "nops") // variadic
-		}
-		operands := bson.A(rapid.SliceOfN(rapid.Custom(genSetOperand), nops, nops).Draw(t, "operands"))
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE(op, operands)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) are driven per
+// region from the spine by TestDiffSetOpRegions (docs/design/surface.md §11.5): the byteExact "array"
+// region. genSetFieldV / genSetOperand are its bound corpus + operand generators (genSetOpDoc / genSetOpSpec
+// in expr_setop_regions_diff_test.go build the doc + $project spec from them).
 
 // --- string operators ($concat/$strLenBytes/$strLenCP) differential ---
 
