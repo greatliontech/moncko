@@ -306,7 +306,11 @@ func TestSurfacePayloadsMatchDeclaredRows(t *testing.T) {
 // nonPayloadRunners are the surface.Runners tokens NOT driven by a payload registry. exprParity is
 // spine-region-driven (checked by the region cover-declared-rows tests), so it has neither a payloadChecker
 // nor a payloadExecutor.
-var nonPayloadRunners = map[surface.EvidenceRunner]bool{surface.EvidenceExprParity: true}
+var nonPayloadRunners = map[surface.EvidenceRunner]bool{
+	surface.EvidenceExprParity: true,
+	surface.EvidenceExprTree:   true, // evidenced by the genExpr tree differential (addExprTreeRegionEvidence)
+	surface.EvidenceExprRand:   true, // evidenced by the $rand contract tests (addExprRandEvidence)
+}
 
 // assertRunnerBijection pins the RunnerDef↔runner bijection (docs/design/surface.md §8): every payload
 // runner — every surface.Runners token except the non-payload ones — is registered exactly once, and every

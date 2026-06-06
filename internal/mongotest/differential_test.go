@@ -847,7 +847,9 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 		// it across every genExpr consumer (find $expr = classic, $project/$group/$addFields = SBE).
 		return bD(bE("$expr", genExpr(t, depth-1, vars)))
 	default:
-		return bD(bE("$literal", genConst(t)))
+		// $literal and its internal alias $const both parse to ExpressionConstant; emitting both exercises
+		// the $const binding (genExpr is the EvidenceExprTree evidence for both — catalogue.ExprTreeAtoms).
+		return bD(bE(rapid.SampledFrom([]string{"$literal", "$const"}).Draw(t, "litconst"), genConst(t)))
 	}
 }
 

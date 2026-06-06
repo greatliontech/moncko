@@ -65,13 +65,17 @@ const (
 	CompareCommandOutcome            Compare = "commandOutcome"
 	CompareErrorCode                 Compare = "errorCode"
 	CompareOracleOKMonckoUnsupported Compare = "oracleOKMonckoUnsupported"
+	// CompareNonDeterministic marks a row whose result value is non-deterministic and so is NOT compared
+	// value-for-value; the runner's evidence verifies the operator's observable contract instead (parse
+	// parity + a value invariant, e.g. $rand → both backends return a double in [0,1)). Used by EvidenceExprRand.
+	CompareNonDeterministic Compare = "nonDeterministic"
 )
 
 // Valid reports whether c is one of the declared compare enum values.
 func (c Compare) Valid() bool {
 	switch c {
 	case CompareByteExact, CompareLogicalOrdered, CompareLogicalSet, CompareBoundedDoubleApprox,
-		CompareCommandOutcome, CompareErrorCode, CompareOracleOKMonckoUnsupported:
+		CompareCommandOutcome, CompareErrorCode, CompareOracleOKMonckoUnsupported, CompareNonDeterministic:
 		return true
 	default:
 		return false
@@ -140,6 +144,8 @@ const (
 	EvidenceMetaParseError        EvidenceRunner = "metaParseError"
 	EvidenceRenameCommandReply    EvidenceRunner = "renameCommandReply"
 	EvidenceExprParity            EvidenceRunner = "exprParity"
+	EvidenceExprTree              EvidenceRunner = "exprTree"
+	EvidenceExprRand              EvidenceRunner = "exprRand"
 )
 
 // The set of valid evidence-runner tokens is the key set of Runners (below); a runner's validity is its
@@ -432,6 +438,27 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Expectation: ExpectationParity,
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered, CompareBoundedDoubleApprox},
+		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/
+	// $const/$expr) — which have no operand-kind partition (the result kind is a sub-expression's, §3.1) —
+	// to the compositional expression-tree differential (genExpr in mongotest), which exercises each as a
+	// tree node and selects identical documents on both backends (logical-ordered by _id).
+	EvidenceExprTree: {
+		Name:        EvidenceExprTree,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareLogicalOrdered},
+		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceExprRand attributes $rand, whose result is non-deterministic: the differential verifies the
+	// observable contract (parse-outcome parity + every produced value is a double in [0,1)) rather than a
+	// value comparison — hence CompareNonDeterministic.
+	EvidenceExprRand: {
+		Name:        EvidenceExprRand,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareNonDeterministic},
 		Placement:   []Placement{PlacementEvalTime},
 	},
 }

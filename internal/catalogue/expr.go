@@ -24,20 +24,12 @@ func exprAtom(name string, guarantees ...surface.Guarantee) surface.AtomDecl {
 
 func exprDecls() []surface.AtomDecl {
 	decls := []surface.AtomDecl{
-		exprAtom("$cond"),
-		exprAtom("$ifNull"),
-		exprAtom("$switch"),
-		exprAtom("$let"),
-		exprAtom("$literal"),
-		exprAtom("$const"),
 		exprAtom("$meta",
 			metaParseError("project non-string argument", surface.EvidenceCaseMetaNonString),
 			metaParseError("project unknown name", surface.EvidenceCaseMetaUnknownName),
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$rand"),
-		exprAtom("$expr"),
 	}
 
 	for _, op := range dateExtractExprNames {
@@ -135,6 +127,10 @@ func exprDecls() []surface.AtomDecl {
 	for _, name := range comparisonBooleanAtoms {
 		decls = append(decls, exprAtom(name, ComparisonBooleanPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
+	for _, name := range exprTreeAtoms {
+		decls = append(decls, exprAtom(name, surface.Row(surface.EvidenceExprTree, surface.Atom{Name: name}, "expression tree")))
+	}
+	decls = append(decls, exprAtom("$rand", surface.Row(surface.EvidenceExprRand, surface.Atom{Name: "$rand"}, "argument")))
 
 	for _, name := range unimplementedExprNames {
 		op := "$" + name
@@ -854,6 +850,17 @@ func ComparisonBooleanPartitions() map[string]surface.Partition {
 	}
 	return m
 }
+
+// exprTreeAtoms are the combinator/control operators whose result kind is a *sub-expression's*, not a
+// function of an operand kind — so they carry no operand-kind partition (§3.1). They are exercised
+// compositionally as nodes of the genExpr expression-tree differential (mongotest), so each declares a
+// single EvidenceExprTree "expression tree" guarantee row evidenced by that differential. ($rand is the
+// other non-region expr atom — non-deterministic — declared separately with EvidenceExprRand.)
+var exprTreeAtoms = []string{"$cond", "$ifNull", "$switch", "$let", "$literal", "$const", "$expr"}
+
+// ExprTreeAtoms is the spine source of the tree-covered combinator atoms, read by mongotest to bind their
+// evidence to the expression-tree differential and to pin (membership) that genExpr emits each one.
+func ExprTreeAtoms() []string { return exprTreeAtoms }
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Row(surface.EvidenceMetaParseError, surface.Atom{Name: "$meta"}, region, evidenceCase)
