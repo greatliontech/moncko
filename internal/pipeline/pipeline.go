@@ -149,7 +149,7 @@ func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error)
 			return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "Each element of the 'pipeline' array must be an object")
 		}
 		if fields, _ := bson.Raw(stageObj).Elements(); len(fields) >= 1 {
-			if name := fields[0].Key(); !implementedStages[name] && !knownStages[name] {
+			if name := fields[0].Key(); !stagesRegistry().Has(name) {
 				return nil, mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
 			}
 		}
@@ -187,10 +187,10 @@ func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error)
 			continue
 		}
 		name := fields[0].Key()
-		if i != 0 && collectionlessSource[name] {
+		if i != 0 && stageMetas[name].CollectionlessSource {
 			return nil, mongoerr.Newf(mongoerr.CodeStageFirstOnly, "%s is only valid as the first stage in a pipeline", name)
 		}
-		if i != len(stageObjs)-1 && writeStages[name] {
+		if i != len(stageObjs)-1 && stageMetas[name].WriteStage {
 			return nil, mongoerr.Newf(mongoerr.CodeStageLastOnly, "%s can only be the final stage in the pipeline", name)
 		}
 	}
@@ -571,7 +571,7 @@ func parseDocStage(pc *pipeCtx, name string, spec bson.RawValue) (docStage, erro
 }
 
 func parseRawStageByName(pc *pipeCtx, name string, spec bson.RawValue) (stageFn, error) {
-	if pc.subContainer != "" && writeStages[name] { // $out/$merge are disallowed inside a $lookup/$unionWith sub-pipeline
+	if pc.subContainer != "" && stageMetas[name].WriteStage { // $out/$merge are disallowed inside a $lookup/$unionWith sub-pipeline
 		if pc.subContainer == "$unionWith" {
 			return nil, mongoerr.Newf(mongoerr.CodeUnionStageNotAllow, "%s is not allowed within a $unionWith pipeline", name)
 		}
@@ -877,7 +877,7 @@ func parseFacetExec(pc *pipeCtx, spec bson.RawValue) (*facetExec, error) {
 			if !ok {
 				return nil, mongoerr.Newf(mongoerr.CodeFacetArgElemNotObject, "elements of arrays in $facet spec must be non-empty objects, %s argument contained an element of type %s", name, se.Value().Type.String())
 			}
-			if fields, _ := bson.Raw(sd).Elements(); len(fields) > 0 && facetDisallowed[fields[0].Key()] {
+			if fields, _ := bson.Raw(sd).Elements(); len(fields) > 0 && stageMetas[fields[0].Key()].FacetDisallowed {
 				return nil, mongoerr.Newf(mongoerr.CodeFacetStageNotAllowed, "%s is not allowed to be used within a $facet stage", fields[0].Key())
 			}
 		}
@@ -1518,9 +1518,9 @@ func ValidateCollectionlessAggregate(collectionless bool, pipelineRV bson.RawVal
 	}
 	name := fe[0].Key()
 	switch {
-	case collectionless && !collectionlessSource[name]:
+	case collectionless && !stageMetas[name].CollectionlessSource:
 		return mongoerr.Newf(mongoerr.CodeInvalidNamespace, "{aggregate: 1} is not valid for '%s'; a collection is required.", name)
-	case !collectionless && collectionlessSource[name]:
+	case !collectionless && stageMetas[name].CollectionlessSource:
 		return mongoerr.Newf(mongoerr.CodeInvalidNamespace, "'%s' can only be run with {aggregate: 1}", name)
 	}
 	return nil

@@ -403,6 +403,17 @@ type Catalogue interface {
 	Guarantees() []Guarantee
 }
 
+// StageMeta is the data-only constraint metadata for a pipeline-stage atom, as MongoDB defines it: the
+// properties a parser and the rapid generators need that are not the parser itself. It is read by
+// internal/pipeline for placement/validation and (later) by internal/mongotest generators
+// (docs/design/surface.md §4, §12.1). The type is spine vocabulary; instances live in internal/catalogue.
+type StageMeta struct {
+	FacetDisallowed      bool // rejected inside $facet (CodeFacetStageNotAllowed)
+	WriteStage           bool // $out/$merge — final position only, never in a sub-pipeline
+	CollectionlessSource bool // a collectionless source stage (e.g. $documents)
+	UpdateAllowed        bool // permitted as an update-pipeline stage
+}
+
 // AtomDecl is one atom's data-only declaration on the spine: its identity and its guarantee rows. It
 // carries no executable payload — Exec attaches in the owning family package (Bind) and evidence
 // attaches in internal/mongotest. Definition-metadata fields grow per family as the catalogue

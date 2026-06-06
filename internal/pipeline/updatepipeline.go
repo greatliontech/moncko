@@ -47,7 +47,7 @@ func buildUpdatePipelineInScope(pc *pipeCtx, spec bson.RawValue, vars *expr.Vars
 	}
 	stages := make([]docStage, 0, len(pipe.stages))
 	for _, st := range pipe.stages {
-		if !allowedUpdatePipelineStages[st.name] {
+		if !stageMetas[st.name].UpdateAllowed {
 			return nil, mongoerr.Newf(mongoerr.CodeInvalidOptions, "%s is not allowed to be used within an update", st.name)
 		}
 		if st.docStage == nil {
@@ -90,7 +90,7 @@ func LiteParseUpdate(rv bson.RawValue) error {
 			continue
 		}
 		name := fields[0].Key()
-		if !implementedStages[name] && !knownStages[name] {
+		if !stagesRegistry().Has(name) {
 			return mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
 		}
 	}

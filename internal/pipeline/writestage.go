@@ -339,7 +339,7 @@ func liteParseMergePipelineArray(arr bson.Raw) error {
 		if len(fields) != 1 {
 			return mongoerr.New(mongoerr.CodeLiteStageOneField, "A pipeline stage specification object must contain exactly one field.")
 		}
-		if name := fields[0].Key(); !implementedStages[name] && !knownStages[name] {
+		if name := fields[0].Key(); !stagesRegistry().Has(name) {
 			return mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
 		} else if err := liteParseMergeStageSpec(name, fields[0].Value()); err != nil {
 			return err

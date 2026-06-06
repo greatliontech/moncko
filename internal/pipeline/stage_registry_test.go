@@ -10,8 +10,9 @@ import (
 
 func TestSourceDerivedStageRegistryCatalogue(t *testing.T) {
 	var missing []string
+	reg := stagesRegistry()
 	for _, name := range sourceStageNames {
-		if !implementedStages[name] && !knownStages[name] {
+		if !reg.Has(name) {
 			missing = append(missing, name)
 		}
 	}

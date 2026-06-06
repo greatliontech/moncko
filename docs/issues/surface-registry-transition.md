@@ -260,9 +260,9 @@ Landed before the re-plan (package-owned-declaration shape — still in the tree
 
 Spine migration (`docs/design/surface.md` §11) — the remaining work:
 
-- [ ] `internal/catalogue` skeleton + the bind-against-catalogue registry (binding ⊆ definition panic,
+- [x] `internal/catalogue` skeleton + the bind-against-catalogue registry (binding ⊆ definition panic,
   three-way `Dispatch`); keep the old `NewRegistry` path compiling beside it during the move. (§11.1)
-- [ ] Migrate **stages**: `stageSpecs` names/constraints/guarantee rows → catalogue; pipeline keeps only
+- [x] Migrate **stages**: `stageSpecs` names/constraints/guarantee rows → catalogue; pipeline keeps only
   the parser bindings; retire `implemented bool` / `knownStage` / `implementedStage` / `stageMap`. (§11.2)
 - [ ] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3)
 - [ ] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
