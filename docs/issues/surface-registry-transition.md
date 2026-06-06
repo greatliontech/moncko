@@ -338,8 +338,9 @@ clones with generic drivers over a runner registry. The ~12 runners (failLoud, c
 cursorBatch, create/drop/dropDatabase/listDatabases/listCollections/rename reply, lenientCommandOutcome,
 metaParseError) each have: a payload struct, an `XPayloadsBySurface()` builder, an `addXEvidence` label
 aggregator (all **hermetic**, in `*_fixtures_test.go`), and a `runXPayload` executor + `TestDiffX` (all
-**conformance**, `//go:build conformance`, in `*_diff_test.go`). `exprParity` is NOT a payload runner
-(rapid-generator-driven via `exprParityEvidenceSpecs`) — leave it as its own path.
+**conformance**, `//go:build conformance`, in `*_diff_test.go`). `exprParity` is NOT a payload runner (at
+§11.4c it was rapid-generator-driven and left as its own path; §11.5 since moved it to the spine-region
+differentials `TestDiff{Math,Arith}Regions`).
 
 **The build-tag fork (the load-bearing design decision).** §8.1 says "one registry" holding both `valid`
 (hermetic) and `run` (conformance). But `run` references `*backends`, which is `//go:build conformance` —
@@ -385,9 +386,13 @@ one executor — restoring the per-runner deletion signal the collapse would oth
 State: the **math pilot + widening landed** (commits: `docs(surface): amend §3.1 to the layered-strength
 region model`; `refactor(surface): add the explicit Partition type; derive math rows from it`; `… generalize
 Region to Kinds xor Classifier xor wildcard`; `… drive the math differential per-region from the spine
-(§11.5)`; `… widen the math coverage to the full input domain (§11.5)`). The full differential passes at 1000
-checks/region. **Remaining: migrate every other family** onto this model, converging on one generic
-spine-driven differential driver.
+(§11.5)`; `… widen the math coverage to the full input domain (§11.5)`), and the **arithmetic `$add` family
+migrated** (`ArithPartitions` — a single `byteExact` `decimal+int/long` region per op + `TestDiffArithRegions`;
+its full-domain value+error parity stays owned by the unchanged `TestDiffArithmeticRapid`, not modeled as a
+region). The full differential passes at 1000 checks/region. **Remaining: migrate every other family** onto
+this model, converging on one generic spine-driven differential driver. Decision recorded: per-family drivers
+now (mirror `TestDiffMathRegions`), generalize to the single driver at the end once every family's region
+run-kinds are known (the `$add` `$expr`-filter value-parity test already shows that shape isn't yet uniform).
 
 ### The model (canonical: `docs/design/surface.md` §3.1, §8, §12.3)
 
@@ -423,19 +428,29 @@ by `compareResults`. The decimal region is the `byteExact` strong layer alongsid
   (`region.Compare` → `compareSpec`); `TestDiffMathRegions` (the run-them-all driver — reads
   `ExprPartitions`, runs each region's generator, derives the compare from the spine). Meta-tests:
   `TestExprPartitionConsistency`, `TestExprPartitionCoverage`, `TestMathRegionsCoverDeclaredParityRows`.
-- **`surface_test.go`**: `exprParityEvidenceSpecs` now holds only the non-partition arithmetic ($add); the
-  math evidence comes from `addMathRegionEvidence`/`mathRegionBoundedPaths`; the exprParity reverse-check
-  skips spine-owned (`ExprPartitions`) atoms (they are validated by `TestMathRegionsCoverDeclaredParityRows`).
+- **arith mirror** (`expr_arith_regions_test.go` hermetic + `expr_arith_regions_diff_test.go` conformance):
+  the same shapes one family over — `ArithPartitions`/`arithByteExactPartition`, `genArithByteOperand`
+  (coverage), `arithRegionBindings`/`addArithRegionEvidence`, `arithRegionRuns`/`TestDiffArithRegions`,
+  reusing the shared `regionByName`/`compareSpecForRegion`. Meta-tests `TestArithPartition{Consistency,
+  Coverage}` + `TestArithRegionsCoverDeclaredParityRows`. The byteExact `decimal+int/long` region is the
+  strong concern; the full-domain value+error parity is owned by `TestDiffArithmeticRapid` (not a region).
+- **`surface_test.go`**: `surfaceEvidence()` aggregates `addMathRegionEvidence`/`mathRegionBoundedPaths`
+  (math) and `addArithRegionEvidence` (arith). The former rapid-spec path (`exprParityEvidenceSpecs` +
+  `TestExprParityEvidenceMatchesDeclaredSurfaceRows`) is **gone** — it emptied when `$add` migrated (every
+  `exprParity` row is now spine-region-owned), so its two-way coverage is the per-family
+  `Test{Math,Arith}RegionsCoverDeclaredParityRows` + `TestSurfaceGuaranteesHaveEvidence`.
 
 ### Migration plan (go full force)
 
 1. **Single-region majority** — most `TestDiffXRapid` (`$map`/dates/`$convert`/strings/arrays/…) use one
    compare and a generator that roams, with `compareResults` outcome-aware. Each becomes a **single-region
    partition** (one full-kind or wildcard region) + a region run. Mechanical; many of these.
-2. **Compare-narrowing / byte-fidelity** — math (done); arithmetic `$add` (migrate next: `decimal+int/long`
-   byteExact, a multi-region arithmetic partition); decimal ops, `$group $sum`, date-tz — strong `byteExact`
-   subset + weaker/excluded layer, same shape as math (the issue-tracked divergences are the *excluded*,
-   undeclared sub-space; the curated generator is the strong region widened to its faithful boundary).
+2. **Compare-narrowing / byte-fidelity** — math (done); arithmetic `$add` (**done**: a single `byteExact`
+   `decimal+int/long` region — the broad value+error parity stays owned by `TestDiffArithmeticRapid`, since
+   modeling it as a region would need a value-parity compare mode the result-type rendering can't yet
+   satisfy); decimal ops, `$group $sum`, date-tz — strong `byteExact` subset + weaker/excluded layer, same
+   shape as math (the issue-tracked divergences are the *excluded*, undeclared sub-space; the curated
+   generator is the strong region widened to its faithful boundary).
 3. **Structural-error regions** — parse errors / `$merge` modes / `$convert` matrix: either a `Classifier`
    token (the value/structural form, bound to a mongotest predicate) where coverage isn't type-decidable, or
    stay on the §11.4 **payload runners** (`failLoud`/`stageParseError`/the reply runners are payload-based

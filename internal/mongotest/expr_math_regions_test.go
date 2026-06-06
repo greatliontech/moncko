@@ -56,7 +56,7 @@ func genMathOperand(t *rapid.T) value.Value {
 // mathRegionBinding ties a math parity region (named on the spine, catalogue.ExprPartitions) to the
 // per-region differential subtest that proves it. The (region, compare) are the spine's; ops is the family's
 // operator set (mongotest owns the generators, §3.1's generator+compare attachment). This is the §11.5
-// inversion of the hand-narrowed exprParityEvidenceSpecs math entries: the binding reads the region from the
+// inversion of the former hand-narrowed per-mode math evidence: the binding reads the region from the
 // spine, and the conformance driver (TestDiffMathRegions) attaches the generators.
 type mathRegionBinding struct {
 	label  string // the TestDiffMathRegions subtest name
@@ -80,8 +80,8 @@ func mathRegionBindings() []mathRegionBinding {
 func mathRegionEvidenceLabel(binding string) string { return "TestDiffMathRegions/" + binding }
 
 // addMathRegionEvidence binds each math parity row to its run-them-all region differential
-// (TestDiffMathRegions): the §11.5 inversion replacing the hand-narrowed exprParityEvidenceSpecs math
-// entries. The evidence label comes from the per-region driver; the region/compare come from the spine.
+// (TestDiffMathRegions): the §11.5 inversion replacing the former hand-narrowed per-mode math evidence.
+// The evidence label comes from the per-region driver; the region/compare come from the spine.
 func addMathRegionEvidence(m map[string][]string) {
 	for _, b := range mathRegionBindings() {
 		for _, op := range b.ops {
@@ -173,7 +173,8 @@ func TestMathRegionsCoverDeclaredParityRows(t *testing.T) {
 		}
 	}
 	// Every exprParity row that the region driver owns (a math atom from the spine partitions) must be
-	// covered. Rows the partitions do not own (e.g. $add) are covered by exprParityEvidenceSpecs instead.
+	// covered. Rows ExprPartitions does not own (e.g. $add, owned by ArithPartitions) are covered by their
+	// own region runs (TestArithRegionsCoverDeclaredParityRows).
 	owned := map[string]bool{}
 	for name := range catalogue.ExprPartitions() {
 		owned[name] = true

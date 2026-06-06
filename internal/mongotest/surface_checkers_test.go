@@ -120,8 +120,8 @@ func renameStateKeys() []any {
 }
 
 // surfaceCheckers is the hermetic runner registry — one payloadChecker per payload runner. exprParity is
-// not here: it is rapid-generator-driven (exprParityEvidenceSpecs), checked by
-// TestExprParityEvidenceMatchesDeclaredSurfaceRows, not a payload runner.
+// not here: it is spine-region-driven (per-region differentials TestDiffMathRegions / TestDiffArithRegions),
+// checked by the region cover-declared-rows tests, not a payload runner.
 func surfaceCheckers() []surfaceChecker {
 	rowCases := func(row surface.Guarantee) []any { return evidenceCasesAsKeys(row.Evidence.Cases) }
 	return []surfaceChecker{
@@ -304,8 +304,8 @@ func TestSurfacePayloadsMatchDeclaredRows(t *testing.T) {
 }
 
 // nonPayloadRunners are the surface.Runners tokens NOT driven by a payload registry. exprParity is
-// rapid-generator-driven (checked by TestExprParityEvidenceMatchesDeclaredSurfaceRows), so it has neither a
-// payloadChecker nor a payloadExecutor.
+// spine-region-driven (checked by the region cover-declared-rows tests), so it has neither a payloadChecker
+// nor a payloadExecutor.
 var nonPayloadRunners = map[surface.EvidenceRunner]bool{surface.EvidenceExprParity: true}
 
 // assertRunnerBijection pins the RunnerDef↔runner bijection (docs/design/surface.md §8): every payload

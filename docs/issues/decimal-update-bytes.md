@@ -9,8 +9,8 @@ Lands: when the remaining decimal byte gaps below are closed
 through the bson BID codec (string round-trip). ericlagergren preserves mongod's Intel-BID result
 cohort (coefficient AND exponent) for those four, with one rescue: division re-quantizes an exact
 quotient up to the IEEE preferred scale (`exp(a)−exp(b)`), since ericlagergren reduces to the shortest
-form (e.g. `1.50/1` → `"1.50"`, not `"1.5"`). `TestDiffDecimalArithBytesRapid` byte-verifies this in
-`$project` over decimal/int operands. `$inc`/`$mul` reuse the same `SafeAdd`/`SafeMul`→`decBinAdd`/
+form (e.g. `1.50/1` → `"1.50"`, not `"1.5"`). `TestDiffArithRegions` (the byteExact `decimal+int/long`
+region run) byte-verifies this in `$project` over decimal/int operands. `$inc`/`$mul` reuse the same `SafeAdd`/`SafeMul`→`decBinAdd`/
 `decBinMul`, so their stored result bytes are byte-exact too.
 
 ## Resolved: decimal `$inc`/`$mul` modified-count
@@ -27,7 +27,7 @@ is the GDA remainder, which signals `DivisionImpossible`→NaN when the integer 
 (for example, `1e34 mod 1`), while mongod's `bid128_fmod` is exact at any magnitude. The encoder now
 matches the vendored Intel BID source: finite remainders are rendered at
 `min(exponent(lhsDecimal), exponent(rhsDecimal))` with the dividend sign, and an infinite divisor returns
-the already decimal-coerced dividend. `TestDiffDecimalArithBytesRapid` byte-verifies `$mod` with the
+the already decimal-coerced dividend. `TestDiffArithRegions` byte-verifies `$mod` with the
 other decimal arithmetic operators for decimal/int/long operands.
 
 ## Remaining gaps

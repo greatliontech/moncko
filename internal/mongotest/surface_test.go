@@ -82,50 +82,6 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 	}
 }
 
-func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
-	declared := map[string]surface.Guarantee{}
-	for _, row := range allSurfaceGuarantees() {
-		declared[row.Key()] = row
-	}
-	covered := map[string]string{}
-	for _, spec := range exprParityEvidenceSpecs {
-		if spec.label == "" || spec.region == "" || spec.compare == "" || len(spec.ops) == 0 {
-			t.Fatalf("incomplete expr parity evidence spec: %#v", spec)
-		}
-		seenOps := map[string]bool{}
-		for _, op := range spec.ops {
-			if seenOps[op] {
-				t.Fatalf("%s: duplicate expr op %q", spec.label, op)
-			}
-			seenOps[op] = true
-			key := evidenceKey(surface.FamilyExpr, op, spec.region)
-			row, ok := declared[key]
-			if !ok {
-				t.Fatalf("%s: expr parity evidence for undeclared row %q", spec.label, key)
-			}
-			if row.Evidence.Runner != surface.EvidenceExprParity || row.Expectation != surface.ExpectationParity || row.Compare != spec.compare || row.Oracle != surface.OracleStandaloneOK || row.Placement != surface.PlacementEvalTime {
-				t.Fatalf("%s: row has incompatible guarantee: %s", spec.label, describeSurface(row))
-			}
-			if prev := covered[key]; prev != "" {
-				t.Fatalf("expr parity row %s covered by both %s and %s", describeSurface(row), prev, spec.label)
-			}
-			covered[key] = spec.label
-		}
-	}
-	owned := map[string]bool{}
-	for name := range catalogue.ExprPartitions() {
-		owned[name] = true
-	}
-	for _, row := range allSurfaceGuarantees() {
-		if row.Evidence.Runner != surface.EvidenceExprParity || owned[row.Atom.Name] {
-			continue // spine-partition math rows are driven by region runs (TestMathRegionsCoverDeclaredParityRows)
-		}
-		if covered[row.Key()] == "" {
-			t.Fatalf("%s: missing expr parity evidence spec", describeSurface(row))
-		}
-	}
-}
-
 // allSurfaceGuarantees enumerates the whole guarantee surface from the definition spine
 // (internal/catalogue) — the catalogue IS the surface (docs/design/surface.md §8), so tests select rows
 // from the spine, not from a reconstructed union of the per-family production declarations. Equal coverage
@@ -315,21 +271,13 @@ func surfaceEvidence() map[string][]string {
 	addListCollectionsReplyEvidence(m)
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
-	addExprParityEvidence(m)
 	addMathRegionEvidence(m)
+	addArithRegionEvidence(m)
 	return m
 }
 
 func surfaceBoundedDoublePaths() map[string][]string {
 	m := map[string][]string{}
-	for _, spec := range exprParityEvidenceSpecs {
-		if len(spec.boundedPaths) == 0 {
-			continue
-		}
-		for _, op := range spec.ops {
-			m[evidenceKey(surface.FamilyExpr, op, spec.region)] = append([]string(nil), spec.boundedPaths...)
-		}
-	}
 	for key, paths := range mathRegionBoundedPaths() {
 		m[key] = paths
 	}
@@ -348,14 +296,6 @@ func evidenceCaseSet(cases []surface.EvidenceCase) map[surface.EvidenceCase]bool
 	return m
 }
 
-type exprParityEvidenceSpec struct {
-	label        string
-	ops          []string
-	region       string
-	compare      surface.Compare
-	boundedPaths []string
-}
-
 var exprDecimalArithByteExactOps = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
 var exprExactMathOps = []string{"$abs", "$ceil", "$floor", "$sqrt"}
 var exprTranscendentalOps = []string{"$exp", "$ln", "$log10", "$log", "$pow"}
@@ -364,22 +304,6 @@ var exprTrigOps = []string{
 	"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
 }
 var exprUnaryTrigOps = exprOpsExcept(exprTrigOps, "$atan2")
-
-// exprParityEvidenceSpecs binds the rapid-generator-driven exprParity rows that are NOT spine-partition math
-// atoms — currently the decimal+int/long arithmetic family ($add/$subtract/$multiply/$divide/$mod). The math
-// families ($abs…/$exp…/trig) migrated to the spine-driven per-region differential (TestDiffMathRegions,
-// mathRegionBindings), §11.5.
-var exprParityEvidenceSpecs = []exprParityEvidenceSpec{
-	{label: "TestDiffDecimalArithBytesRapid", ops: exprDecimalArithByteExactOps, region: "decimal+int/long", compare: surface.CompareByteExact},
-}
-
-func addExprParityEvidence(m map[string][]string) {
-	for _, spec := range exprParityEvidenceSpecs {
-		for _, op := range spec.ops {
-			m[evidenceKey(surface.FamilyExpr, op, spec.region)] = append(m[evidenceKey(surface.FamilyExpr, op, spec.region)], spec.label)
-		}
-	}
-}
 
 func exprOpsExcept(ops []string, excluded string) []string {
 	out := make([]string, 0, len(ops))

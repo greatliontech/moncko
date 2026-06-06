@@ -46,11 +46,6 @@ func exprDecls() []surface.AtomDecl {
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$add", parity("$add", "decimal+int/long", surface.CompareByteExact)),
-		exprAtom("$multiply", parity("$multiply", "decimal+int/long", surface.CompareByteExact)),
-		exprAtom("$subtract", parity("$subtract", "decimal+int/long", surface.CompareByteExact)),
-		exprAtom("$divide", parity("$divide", "decimal+int/long", surface.CompareByteExact)),
-		exprAtom("$mod", parity("$mod", "decimal+int/long", surface.CompareByteExact)),
 		exprAtom("$size"),
 		exprAtom("$arrayElemAt"),
 		exprAtom("$first"),
@@ -142,15 +137,15 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(name, ExprPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
+	for _, name := range arithByteExactAtoms {
+		decls = append(decls, exprAtom(name, ArithPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
 	for _, name := range unimplementedExprNames {
 		op := "$" + name
 		decls = append(decls, exprAtom(op, unimplementedGuarantees(op)...))
 	}
 	return decls
-}
-
-func parity(name, region string, cmp surface.Compare) surface.Guarantee {
-	return surface.RowAt(surface.EvidenceExprParity, surface.Atom{Name: name}, region, cmp, surface.PlacementEvalTime)
 }
 
 // numericKinds are the kinds the math "int/long/double" region claims (docs/design/surface.md §3.1). It
@@ -217,6 +212,41 @@ func ExprPartitions() map[string]surface.Partition {
 	}
 	for _, n := range trigAtoms {
 		m[n] = transcendentalPartition()
+	}
+	return m
+}
+
+// arithKinds are the operand kinds the decimal arithmetic byte-exact region claims: a decimal operand
+// combined with decimal/int/long. Double is deliberately excluded — mongod's double→decimal coercion uses a
+// non-contractual NaN payload (Intel-BID) and a 15-digit cohort, so double⊕decimal byte-fidelity is not a
+// clean contract. The byte-exact representation is this partition's concern; the broader value+error parity
+// over the full numeric/date domain (double, dates, type-mismatch, null) is a separate guarantee owned by
+// the differential's TestDiffArithmeticRapid (an $expr-filter value/error parity test), not a region here.
+var arithKinds = []surface.OperandKind{surface.OperandDecimal, surface.OperandInt, surface.OperandLong}
+
+// arithByteExactAtoms are the arithmetic operators whose decimal result is byte-exact (the IEEE cohort —
+// coefficient AND exponent) on the decimal+int/long region, kept in catalogue declaration order.
+var arithByteExactAtoms = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
+
+// arithByteExactPartition is the input-space partition for the decimal arithmetic operators: a single
+// byteExact region over decimal+int/long (docs/design/surface.md §3.1) — the strong byte-exact
+// representation layer (same shape as the math decimal region). The full-domain value+error parity is owned
+// by TestDiffArithmeticRapid, not modeled as a region here (see arithKinds).
+func arithByteExactPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("decimal+int/long", arithKinds, surface.CompareByteExact),
+	}}
+}
+
+// ArithPartitions maps each decimal arithmetic atom to its input-space partition — the spine source from
+// which exprDecls derives the arithmetic guarantee rows and which internal/mongotest reads to drive the
+// per-region differential (TestDiffArithRegions) and the partition meta-tests (docs/design/surface.md §3.1,
+// §11.5). Kept separate from ExprPartitions (the math families) because its coverage generator roams a
+// different operand domain; the end-state generic driver unifies them.
+func ArithPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(arithByteExactAtoms))
+	for _, n := range arithByteExactAtoms {
+		m[n] = arithByteExactPartition()
 	}
 	return m
 }

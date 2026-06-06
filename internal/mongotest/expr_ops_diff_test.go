@@ -129,7 +129,11 @@ func TestDiffArithmeticRapid(t *testing.T) {
 	})
 }
 
-// --- decimal arithmetic BYTE-fidelity differential ($add/$subtract/$multiply/$divide over decimals) ---
+// --- decimal arithmetic BYTE-fidelity differential ($add/$subtract/$multiply/$divide/$mod over decimals) ---
+//
+// Driven per region from the spine by TestDiffArithRegions (docs/design/surface.md §11.5): the byteExact
+// decimal+int/long region. genDecArithNum is that region's bound operand generator (genDecArithDoc /
+// genDecArithSpec, in expr_arith_regions_diff_test.go, build the doc + $project spec from it).
 
 // genDecArithNum draws a decimal128 (incl. decimal NaN/±Inf, which encode canonically) or an int/long
 // (exact coercion). Doubles are deliberately EXCLUDED from the byte test: mongod's double→decimal
@@ -144,43 +148,6 @@ func genDecArithNum(t *rapid.T) value.Value {
 	default:
 		return value.Int64(int64(rapid.IntRange(-100000, 100000).Draw(t, "dal")))
 	}
-}
-
-// TestDiffDecimalArithBytesRapid: a $project computing $add/$subtract/$multiply/$divide/$mod where at least
-// one operand is a decimal must produce a BYTE-IDENTICAL decimal result on moncko and the oracle — the
-// IEEE cohort (coefficient AND exponent), not just the value. This is the decimal-update-bytes win from
-// the ericlagergren backend (which preserves mongod's Intel-BID result cohort for +,-,*,/) plus the
-// source-grounded bid128_fmod cohort encoder for $mod. A leading $sort fixes the stream so a divide/mod
-// by zero error code is deterministic.
-func TestDiffDecimalArithBytesRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			d.Set("a", genDecArithNum(t))
-			// b is always a decimal, so every op promotes to a decimal result (byte-comparable).
-			d.Set("b", rapid.SampledFrom(decimalSamples).Draw(t, "bdec"))
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-		op := rapid.SampledFrom(exprDecimalArithByteExactOps).Draw(t, "dop")
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE(op, bson.A{"$a", "$b"})))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
 }
 
 // --- math operators ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow) differential ---
