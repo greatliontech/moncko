@@ -112,9 +112,13 @@ func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 			covered[key] = spec.label
 		}
 	}
+	owned := map[string]bool{}
+	for name := range catalogue.ExprPartitions() {
+		owned[name] = true
+	}
 	for _, row := range allSurfaceGuarantees() {
-		if row.Evidence.Runner != surface.EvidenceExprParity {
-			continue
+		if row.Evidence.Runner != surface.EvidenceExprParity || owned[row.Atom.Name] {
+			continue // spine-partition math rows are driven by region runs (TestMathRegionsCoverDeclaredParityRows)
 		}
 		if covered[row.Key()] == "" {
 			t.Fatalf("%s: missing expr parity evidence spec", describeSurface(row))
@@ -312,6 +316,7 @@ func surfaceEvidence() map[string][]string {
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addExprParityEvidence(m)
+	addMathRegionEvidence(m)
 	return m
 }
 
@@ -324,6 +329,9 @@ func surfaceBoundedDoublePaths() map[string][]string {
 		for _, op := range spec.ops {
 			m[evidenceKey(surface.FamilyExpr, op, spec.region)] = append([]string(nil), spec.boundedPaths...)
 		}
+	}
+	for key, paths := range mathRegionBoundedPaths() {
+		m[key] = paths
 	}
 	return m
 }
@@ -357,12 +365,12 @@ var exprTrigOps = []string{
 }
 var exprUnaryTrigOps = exprOpsExcept(exprTrigOps, "$atan2")
 
+// exprParityEvidenceSpecs binds the rapid-generator-driven exprParity rows that are NOT spine-partition math
+// atoms — currently the decimal+int/long arithmetic family ($add/$subtract/$multiply/$divide/$mod). The math
+// families ($abs…/$exp…/trig) migrated to the spine-driven per-region differential (TestDiffMathRegions,
+// mathRegionBindings), §11.5.
 var exprParityEvidenceSpecs = []exprParityEvidenceSpec{
 	{label: "TestDiffDecimalArithBytesRapid", ops: exprDecimalArithByteExactOps, region: "decimal+int/long", compare: surface.CompareByteExact},
-	{label: "TestDiffMathExactRapid", ops: exprExactMathOps, region: "int/long/double", compare: surface.CompareLogicalOrdered},
-	{label: "TestDiffDecimalMathRapid", ops: exprExactMathOps, region: "decimal", compare: surface.CompareByteExact},
-	{label: "TestDiffMathRapid", ops: exprTranscendentalOps, region: "int/long/double", compare: surface.CompareBoundedDoubleApprox, boundedPaths: []string{"r"}},
-	{label: "TestDiffTrigRapid", ops: exprTrigOps, region: "int/long/double", compare: surface.CompareBoundedDoubleApprox, boundedPaths: []string{"r"}},
 }
 
 func addExprParityEvidence(m map[string][]string) {

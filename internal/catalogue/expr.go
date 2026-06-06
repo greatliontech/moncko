@@ -138,32 +138,9 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(op))
 	}
 
-	decls = append(decls,
-		exprAtom("$abs", exactMathGuarantees("$abs")...),
-		exprAtom("$ceil", exactMathGuarantees("$ceil")...),
-		exprAtom("$floor", exactMathGuarantees("$floor")...),
-		exprAtom("$sqrt", exactMathGuarantees("$sqrt")...),
-		exprAtom("$exp", transcendentalGuarantees("$exp")...),
-		exprAtom("$ln", transcendentalGuarantees("$ln")...),
-		exprAtom("$log10", transcendentalGuarantees("$log10")...),
-		exprAtom("$log", transcendentalGuarantees("$log")...),
-		exprAtom("$pow", transcendentalGuarantees("$pow")...),
-		exprAtom("$sin", trigGuarantees("$sin")...),
-		exprAtom("$cos", trigGuarantees("$cos")...),
-		exprAtom("$tan", trigGuarantees("$tan")...),
-		exprAtom("$asin", trigGuarantees("$asin")...),
-		exprAtom("$acos", trigGuarantees("$acos")...),
-		exprAtom("$atanh", trigGuarantees("$atanh")...),
-		exprAtom("$acosh", trigGuarantees("$acosh")...),
-		exprAtom("$atan", trigGuarantees("$atan")...),
-		exprAtom("$sinh", trigGuarantees("$sinh")...),
-		exprAtom("$cosh", trigGuarantees("$cosh")...),
-		exprAtom("$tanh", trigGuarantees("$tanh")...),
-		exprAtom("$asinh", trigGuarantees("$asinh")...),
-		exprAtom("$atan2", trigGuarantees("$atan2")...),
-		exprAtom("$degreesToRadians", trigGuarantees("$degreesToRadians")...),
-		exprAtom("$radiansToDegrees", trigGuarantees("$radiansToDegrees")...),
-	)
+	for _, name := range mathAtomOrder {
+		decls = append(decls, exprAtom(name, ExprPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
 
 	for _, name := range unimplementedExprNames {
 		op := "$" + name
@@ -207,15 +184,33 @@ func transcendentalPartition() surface.Partition {
 	}}
 }
 
-func exactMathGuarantees(name string) []surface.Guarantee {
-	return exactMathPartition().Rows(surface.Atom{Name: name})
+// The unary math atoms, grouped by partition shape and kept in catalogue declaration order.
+var exactMathAtoms = []string{"$abs", "$ceil", "$floor", "$sqrt"}
+var transcendentalAtoms = []string{"$exp", "$ln", "$log10", "$log", "$pow"}
+var trigAtoms = []string{
+	"$sin", "$cos", "$tan", "$asin", "$acos", "$atanh", "$acosh", "$atan",
+	"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
 }
 
-func transcendentalGuarantees(name string) []surface.Guarantee {
-	return transcendentalPartition().Rows(surface.Atom{Name: name})
-}
+var mathAtomOrder = append(append(append([]string{}, exactMathAtoms...), transcendentalAtoms...), trigAtoms...)
 
-func trigGuarantees(name string) []surface.Guarantee { return transcendentalGuarantees(name) }
+// ExprPartitions maps each math expression atom to its input-space partition — the single spine source from
+// which exprDecls derives the math guarantee rows and which internal/mongotest reads to drive the per-region
+// differential and the partition meta-tests (docs/design/surface.md §3.1, §11.5). Trig shares the
+// transcendental partition (libm-approx on int/long/double, decimal fail-loud).
+func ExprPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(mathAtomOrder))
+	for _, n := range exactMathAtoms {
+		m[n] = exactMathPartition()
+	}
+	for _, n := range transcendentalAtoms {
+		m[n] = transcendentalPartition()
+	}
+	for _, n := range trigAtoms {
+		m[n] = transcendentalPartition()
+	}
+	return m
+}
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Row(surface.EvidenceMetaParseError, surface.Atom{Name: "$meta"}, region, evidenceCase)

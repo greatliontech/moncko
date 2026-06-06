@@ -259,58 +259,9 @@ func genMathSpecTranscendental(t *rapid.T) bson.D {
 	}
 }
 
-// TestDiffMathRapid: a random TRANSCENDENTAL math expression ($exp/$ln/$log10/$log/$pow) over
-// int/long/double operands must agree with the oracle under bounded double approximation (libm vs Go math
-// are not correctly-rounded, so the last ULP can differ), or on the argument/domain error code
-// (28765/28766/28761/28762-28764). A leading $sort fixes the stream so a content-dependent error code is
-// deterministic. Decimal is excluded (decimal-math-ops.md). The exact ops ($abs/$ceil/$floor/$sqrt) are
-// byte-exact and split into TestDiffMathExactRapid.
-func TestDiffMathRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genMathDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genMathSpecTranscendental(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), boundedDoubleApproxSpec("r"))
-	})
-}
-
-// TestDiffMathExactRapid: $abs/$ceil/$floor (type-preserving, no rounding) and $sqrt (IEEE
-// correctly-rounded) must agree with the oracle BYTE-EXACTLY (logicalSpec()), or on the
-// argument/domain error code ($abs's 28680 on INT_MIN/LLONG_MIN, $sqrt's 28714 on a negative,
-// $abs/$ceil/$floor/$sqrt's 28765 on a non-numeric). The corpus and error structure are shared with
-// TestDiffMathRapid.
-func TestDiffMathExactRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genMathDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genMathSpecExact(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// The transcendental ($exp/$ln/$log10/$log/$pow) and exact ($abs/$ceil/$floor/$sqrt) math differentials are
+// driven per region from the spine by TestDiffMathRegions (docs/design/surface.md §11.5); the generators
+// below (genMathDoc / genMathSpecExact / genMathSpecTranscendental) are their bound operand+spec generators.
 
 // --- trigonometric operators differential ---
 
@@ -358,30 +309,8 @@ func genTrigSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
-// TestDiffTrigRapid: a random trig expression over int/long/double operands must agree with the oracle
-// on the result under bounded double approximation, or on the domain/type error code (50989 out-of-bounds,
-// 28765 non-numeric, 51044/51045 for $atan2). NaN passes through the bound check; ±Inf is out of
-// bounds for $sin/$cos/$tan. A leading $sort fixes the stream for deterministic error codes.
-func TestDiffTrigRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genTrigDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genTrigSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), boundedDoubleApproxSpec("r"))
-	})
-}
+// The trig differential is driven per region from the spine by TestDiffMathRegions (docs/design/surface.md
+// §11.5); genTrigDoc / genTrigSpec are its bound operand+spec generators.
 
 // --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
 
@@ -417,37 +346,9 @@ func genDecMathSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
-// TestDiffDecimalMathRapid: a decimal $abs/$ceil/$floor/$sqrt must produce a BYTE-IDENTICAL decimal
-// result (cohort and all) on moncko and the oracle, or the same domain-error code (sqrt of a negative
-// → 28714). abs/ceil/floor are exact; sqrt is correctly-rounded and re-quantized to mongod's cohort for
-// exact roots. A leading $sort fixes the stream.
-func TestDiffDecimalMathRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			d.Set("n", genDecMathNum(t))
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genDecMathSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The decimal exact-math byte-fidelity differential is driven per region from the spine by
+// TestDiffMathRegions (docs/design/surface.md §11.5); genDecMathNum / genDecMathSpec are its bound operand+
+// spec generators (the decimal region; transcendental/trig decimal is fail-loud, the failLoud runner).
 
 // --- $round / $trunc differential (int/long/double/decimal, with precision) ---
 
