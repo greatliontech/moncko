@@ -451,12 +451,15 @@ var Runners = map[EvidenceRunner]RunnerDef{
 	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/
 	// $const/$expr) — which have no operand-kind partition (the result kind is a sub-expression's, §3.1) —
 	// to the compositional expression-tree differential (genExpr in mongotest), which exercises each as a
-	// tree node and selects identical documents on both backends (logical-ordered by _id).
+	// tree node inside an $expr filter and byte-exactly compares the selected documents (ordered by _id):
+	// the docs echo verbatim through the filter, so byteExact is the precise guarantee its evidence proves
+	// (the same comparator EvidenceQueryTree declares for the matcher; TestDiffExprRapid → seedAndCompareIn
+	// → byteExactSpec).
 	EvidenceExprTree: {
 		Name:        EvidenceExprTree,
 		Expectation: ExpectationParity,
 		Oracle:      OracleStandaloneOK,
-		Compare:     []Compare{CompareLogicalOrdered},
+		Compare:     []Compare{CompareByteExact},
 		Placement:   []Placement{PlacementEvalTime},
 	},
 	// EvidenceExprRand attributes $rand, whose result is non-deterministic: the differential verifies the
