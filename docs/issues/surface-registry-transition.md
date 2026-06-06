@@ -273,6 +273,55 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
   this issue doc and its index entry.
 
+## Command migration — working notes (handoff)
+
+State: §11.1–§11.4 stages/query/expr are landed. The command-option **full-collapse** redesign
+(`docs/design/surface.md` §13) is the active work. Foundation done: `surface.CommandMeta`/`OptionDecl`/
+`OptionContract`/`OptionGroup` + `FieldNames`/`Unsupported`/`Rows(prefix)` (commit `feat(surface):
+structured command-option vocabulary + derivation (§13)`), unit-tested, not yet consumed. `command` and
+`catalogue/command.go` are at HEAD (the earlier draft was reverted for the redesign).
+
+Remaining, in order (read `surface.md` §13 + §13.7 first):
+
+1. **Author `internal/catalogue/command.go`** — for each command: its `AtomDecl` (FamilyCommand) with
+   the command-atom guarantees (reply-parity, lenient fail-loud, the `errorCode` "unknown top-level
+   field" / "missing collection" rows) **declared directly on the atom**; and its `CommandMeta` (option
+   tree). Plus the 2 direct irregular rows: `find.min+max` (FamilyOption fail-loud, "indexed bounds")
+   and `text` (FamilyIndexKey fail-loud, "external text engine"). Expose `Commands()` (FamilyCatalogue),
+   `CommandMetas()` (or per-command accessors), and `CommandOptionGuarantees()` (= every command's
+   `meta.Rows(displayName)` ∪ the 2 irregulars).
+2. **Exact-equality net** — a `command` test (it sees both sides): for every command, derived field set
+   (`meta.FieldNames`) == today's `fieldSet`; derived unsupported (`meta.Unsupported`) == today's
+   `unsupportedCommandOptions[cmd]`; derived option rows == today's `SurfaceGuarantees()` option rows.
+   Exact, both directions. **Author against this failing test until green** — it pins every nuance.
+3. **Cut `command` over** — delete the `fieldSet`s + `unsupportedCommandOptions` + the option/command
+   guarantee helpers; build `validateFields`/`rejectUnsupportedCommandOptions` from the derived sets;
+   `commandRegistry = surface.Bind(catalogue.Commands(), commandHandlers())`; `SurfaceGuarantees()` =
+   `Commands().Guarantees()` ∪ `CommandOptionGuarantees()`. Replace `dispatch`'s `Entry().Exec` with the
+   **three-way Bound guard** (Entry → `!ok` CommandNotFound(req.Command); `!Bound` CommandNotSupported(
+   req.Command); else Exec) — original-case errors, no nil-handler panic.
+4. **Close `command-dispatch-unbound-exec`** (chunk close-out): the Bound guard resolves it — promote the
+   rationale into the dispatch comment, delete the issue + its README row.
+
+Triage at command.1: `command-dispatch-unbound-exec` folds here (step 4). `tailable-awaitdata-cursors`
+stays deferred (condition "tailable/awaitData cursor semantics" is not met by this chunk); its
+`getMore.maxTimeMS` "non-awaitData cursor" row migrates as an `errorCode` option contract.
+
+Gotchas the net enforces, but worth knowing up front:
+- **All commands stay bound.** Unimplemented commands keep their `CommandNotSupported` handlers
+  (`unimplemented.go`); do NOT convert them to declared-unbound (it would drop the lenient generic-arg
+  validation and change the error case). The Bound guard is forward-correct, currently always-true.
+- **Option-row prefixes use the DISPLAY command name** (`findAndModify`, `getMore`, `buildInfo`,
+  `createIndexes`), not the lower-cased wire name. The command `AtomDecl`/dispatch uses the wire name.
+- **Family by position**: top-level → `FamilyOption`; `aggregate.cursor` sub-doc group → `FamilyOption`;
+  `update.updates[]`/`delete.deletes[]` → `FamilyNestedOption`; `createIndexes.indexes[]` →
+  `FamilyIndexOption`, with the `key` "empty key pattern" contract overridden to `FamilyIndexKey`.
+- **Generic args** stay one shared set (`genericArgs` in `validate.go`); `maxTimeMS` per-command
+  contracts (`find.maxTimeMS`, `ping.maxTimeMS`, `hello.maxTimeMS`, `buildInfo.maxTimeMS`) are
+  `OptionDecl{Generic:true, Contracts:…}` — contract rows without a field-set entry.
+- Author per command-group with a fresh-eyes review before committing (likely 2 commits: catalogue
+  authoring + net, then command cut-over + issue close-out).
+
 ## Constraints
 
 - No global mutable registration or `init()` aggregation.
