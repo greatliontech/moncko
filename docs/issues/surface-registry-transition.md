@@ -389,10 +389,23 @@ Region to Kinds xor Classifier xor wildcard`; `… drive the math differential p
 (§11.5)`; `… widen the math coverage to the full input domain (§11.5)`), and the **arithmetic `$add` family
 migrated** (`ArithPartitions` — a single `byteExact` `decimal+int/long` region per op + `TestDiffArithRegions`;
 its full-domain value+error parity stays owned by the unchanged `TestDiffArithmeticRapid`, not modeled as a
-region). The full differential passes at 1000 checks/region. **Remaining: migrate every other family** onto
-this model, converging on one generic spine-driven differential driver. Decision recorded: per-family drivers
-now (mirror `TestDiffMathRegions`), generalize to the single driver at the end once every family's region
-run-kinds are known (the `$add` `$expr`-filter value-parity test already shows that shape isn't yet uniform).
+region). The full differential passes at 1000 checks/region. **Per-family migration COMPLETE** — every expr
+atom with a standalone parity differential now has a spine `Partition` + a `TestDiffXRegions` driver + the
+three hermetic meta-tests, and `task conformance` is green at 1000 checks (math, arith, type-op, bitwise,
+array-op, string-required, string-case, byteExact-string, date-extractors, `$reduce`, `$map`/`$filter`,
+`$range`, `$sortArray`/`$zip`, set-ops, `$round`/`$trunc`, regex, field-access, array-input-logical, object,
+the date cluster, ts, hashed, convert). The remaining bare atoms have **no standalone parity differential** to
+migrate: the comparison/boolean/control ops + `$expr` are covered by the genExpr expression-tree differentials
+(`TestDiffExprRapid`/`TestDiffExprErrorsRapid`), and `$rand` is non-deterministic (its tests pin the
+parse-contract + `[0,1)` range, not value parity — no `EvidenceExprParity` row).
+
+Two **§11.5 end-state** items remain, each tracked by its own issue (this issue stays open until both land):
+the **single generic spine-driven driver** (collapse the ~20 per-family drivers + meta-tests — the deliberate
+intermediate — into one driver + a `region→generator` registry; `generic-region-driver.md`), and the
+**per-outcome region tightening** (success/error/null as distinct regions via a new `exprEvalError` runner,
+the §3.1-faithful encoding the thin migration deferred; `region-outcome-split.md`). Decision recorded:
+per-family drivers were built first (mirror `TestDiffMathRegions`); the generalization is now ready as its own
+chunk.
 
 ### The model (canonical: `docs/design/surface.md` §3.1, §8, §12.3)
 
