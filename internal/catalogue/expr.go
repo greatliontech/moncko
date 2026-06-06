@@ -46,13 +46,6 @@ func exprDecls() []surface.AtomDecl {
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$dateToParts"),
-		exprAtom("$dateFromParts"),
-		exprAtom("$dateAdd"),
-		exprAtom("$dateSubtract"),
-		exprAtom("$dateDiff"),
-		exprAtom("$dateTrunc"),
-		exprAtom("$dateToString"),
 		exprAtom("$tsSecond"),
 		exprAtom("$tsIncrement"),
 		exprAtom("$toHashedIndexKey"),
@@ -140,6 +133,15 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range objectAtoms {
 		decls = append(decls, exprAtom(name, ObjectPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range dateValueAtoms {
+		decls = append(decls, exprAtom(name, DateValuePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range dateFromPartsAtoms {
+		decls = append(decls, exprAtom(name, DateFromPartsPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range dateToStringAtoms {
+		decls = append(decls, exprAtom(name, DateToStringPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -655,6 +657,82 @@ func ObjectPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(objectAtoms))
 	for _, n := range objectAtoms {
 		m[n] = objectPartition()
+	}
+	return m
+}
+
+// dateValueKinds are the operand kinds the date-value operators claim: a date-coercible value
+// (Datetime/Timestamp/ObjectID — byteExact success, all OperandOther), an int or non-date "other"
+// (→ coercion error), and nullish (→ null). The corpus emits no long/double/decimal among the numerics
+// (claim what is proven). Argument-shape parse errors ride free through the outcome-aware compareResults.
+var dateValueKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
+
+// dateValueAtoms are the date operators whose primary operand is a single date value: $dateToParts
+// (decompose) and the date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc). Each is a single
+// byteExact "date" region (dateValueKinds): a date input yields the byteExact result (the {year,…} document,
+// a Date, or a NumberLong for $dateDiff), a non-date rejects and a nullish input yields null, all riding free
+// through the outcome-aware compareResults.
+var dateValueAtoms = []string{"$dateToParts", "$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc"}
+
+func dateValuePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("date", dateValueKinds, surface.CompareByteExact),
+	}}
+}
+
+// DateValuePartitions maps each date-value operator to its byteExact "date" partition (§3.1, §11.5).
+func DateValuePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(dateValueAtoms))
+	for _, n := range dateValueAtoms {
+		m[n] = dateValuePartition()
+	}
+	return m
+}
+
+// dateFromPartsAtoms is $dateFromParts — a constructor whose input space is parametrized by the kind of its
+// part values (year/month/day/…), not a single date operand. Its single byteExact "date" region claims
+// numericKinds because the parts span int/long/double (integral and fractional → 40515), nullish (→ null),
+// and non-numeric "other" (→ 40515); the over/out-of-range and natural/ISO mixing errors ride free through
+// the outcome-aware compareResults. (The hermetic coverage proof samples a single part-kind as the proxy
+// operand; the conformance corpus exercises the full part document.)
+var dateFromPartsAtoms = []string{"$dateFromParts"}
+
+func dateFromPartsPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("date", numericKinds, surface.CompareByteExact),
+	}}
+}
+
+// DateFromPartsPartitions maps $dateFromParts to its byteExact "date" partition (§3.1, §11.5).
+func DateFromPartsPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(dateFromPartsAtoms))
+	for _, n := range dateFromPartsAtoms {
+		m[n] = dateFromPartsPartition()
+	}
+	return m
+}
+
+// dateToStringKinds are the operand kinds $dateToString claims: a date-coercible value or a non-date "other"
+// (the OperandOther arm — the date success and the 16006/18537 error both ride free), and nullish (→ the
+// onNull value, or null). The corpus emits no numeric date operand — claim what is proven.
+var dateToStringKinds = []surface.OperandKind{surface.OperandNullish, surface.OperandOther}
+
+// dateToStringAtoms is $dateToString — a single byteExact "date" region (dateToStringKinds): a date input
+// renders to the format string, a nullish input yields the onNull value, a non-date rejects, and the format /
+// timezone / range errors ride free through the outcome-aware compareResults.
+var dateToStringAtoms = []string{"$dateToString"}
+
+func dateToStringPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("date", dateToStringKinds, surface.CompareByteExact),
+	}}
+}
+
+// DateToStringPartitions maps $dateToString to its byteExact "date" partition (§3.1, §11.5).
+func DateToStringPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(dateToStringAtoms))
+	for _, n := range dateToStringAtoms {
+		m[n] = dateToStringPartition()
 	}
 	return m
 }

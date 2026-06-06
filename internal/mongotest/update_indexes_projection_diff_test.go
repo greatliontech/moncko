@@ -1466,72 +1466,9 @@ func genIso8601Arg(t *rapid.T) any {
 	}
 }
 
-// TestDiffDateToPartsRapid: $dateToParts decomposition over Date/Timestamp/ObjectID/non-date/null
-// inputs, with constant/dynamic named-or-offset timezones and the iso8601 flag (constant/dynamic/
-// nullish/non-bool), must agree with the oracle byte-for-byte — the {year,month,…} or
-// {isoWeekYear,isoWeek,…} document (all NumberInt), nullish → null, 16006 coercion, 40517 non-string
-// timezone, 40485 bad zone, 40521 non-bool iso8601, and the 40520/40522/40524 parse errors. Dates are
-// modern-range so named zones are byte-exact (docs/issues/date-tz-snapshot.md).
-func TestDiffDateToPartsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			if rapid.IntRange(0, 5).Draw(t, "p_d") != 0 {
-				d.Set("d", genDatePartsDateV(t))
-			}
-			if v := genDateTZFieldV(t); !value.IsMissing(v) {
-				d.Set("tz", v)
-			}
-			switch rapid.IntRange(0, 4).Draw(t, "p_flag") {
-			case 0:
-				d.Set("flag", value.Bool(rapid.Bool().Draw(t, "fb")))
-			case 1:
-				d.Set("flag", value.Null{})
-			case 2:
-				d.Set("flag", value.Int32(7))
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		// Build the argument: a valid {date, [timezone], [iso8601]} object, or a parse-error form.
-		var arg any
-		switch rapid.IntRange(0, 9).Draw(t, "shape") {
-		case 0:
-			arg = "notanobject" // 40524
-		case 1:
-			arg = bD(bE("timezone", "UTC")) // 40522 missing date
-		case 2:
-			arg = bD(bE("date", "$d"), bE("bogus", int32(1))) // 40520
-		default:
-			fields := bson.D{bE("date", rapid.SampledFrom([]string{"$d", "$nope", "$$ROOT"}).Draw(t, "dop"))}
-			if rapid.Bool().Draw(t, "havetz") {
-				fields = append(fields, bE("timezone", genDateTZArg(t)))
-			}
-			if rapid.Bool().Draw(t, "haveiso") {
-				fields = append(fields, bE("iso8601", genIso8601Arg(t)))
-			}
-			arg = fields
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE("$dateToParts", arg)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $dateToParts is driven per region from the spine by TestDiffDateToPartsRegions (docs/design/surface.md
+// §11.5): the byteExact "date" region. genDatePartsDateV / genIso8601Arg above (and genDateTZFieldV /
+// genDateTZArg) are its bound corpus + arg generators.
 
 // dfpOffsetZones is the DST-free timezone set for $dateFromParts (UTC/fixed offsets have no transitions,
 // so the wall-clock→instant map is total at any year — letting this test cover the full [1,9999] year
@@ -1561,83 +1498,10 @@ func genDatePartV(t *rapid.T, label string) any {
 	}
 }
 
-// TestDiffDateFromPartsRapid: $dateFromParts construction — natural {year,month,day,…} and ISO
-// {isoWeekYear,isoWeek,isoDayOfWeek,…}, with component rollover, the int16 part bounds (31034), the
-// [1,9999] year bounds (40523/31095), non-integral parts (40515), the natural/ISO mixing errors
-// (40489/40525/40516), nullish propagation, and a UTC/offset timezone (40517 non-string / 40485 bad)
-// — must agree with the oracle byte-for-byte. Timezones are DST-free here so the full [1,9999] year
-// range is exercised; named DST zones are covered by TestDiffDateFromPartsTZRapid.
-func TestDiffDateFromPartsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	// A small corpus carries the dynamic "$tz" field; the parts are inline constants.
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		d := value.NewDocument()
-		d.Set("_id", value.Int32(0))
-		switch rapid.IntRange(0, 3).Draw(t, "tzf") {
-		case 0:
-			d.Set("tz", value.Str(rapid.SampledFrom([]string{"UTC", "+05:30", "-08:00", "Bogus/Z"}).Draw(t, "tzfs")))
-		case 1:
-			d.Set("tz", value.Null{})
-		case 2:
-			d.Set("tz", value.Int32(5))
-		}
-		raw, err := d.ToRaw()
-		if err != nil {
-			panic(err)
-		}
-		insertBoth(t, b, coll, []bson.Raw{raw})
-
-		fields := bson.D{}
-		iso := rapid.Bool().Draw(t, "iso")
-		if iso {
-			fields = append(fields, bE("isoWeekYear", rapid.SampledFrom([]any{int32(1), int32(2024), int32(9999), int32(0), int32(10000), 2024.0, "x", nil}).Draw(t, "iwy")))
-			if rapid.Bool().Draw(t, "hiw") {
-				fields = append(fields, bE("isoWeek", genDatePartV(t, "iw")))
-			}
-			if rapid.Bool().Draw(t, "hidw") {
-				fields = append(fields, bE("isoDayOfWeek", genDatePartV(t, "idw")))
-			}
-		} else {
-			fields = append(fields, bE("year", rapid.SampledFrom([]any{int32(1), int32(1990), int32(2024), int32(9999), int32(0), int32(10000), 2024.0, "x", nil}).Draw(t, "yr")))
-			if rapid.Bool().Draw(t, "hmo") {
-				fields = append(fields, bE("month", genDatePartV(t, "mo")))
-			}
-			if rapid.Bool().Draw(t, "hd") {
-				fields = append(fields, bE("day", genDatePartV(t, "dy")))
-			}
-		}
-		for _, tc := range []struct {
-			key  string
-			have string
-		}{{"hour", "hh"}, {"minute", "mi"}, {"second", "se"}, {"millisecond", "ms"}} {
-			if rapid.Bool().Draw(t, tc.have) {
-				fields = append(fields, bE(tc.key, genDatePartV(t, tc.have+"v")))
-			}
-		}
-		if rapid.Bool().Draw(t, "htz") {
-			fields = append(fields, bE("timezone", rapid.SampledFrom(dfpOffsetZones).Draw(t, "tzc")))
-		}
-		// Occasionally inject a mixing/unknown error.
-		switch rapid.IntRange(0, 8).Draw(t, "err") {
-		case 0:
-			if iso {
-				fields = append(fields, bE("month", int32(5))) // ISO + month → 40525
-			} else {
-				fields = append(fields, bE("isoWeek", int32(5))) // natural + isoWeek → 40489
-			}
-		case 1:
-			fields = append(fields, bE("bogus", int32(1))) // 40518
-		}
-
-		expr := bD(bE("$dateFromParts", fields))
-		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $dateFromParts is driven per region from the spine by TestDiffDateFromPartsRegions (docs/design/surface.md
+// §11.5): the byteExact "date" region (numericKinds — the part-value domain). dfpOffsetZones / genDatePartV
+// above are its bound zone + part generators. The supplementary TestDiffDateFromPartsTZRapid below covers the
+// named-DST-zone wall→instant sub-behaviour (not a region claim).
 
 // dfpDstZones are named DST zones (both hemispheres, half-hour and 30-min-DST and southern zones)
 // exercised by $dateFromParts construction at modern dates, where moncko's wallToInstant port of
@@ -1736,85 +1600,11 @@ func genDateAmount(t *rapid.T) any {
 	}
 }
 
-// TestDiffDateMathRapid: $dateAdd / $dateSubtract / $dateDiff / $dateTrunc over modern dates and the
-// curated zone set must agree with the oracle byte-for-byte — the computed date/diff (a NumberLong for
-// $dateDiff, a Date for the others), nullish propagation, and the parse/eval error codes (unknown unit
-// FailedToParse, non-string unit 5439013, bad startOfWeek 5439015/5439016, non-string/bad timezone
-// 40517/40485, non-date 5166403/5166307/5439012, non-integer amount 5166405, binSize 5439017/5439018,
-// and the per-operator parse errors). DST gaps/overlaps and last-day-of-month are exercised via the
-// modern-date range; offsets and UTC are exact at any date.
-func TestDiffDateMathRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		d := value.NewDocument()
-		d.Set("_id", value.Int32(0))
-		d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "docd")))
-		d.Set("amt", value.Int64(rapid.Int64Range(-4000, 4000).Draw(t, "docamt")))
-		if v := genDateTZFieldV(t); !value.IsMissing(v) {
-			d.Set("tz", v)
-		}
-		raw, err := d.ToRaw()
-		if err != nil {
-			panic(err)
-		}
-		insertBoth(t, b, coll, []bson.Raw{raw})
-
-		var expr bson.D
-		switch rapid.IntRange(0, 3).Draw(t, "op") {
-		case 0, 1:
-			op := "$dateAdd"
-			if rapid.Bool().Draw(t, "sub") {
-				op = "$dateSubtract"
-			}
-			args := bson.D{
-				bE("startDate", genDateMathDate(t, "sd")),
-				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
-				bE("amount", genDateAmount(t)),
-			}
-			if rapid.Bool().Draw(t, "htz") {
-				args = append(args, bE("timezone", rapid.SampledFrom(dateMathSafeZones).Draw(t, "tz")))
-			}
-			if rapid.IntRange(0, 9).Draw(t, "drop") == 0 { // occasionally drop a required arg / add unknown
-				args = args[:rapid.IntRange(0, len(args)).Draw(t, "n")]
-			}
-			expr = bD(bE(op, args))
-		case 2:
-			args := bson.D{
-				bE("startDate", genDateMathDate(t, "sd")),
-				bE("endDate", genDateMathDate(t, "ed")),
-				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
-			}
-			if rapid.Bool().Draw(t, "htz") {
-				args = append(args, bE("timezone", rapid.SampledFrom(dateMathZones).Draw(t, "tz")))
-			}
-			if rapid.Bool().Draw(t, "hsow") {
-				args = append(args, bE("startOfWeek", rapid.SampledFrom(dateMathSOW).Draw(t, "sow")))
-			}
-			expr = bD(bE("$dateDiff", args))
-		default:
-			args := bson.D{
-				bE("date", genDateMathDate(t, "dd")),
-				bE("unit", rapid.SampledFrom(dateMathUnits).Draw(t, "u")),
-			}
-			if rapid.Bool().Draw(t, "hbin") {
-				args = append(args, bE("binSize", rapid.SampledFrom([]any{int32(1), int32(5), int32(0), int32(-3), int64(15), 2.5, nil, "$amt"}).Draw(t, "bin")))
-			}
-			if rapid.Bool().Draw(t, "htz") {
-				args = append(args, bE("timezone", rapid.SampledFrom(dateMathSafeZones).Draw(t, "tz")))
-			}
-			if rapid.Bool().Draw(t, "hsow") {
-				args = append(args, bE("startOfWeek", rapid.SampledFrom(dateMathSOW).Draw(t, "sow")))
-			}
-			expr = bD(bE("$dateTrunc", args))
-		}
-		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc) is driven per region from the spine by
+// TestDiffDateMathRegions (docs/design/surface.md §11.5): the byteExact "date" region (shared with
+// $dateToParts). dateMathZones/dateMathSafeZones/dateMathUnits/dateMathSOW, genDateMathDate, and genDateAmount
+// above are its bound zone/unit + date/amount generators. The supplementary TestDiffDateConstNullFold below
+// pins the constant-nullish fold sub-behaviour (not a region claim).
 
 // TestDiffDateConstNullFold pins the date operators' optimize-time constant-nullish handling, which
 // differs by operator: a constant-null timezone folds $dateToParts/$dateFromParts/$dateAdd/$dateDiff/
@@ -1857,64 +1647,9 @@ var d2sSpecifiers = []string{"%Y", "%G", "%m", "%d", "%H", "%M", "%S", "%L", "%j
 var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_Howe", "Asia/Kathmandu",
 	"GMT", "Etc/UTC", "+00", "+05:30", "-08:00", nil, int32(5), "Bogus/Z", "$tz"}
 
-// TestDiffDateToStringRapid: $dateToString over modern dates with random format strings (all valid
-// specifiers, literals, and the bad '%Q'/dangling '%' cases) and the UTC/named/offset zones must agree
-// with the oracle byte-for-byte — the rendered string, the default-format "Z" suffix (UTC/zero-offset
-// only), nullish/onNull handling, the 18533/18535/18536 format errors, 18537 out-of-range components,
-// 16006 non-date, and the timezone errors. Modern dates keep named zones byte-exact
-// (docs/issues/date-tz-snapshot.md); occasional far dates exercise the 18537 range guard.
-func TestDiffDateToStringRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		d := value.NewDocument()
-		d.Set("_id", value.Int32(0))
-		switch rapid.IntRange(0, 6).Draw(t, "dk") {
-		case 0:
-			d.Set("d", value.Null{})
-		case 1:
-			// missing date
-		case 2:
-			d.Set("d", value.Str("x")) // non-date → 16006
-		case 3:
-			d.Set("d", value.Datetime(rapid.Int64Range(253402300800000, 290000000000000).Draw(t, "far"))) // year ≥10000 → 18537
-		default:
-			d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "d")))
-		}
-		if v := genDateTZFieldV(t); !value.IsMissing(v) {
-			d.Set("tz", v)
-		}
-		raw, err := d.ToRaw()
-		if err != nil {
-			panic(err)
-		}
-		insertBoth(t, b, coll, []bson.Raw{raw})
-
-		args := bson.D{bE("date", rapid.SampledFrom([]any{"$d", "$nope"}).Draw(t, "dop"))}
-		switch rapid.IntRange(0, 4).Draw(t, "fk") { // format: random string / null / non-string / absent
-		case 0, 1, 2:
-			n := rapid.IntRange(0, 6).Draw(t, "flen")
-			var f string
-			for i := 0; i < n; i++ {
-				f += rapid.SampledFrom(d2sSpecifiers).Draw(t, "fs")
-			}
-			args = append(args, bE("format", f))
-		case 3:
-			args = append(args, bE("format", nil))
-		}
-		if rapid.Bool().Draw(t, "htz") {
-			args = append(args, bE("timezone", rapid.SampledFrom(d2sZones).Draw(t, "tz")))
-		}
-		if rapid.Bool().Draw(t, "honnull") {
-			args = append(args, bE("onNull", rapid.SampledFrom([]any{"N/A", int32(7), nil}).Draw(t, "on")))
-		}
-		expr := bD(bE("$dateToString", args))
-		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $dateToString is driven per region from the spine by TestDiffDateToStringRegions (docs/design/surface.md
+// §11.5): the byteExact "date" region (dateToStringKinds {nullish,other}). d2sSpecifiers / d2sZones above are
+// its bound format-piece + zone corpora.
 
 // genTsFieldV draws a corpus field for $tsSecond/$tsIncrement: a Timestamp (incl. the uint32 extremes),
 // null, or a non-timestamp scalar (→ 5687301/5687302). Missing is the caller omitting the field.
