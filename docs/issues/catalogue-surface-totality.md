@@ -16,15 +16,26 @@ splits the 190 bare declared atoms into the two sub-classes:
 | family | total | bound | implemented-bare | unimplemented-bare |
 |---|---|---|---|---|
 | command | 49 | 49 | **30** | 0 |
-| query-path | 46 | 21 | **21** | 24 |
-| query-pathless | 22 | 5 | **5** | 15 |
+| query-path | 46 | 21 | ~~21~~ **0** (DONE) | ~~24~~ **0** (DONE) |
+| query-pathless | 22 | 5 | ~~5~~ **0** (DONE) | ~~15~~ **0** (DONE) |
 | stage | 83 | 28 | **24** | 53 |
 | expr | 160 | 140 | **0** | ~~18~~ **0** (DONE) |
-| **total** | | | **80** | **110 → 92 left** |
+| **total** | | | **80 → 54 left** | **110 → 53 left** |
 
-**Expr family is now TOTAL** (pilot landed): the 12 client-facing unimplemented ops attributed via failLoud
-(oracle-OK/moncko-loud) and the 6 internal-only via the new bothReject runner; `TestExprSurfaceIsTotal`
-enforces it. The two mechanisms below are the template for the remaining families.
+**Expr family is TOTAL** (pilot landed): the 12 client-facing unimplemented ops attributed via failLoud
+(oracle-OK/moncko-loud) and the 6 internal-only via the bothReject runner; `TestExprSurfaceIsTotal`
+enforces it.
+
+**Query family is now TOTAL** (path + pathless): sub-class 1 (the 21 path + 5 pathless implemented ops)
+attributed via the new evidence-mapped **EvidenceQueryTree** "matcher tree" runner — the matcher analogue of
+EvidenceExprTree, byteExact/cursorReply, evidenced by the genFilter find differential (TestDiffFindRapid),
+with a `genFilterOps`-mirror membership test (genFilter widened to emit `$comment`). Sub-class 2 (the 39
+unimplemented ops) split by an oracle probe under the *seeded* fixture scenario: 36 failLoud (incl. all geo
+and — confirming the §3.1 lesson again — most `$_internal*` match ops, which mongod ACCEPTS) and 3 bothReject
+($_internalEqHash, $_internalPath, $_internalSchemaBinDataEncryptedType, which mongod rejects). The geo-near
+($geoNear/$near/$nearSphere) and $text ops need an index, created oracle-side by the new
+failLoudSetupGeoIndex/failLoudSetupTextIndex setup modes. `TestQuerySurfaceIsTotal` enforces it. (Also
+tightened EvidenceExprTree's compare to byteExact to match its evidence, unifying the two tree runners.)
 
 So **80 implemented-bare** (sub-class 1: working, differential-tested, unattributed) and **110
 unimplemented-bare** (sub-class 2: recognized-but-unimplemented, no loud row). The implemented expr surface
@@ -99,18 +110,26 @@ over a single sweep.
 
 ## Handoff — how to continue (delete with this issue)
 
-**Recommended next step:** the **command** family (30 sub-class-1, 0 sub-class-2) — the cleanest pilot for the
-sub-class-1 "differential-covered" mechanism (no oracle probing needed). But first resolve the OPEN DESIGN
-QUESTION below; surface it to the user (they drive design calls and value honest scoping).
+**Recommended next step:** **command** (30 sub-class-1, 0 sub-class-2) or **stage** (24 sub-class-1, 53
+sub-class-2). Query is done; expr is done.
 
-### OPEN DESIGN QUESTION (sub-class 1 — undesigned; do not barrel in)
-`EvidenceExprTree` worked because `genExpr` has an inspectable operator set (`genExprControlOps`), so a
-membership meta-test proves the differential exercises each atom. For command/query/stage, the broad
-differentials (`TestDiffUnwindRapid`, the aggregate-shape tests, the command tests) may NOT expose an
-inspectable atom set. Decide: (a) one generic "differential-covered" runner vs per-family; (b) the membership
-check per family (what proves "TestDiffX exercises atom Y"); (c) whether some implemented atoms deserve a
-*proper* region/payload row instead of a thin differential-covered attribution. This is the genuinely hard,
-unsolved part.
+### DESIGN QUESTION (sub-class 1 — RESOLVED for the inspectable-generator case; OPEN for command/stage)
+`EvidenceExprTree` / `EvidenceQueryTree` work because `genExpr` / `genFilter` have an **inspectable operator
+set** (the `genExprControlOps` / `genFilterOps` mirror), so a membership meta-test pins that the differential
+exercises each declared atom. **Resolution adopted (query):** where a family has a single inspectable broad
+generator, give it a per-family evidence-mapped tree runner + a hand-kept `genXOps` mirror + a membership
+test (the EvidenceExprTree template ports verbatim) — **per-family runner now; a generic one is premature
+until all families are total** (the user's call: see `generic-region-driver.md`, which is the home for that
+generalization). The decisions (a)/(b)/(c) collapse to: (a) per-family runner; (b) the `genXOps` mirror +
+membership test; (c) thin differential-covered row by default (a *proper* region/payload row only where a
+real value surface exists — decided per-atom).
+
+**Still open for command + stage:** command has **no single inspectable generator** (hand-written per-command
+tests + driver-API calls), and stage has **per-stage generators for ~15 stages, incidental coverage for the
+rest** ($match/$limit/$skip/$setWindowFields/$fill/$densify). So the membership proof there cannot reuse the
+mirror pattern as-is — it needs either a hand-maintained atom→covering-test map, or widening the generators
+to expose an inspectable set. This is the genuinely hard part that remains; surface it to the user before
+designing command/stage sub-class 1.
 
 ### Per-family workflow (the established loop)
 1. **Census** the family with a TEMPORARY test in the family pkg (delete after): registries are
@@ -166,6 +185,23 @@ unsolved part.
   `task conformance` (~3.5min).
 - Harmless pre-existing diagnostics: `exprUnaryTrigOps` unused, `maps.Copy` hint, `database` unused, `forvar`
   copies, "No packages found (build tags)" on conformance files.
+- **Probe under the SAME setup the fixtures use, not an empty collection.** The query empty-collection probe
+  falsely showed the geo-near ops oracle-OK (an empty scan trivially "succeeds"). Under the *seeded* fixture
+  scenario `$near`/`$nearSphere`/`$geoNear` need a 2dsphere index (reject 291 without) and `$text` needs a
+  text index (reject 27) — a two-pass probe (seed-only / seed+index) gave the trustworthy split.
+- **mongod ACCEPTS most internal MATCH operators** (`$_internalExprEq`, most `$_internalSchema*`) — unlike the
+  internal *expr* ops in the pilot, which it rejected. So they are failLoud (oracle-OK), not bothReject. Only
+  the three mongod itself rejects (`$_internalEqHash`/`$_internalPath`/`$_internalSchemaBinDataEncryptedType`)
+  are bothReject. Re-confirms "probe, don't assume by name."
+- **Oracle-only index setup.** `failLoudSetupGeoIndex`/`failLoudSetupTextIndex` create the index on the
+  ORACLE only: moncko loud-fails the recognized-but-unimplemented operator at PARSE (115) before any index
+  lookup, so it needs no index and may not support the 2dsphere/text index type at all. (Distinct from
+  `find-bounds`, which creates the index on both because moncko must recognize the hint to reach the loud path.)
+- **The `genXOps` mirror is hand-kept** (EvidenceExprTree/QueryTree): the membership test pins
+  `genXOps == declared tree atoms`, NOT `genXOps == the generator's actual emission`. A future generator-switch
+  edit could silently vacate a tree atom's evidence (the mirror stays honest only by discipline). A teeth-ful
+  generator-emission coverage check is a follow-up that composes with `generic-region-driver.md` (§8
+  region-coverage). Today the mirrors are verified honest by inspection.
 
 ### Related follow-ups (deferred BELOW totality, per the user)
 - `comparison-boolean-control-regions.md` — buckets 1+2 landed; bucket-3 (control attribution) is now
