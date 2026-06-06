@@ -7,7 +7,8 @@ func rowKey(g Guarantee) string { return string(g.Atom.Family) + "|" + g.Atom.Na
 func TestCommandMetaDerivation(t *testing.T) {
 	meta := CommandMeta{Options: []OptionDecl{
 		{Name: "filter"}, // own implemented field, no rows
-		{Name: "collation", Loud: "simple collation"},                                                                // own unimplemented-loud field
+		{Name: "collation", Loud: "simple collation"}, // own opted-partial field (loud + row)
+		{Name: "tailable", Unimplemented: true},       // own unimplemented-backlog field (loud, no row)
 		{Name: "maxTimeMS", Generic: true, Contracts: []OptionContract{{Kind: OptionErrorCode, Region: "negative"}}}, // generic arg: contract only
 		{Name: "batchSize", Contracts: []OptionContract{ // own field with two contracts
 			{Kind: OptionErrorCode, Region: "negative"},
@@ -28,8 +29,8 @@ func TestCommandMetaDerivation(t *testing.T) {
 		}}},
 	}}
 
-	// FieldNames: own (non-generic) fields, in order; maxTimeMS excluded.
-	wantFields := []string{"filter", "collation", "batchSize", "cursor", "updates", "indexes"}
+	// FieldNames: own (non-generic) fields, in order; maxTimeMS excluded; tailable (unimplemented) kept.
+	wantFields := []string{"filter", "collation", "tailable", "batchSize", "cursor", "updates", "indexes"}
 	if got := meta.FieldNames(); len(got) != len(wantFields) {
 		t.Fatalf("FieldNames() = %v; want %v", got, wantFields)
 	} else {
@@ -40,9 +41,17 @@ func TestCommandMetaDerivation(t *testing.T) {
 		}
 	}
 
-	// Unsupported: only the loud own field.
-	if got := meta.Unsupported(); len(got) != 1 || got[0] != "collation" {
-		t.Fatalf("Unsupported() = %v; want [collation]", got)
+	// Unsupported: both the opted-partial (collation) and the unimplemented-backlog (tailable) own
+	// fields loud-fail; the generic arg and the accepted field do not.
+	wantUnsupported := []string{"collation", "tailable"}
+	if got := meta.Unsupported(); len(got) != len(wantUnsupported) {
+		t.Fatalf("Unsupported() = %v; want %v", got, wantUnsupported)
+	} else {
+		for i := range wantUnsupported {
+			if got[i] != wantUnsupported[i] {
+				t.Fatalf("Unsupported() = %v; want %v", got, wantUnsupported)
+			}
+		}
 	}
 
 	// Rows: derive every option/nested/index row with the right family, name path, and shape.
@@ -83,6 +92,44 @@ func TestCommandMetaDerivation(t *testing.T) {
 		}
 		if g.Expectation != w.exp || g.Compare != w.cmp || g.Evidence.Runner != w.run {
 			t.Fatalf("row %q = {%s,%s,%s}; want {%s,%s,%s}", k, g.Expectation, g.Compare, g.Evidence.Runner, w.exp, w.cmp, w.run)
+		}
+	}
+}
+
+func TestCommandMetaValidate(t *testing.T) {
+	ok := []struct {
+		name string
+		meta CommandMeta
+	}{
+		{"accepted", CommandMeta{Options: []OptionDecl{{Name: "filter"}}}},
+		{"opted-partial", CommandMeta{Options: []OptionDecl{{Name: "collation", Loud: "simple collation"}}}},
+		{"unimplemented", CommandMeta{Options: []OptionDecl{{Name: "tailable", Unimplemented: true}}}},
+		{"generic with contract", CommandMeta{Options: []OptionDecl{{Name: "maxTimeMS", Generic: true, Contracts: []OptionContract{{Kind: OptionErrorCode, Region: "negative"}}}}}},
+		{"nested opted-partial", CommandMeta{Options: []OptionDecl{{Name: "updates", Group: &OptionGroup{Family: FamilyNestedOption, Path: "[]", Options: []OptionDecl{{Name: "collation", Loud: "statement collation"}}}}}}},
+	}
+	for _, tc := range ok {
+		if err := tc.meta.Validate(); err != nil {
+			t.Errorf("%s: Validate() = %v; want nil", tc.name, err)
+		}
+	}
+
+	bad := []struct {
+		name string
+		meta CommandMeta
+	}{
+		{"loud and unimplemented", CommandMeta{Options: []OptionDecl{{Name: "x", Loud: "r", Unimplemented: true}}}},
+		{"generic and loud", CommandMeta{Options: []OptionDecl{{Name: "x", Generic: true, Loud: "r"}}}},
+		{"generic and unimplemented", CommandMeta{Options: []OptionDecl{{Name: "x", Generic: true, Unimplemented: true}}}},
+		{"generic with group", CommandMeta{Options: []OptionDecl{{Name: "g", Generic: true, Group: &OptionGroup{Family: FamilyOption, Options: []OptionDecl{{Name: "x"}}}}}}},
+		{"loud with contracts", CommandMeta{Options: []OptionDecl{{Name: "x", Loud: "r", Contracts: []OptionContract{{Kind: OptionErrorCode, Region: "neg"}}}}}},
+		{"loud with group", CommandMeta{Options: []OptionDecl{{Name: "x", Loud: "r", Group: &OptionGroup{Family: FamilyOption, Options: []OptionDecl{{Name: "y"}}}}}}},
+		{"unimplemented with contracts", CommandMeta{Options: []OptionDecl{{Name: "x", Unimplemented: true, Contracts: []OptionContract{{Kind: OptionErrorCode, Region: "neg"}}}}}},
+		{"unimplemented with group", CommandMeta{Options: []OptionDecl{{Name: "x", Unimplemented: true, Group: &OptionGroup{Family: FamilyOption, Options: []OptionDecl{{Name: "y"}}}}}}},
+		{"nested loud and unimplemented", CommandMeta{Options: []OptionDecl{{Name: "g", Group: &OptionGroup{Family: FamilyNestedOption, Path: "[]", Options: []OptionDecl{{Name: "x", Loud: "r", Unimplemented: true}}}}}}},
+	}
+	for _, tc := range bad {
+		if err := tc.meta.Validate(); err == nil {
+			t.Errorf("%s: Validate() = nil; want error", tc.name)
 		}
 	}
 }

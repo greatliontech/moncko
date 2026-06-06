@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/store"
 	"github.com/greatliontech/moncko/internal/surface"
@@ -75,46 +76,23 @@ func lenientCommand(h handlerFunc) handlerFunc {
 	}
 }
 
-var findFields = newFieldSet("filter", "projection", "sort", "hint", "querySettings", "collation", "skip",
-	"limit", "batchSize", "singleBatch", "allowDiskUse", "min", "max", "returnKey", "showRecordId",
-	"$queryOptions", "tailable", "oplogReplay", "noCursorTimeout", "awaitData", "allowPartialResults",
-	"let", "term", "readOnce", "allowSpeculativeMajorityRead", "$_requestResumeToken", "$_resumeAfter",
-	"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
-	"mirrored", "sampleId", "includeQueryStatsMetrics")
-
-var getMoreFields = newFieldSet("collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics")
-
-var countFields = newFieldSet("query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId")
-
-var aggregateFields = newFieldSet("pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation", "readConcern", "collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions", "collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken", "useNewUpsert", "includeQueryStatsMetrics")
-
-var insertFields = newFieldSet("documents", "bypassDocumentValidation", "ordered", "stmtIds",
-	"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
-
-var updateFields = newFieldSet("updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered",
-	"stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
-
-var deleteFields = newFieldSet("deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds",
-	"isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement")
-
-var findAndModifyFields = newFieldSet("query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
-	"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
-	"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID")
-
+// commandSpec is one recognized command's dispatch entry: its lower-cased wire name, its handler, and
+// whether it is strict (its top-level fields are validated against the spine-derived field set) or lenient
+// (only generic args are validated). The accepted-field set, the unsupported-option list, and the
+// guarantee rows all derive from the command spine (internal/catalogue, docs/design/surface.md §13) — they
+// are no longer declared here.
 type commandSpec struct {
-	name       string
-	handler    handlerFunc
-	fields     fieldSet
-	strict     bool
-	guarantees []surface.Guarantee
+	name    string
+	handler handlerFunc
+	strict  bool
 }
 
-func strictSpec(name string, h handlerFunc, fields fieldSet, guarantees ...surface.Guarantee) commandSpec {
-	return commandSpec{name: name, handler: h, fields: fields, strict: true, guarantees: guarantees}
+func strictSpec(name string, h handlerFunc) commandSpec {
+	return commandSpec{name: name, handler: h, strict: true}
 }
 
-func lenientSpec(name string, h handlerFunc, guarantees ...surface.Guarantee) commandSpec {
-	return commandSpec{name: name, handler: h, guarantees: guarantees}
+func lenientSpec(name string, h handlerFunc) commandSpec {
+	return commandSpec{name: name, handler: h}
 }
 
 // commandSpecs is the production command surface: each recognized command (lower-cased wire name) is
@@ -123,58 +101,55 @@ func lenientSpec(name string, h handlerFunc, guarantees ...surface.Guarantee) co
 // CommandNotSupported until they graduate to a real implementation.
 var commandSpecs = []commandSpec{
 	// handshake / diagnostic — implemented
-	lenientSpec("hello", (*Dispatcher).hello, lenientCommandOutcomeParity()),    // strict:false: unknown handshake fields are tolerated
-	lenientSpec("ismaster", (*Dispatcher).hello, lenientCommandOutcomeParity()), // legacy alias of hello; strict:false
-	strictSpec("ping", (*Dispatcher).ping, newFieldSet()),
-	strictSpec("endsessions", (*Dispatcher).endSessions, newFieldSet("endSessions")),
+	lenientSpec("hello", (*Dispatcher).hello),    // strict:false: unknown handshake fields are tolerated
+	lenientSpec("ismaster", (*Dispatcher).hello), // legacy alias of hello; strict:false
+	strictSpec("ping", (*Dispatcher).ping),
+	strictSpec("endsessions", (*Dispatcher).endSessions),
 	lenientSpec("buildinfo", (*Dispatcher).buildInfo), // no IDL
 
 	// reads + cursors
-	strictSpec("find", (*Dispatcher).find, findFields),
-	strictSpec("getmore", (*Dispatcher).getMore, getMoreFields),
-	strictSpec("killcursors", (*Dispatcher).killCursors, newFieldSet("cursors")),
-	strictSpec("count", (*Dispatcher).count, countFields),
-	strictSpec("distinct", (*Dispatcher).distinct, newFieldSet("key", "query", "collation", "hint", "querySettings", "mirrored", "sampleId", "includeQueryStatsMetrics")),
-	strictSpec("aggregate", (*Dispatcher).aggregate, aggregateFields),
-	strictSpec("listcollections", (*Dispatcher).listCollections, newFieldSet("cursor", "filter", "nameOnly", "authorizedCollections", "includePendingDrops"), listCollectionsReplyParity()),
-	strictSpec("listindexes", (*Dispatcher).listIndexes, newFieldSet("cursor", "includeBuildUUIDs")),
+	strictSpec("find", (*Dispatcher).find),
+	strictSpec("getmore", (*Dispatcher).getMore),
+	strictSpec("killcursors", (*Dispatcher).killCursors),
+	strictSpec("count", (*Dispatcher).count),
+	strictSpec("distinct", (*Dispatcher).distinct),
+	strictSpec("aggregate", (*Dispatcher).aggregate),
+	strictSpec("listcollections", (*Dispatcher).listCollections),
+	strictSpec("listindexes", (*Dispatcher).listIndexes),
 
 	// writes
-	strictSpec("insert", (*Dispatcher).insert, insertFields),
-	strictSpec("update", (*Dispatcher).update, updateFields),
-	strictSpec("delete", (*Dispatcher).delete, deleteFields),
-	strictSpec("findandmodify", (*Dispatcher).findAndModify, findAndModifyFields),
+	strictSpec("insert", (*Dispatcher).insert),
+	strictSpec("update", (*Dispatcher).update),
+	strictSpec("delete", (*Dispatcher).delete),
+	strictSpec("findandmodify", (*Dispatcher).findAndModify),
 	lenientSpec("bulkwrite", (*Dispatcher).bulkWrite),
 
 	// DDL
-	strictSpec("create", (*Dispatcher).create, newFieldSet("note", "capped", "autoIndexId", "idIndex", "size", "max", "storageEngine",
-		"validator", "validationLevel", "validationAction", "indexOptionDefaults", "viewOn", "pipeline",
-		"collation", "changeStreamPreAndPostImages", "timeseries", "clusteredIndex", "recordIdsReplicated",
-		"expireAfterSeconds", "encryptedFields", "temp", "flags"), createCommandReplyParity()),
-	strictSpec("drop", (*Dispatcher).drop, newFieldSet("collectionUUID"), dropCommandReplyParity()),
-	strictSpec("dropdatabase", (*Dispatcher).dropDatabase, newFieldSet(), dropDatabaseOutcomeParity()),
-	strictSpec("createindexes", (*Dispatcher).createIndexes, newFieldSet("indexes", "commitQuorum", "ignoreUnknownIndexOptions")),
-	strictSpec("dropindexes", (*Dispatcher).dropIndexes, newFieldSet("index", "collectionUUID")),
-	strictSpec("renamecollection", (*Dispatcher).renameCollection, newFieldSet("to", "dropTarget", "stayTemp", "collectionUUID"), renameCommandReplyParity()),
-	lenientSpec("collmod", (*Dispatcher).collMod, failLoud(surface.FamilyCommand, "collMod", "recognized collection command")),
-	lenientSpec("converttocapped", (*Dispatcher).convertToCapped, failLoud(surface.FamilyCommand, "convertToCapped", "recognized collection command")),
+	strictSpec("create", (*Dispatcher).create),
+	strictSpec("drop", (*Dispatcher).drop),
+	strictSpec("dropdatabase", (*Dispatcher).dropDatabase),
+	strictSpec("createindexes", (*Dispatcher).createIndexes),
+	strictSpec("dropindexes", (*Dispatcher).dropIndexes),
+	strictSpec("renamecollection", (*Dispatcher).renameCollection),
+	lenientSpec("collmod", (*Dispatcher).collMod),
+	lenientSpec("converttocapped", (*Dispatcher).convertToCapped),
 	lenientSpec("reindex", (*Dispatcher).reIndex),
 	lenientSpec("compact", (*Dispatcher).compact),
 
 	// diagnostic / admin
-	lenientSpec("serverstatus", (*Dispatcher).serverStatus, failLoud(surface.FamilyCommand, "serverStatus", "recognized command")),
-	lenientSpec("hostinfo", (*Dispatcher).hostInfo, failLoud(surface.FamilyCommand, "hostInfo", "recognized admin command")),
-	lenientSpec("connectionstatus", (*Dispatcher).connectionStatus, failLoud(surface.FamilyCommand, "connectionStatus", "recognized command")),
-	strictSpec("listdatabases", (*Dispatcher).listDatabases, newFieldSet("nameOnly", "authorizedDatabases", "filter"), listDatabasesOutcomeParity()),
-	lenientSpec("dbstats", (*Dispatcher).dbStats, failLoud(surface.FamilyCommand, "dbStats", "recognized command")),
-	lenientSpec("collstats", (*Dispatcher).collStats, failLoud(surface.FamilyCommand, "collStats", "recognized command")),
+	lenientSpec("serverstatus", (*Dispatcher).serverStatus),
+	lenientSpec("hostinfo", (*Dispatcher).hostInfo),
+	lenientSpec("connectionstatus", (*Dispatcher).connectionStatus),
+	strictSpec("listdatabases", (*Dispatcher).listDatabases),
+	lenientSpec("dbstats", (*Dispatcher).dbStats),
+	lenientSpec("collstats", (*Dispatcher).collStats),
 	lenientSpec("datasize", (*Dispatcher).dataSize),
-	lenientSpec("explain", (*Dispatcher).explain, failLoud(surface.FamilyCommand, "explain", "find command")),
-	lenientSpec("getparameter", (*Dispatcher).getParameter, failLoud(surface.FamilyCommand, "getParameter", "recognized admin command")),
-	lenientSpec("getlog", (*Dispatcher).getLog, failLoud(surface.FamilyCommand, "getLog", "recognized admin command")),
-	lenientSpec("whatsmyuri", (*Dispatcher).whatsMyURI, failLoud(surface.FamilyCommand, "whatsmyuri", "recognized admin command")),
-	lenientSpec("listcommands", (*Dispatcher).listCommands, failLoud(surface.FamilyCommand, "listCommands", "recognized command")),
-	lenientSpec("validate", (*Dispatcher).validate, failLoud(surface.FamilyCommand, "validate", "recognized command")),
+	lenientSpec("explain", (*Dispatcher).explain),
+	lenientSpec("getparameter", (*Dispatcher).getParameter),
+	lenientSpec("getlog", (*Dispatcher).getLog),
+	lenientSpec("whatsmyuri", (*Dispatcher).whatsMyURI),
+	lenientSpec("listcommands", (*Dispatcher).listCommands),
+	lenientSpec("validate", (*Dispatcher).validate),
 
 	// sessions
 	lenientSpec("killsessions", (*Dispatcher).killSessions),
@@ -184,272 +159,63 @@ var commandSpecs = []commandSpec{
 	// external-engine (JavaScript runtime / Atlas search). NOTE: the exact standalone behaviour of
 	// the Atlas search-index commands (recognized-unsupported vs CommandNotFound on a non-Atlas
 	// server) is to be confirmed against the oracle when the differential runs.
-	lenientSpec("mapreduce", (*Dispatcher).mapReduce, failLoud(surface.FamilyCommand, "mapReduce", "javascript runtime")),
+	lenientSpec("mapreduce", (*Dispatcher).mapReduce),
 	lenientSpec("createsearchindexes", (*Dispatcher).createSearchIndexes),
 	lenientSpec("dropsearchindex", (*Dispatcher).dropSearchIndex),
 	lenientSpec("updatesearchindex", (*Dispatcher).updateSearchIndex),
 	lenientSpec("listsearchindexes", (*Dispatcher).listSearchIndexes),
 }
 
-// commandRegistry is the compiled dispatch table. It is derived from commandSpecs so dispatch and
-// surface declarations cannot list different recognized command names.
-var commandRegistry = surface.NewRegistry[handlerFunc](surface.FamilyCommand, func(name string) error {
-	return mongoerr.CommandNotFound(name)
-}, commandEntries(commandSpecs))
+// commandMetas is the structured command-option surface, read once from the definition spine. The strict
+// field set (validateFields) and the unsupported-option list (rejectUnsupportedCommandOptions) both derive
+// from it (docs/design/surface.md §13); this package no longer hand-maintains a second copy.
+var commandMetas = catalogue.CommandMetas()
 
-func commandEntries(specs []commandSpec) []surface.Entry[handlerFunc] {
-	entries := make([]surface.Entry[handlerFunc], 0, len(specs))
-	seen := map[string]bool{}
-	for _, spec := range specs {
+// commandRegistry is the compiled dispatch table: the command spine (catalogue.Commands) with this
+// package's typed handlers bound to it. surface.Bind enforces binding ⊆ definition — a handler naming an
+// atom the spine does not declare panics at construction. Every recognized command is bound, so dispatch's
+// unbound branch is forward-correct but currently unreached.
+var commandRegistry = surface.Bind(catalogue.Commands(), commandHandlers())
+
+// commandHandlers wires each commandSpec's handler under its wire name, wrapping a strict command with its
+// spine-derived field validation and a lenient one with generic-arg validation.
+func commandHandlers() map[string]handlerFunc {
+	handlers := make(map[string]handlerFunc, len(commandSpecs))
+	for _, spec := range commandSpecs {
 		if spec.name != strings.ToLower(spec.name) {
 			panic("command: commandSpecs name must be lowercase: " + spec.name)
 		}
-		if seen[spec.name] {
+		if _, dup := handlers[spec.name]; dup {
 			panic("command: duplicate commandSpecs name: " + spec.name)
 		}
-		seen[spec.name] = true
-		h := spec.handler
 		if spec.strict {
-			h = strictCommand(spec.handler, spec.fields)
+			handlers[spec.name] = strictCommand(spec.handler, commandFieldSet(spec.name))
 		} else {
-			h = lenientCommand(spec.handler)
+			handlers[spec.name] = lenientCommand(spec.handler)
 		}
-		entries = append(entries, surface.Entry[handlerFunc]{
-			Name:       spec.name,
-			Atom:       surface.Atom{Family: surface.FamilyCommand, Name: spec.name},
-			Exec:       h,
-			Guarantees: spec.guarantees,
-		})
 	}
-	return entries
+	return handlers
 }
 
-// SurfaceGuarantees returns command-family guarantee rows declared by this package. Fixture evidence is
-// attached by mongotest to these rows.
+// commandFieldSet is a command's accepted top-level field set, derived from its spine CommandMeta
+// (FieldNames excludes the shared generic args). It is the set strictCommand validates against. A strict
+// command with no spine meta would otherwise get a silently-empty field set (rejecting all its valid
+// fields), so a missing meta is a construction-time panic, not a silent wrong result.
+func commandFieldSet(name string) fieldSet {
+	meta, ok := commandMetas[name]
+	if !ok {
+		panic("command: strict command " + name + " has no spine CommandMeta (field set)")
+	}
+	return newFieldSet(meta.FieldNames()...)
+}
+
+// SurfaceGuarantees returns the command family's guarantee rows from the definition spine: the
+// command-atom rows (reply parity, lenient fail-loud, and the strict "unknown top-level field" / "missing
+// collection" errorCode rows) unioned with the option/nested/index rows derived from each command's
+// structured CommandMeta (docs/design/surface.md §13). Evidence is attached by mongotest to these rows.
 func SurfaceGuarantees() []surface.Guarantee {
-	rows := commandRegistry.Guarantees()
-	rows = append(rows,
-		cursorReplyParity(surface.FamilyOption, "aggregate.cursor.batchSize", "one-doc firstBatch leaves cursor open"),
-		cursorReplyParity(surface.FamilyOption, "find.batchSize", "zero opens empty firstBatch"),
-		cursorReplyParity(surface.FamilyOption, "find.singleBatch", "batchSize 1 closes firstBatch"),
-		cursorReplyParity(surface.FamilyOption, "getMore.batchSize", "zero drains cursor"),
-		cursorReplyParity(surface.FamilyOption, "getMore.batchSize", "positive leaves cursor open"),
-		errorCode(surface.FamilyCommand, "find", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "count", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "distinct", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "insert", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "delete", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "create", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "drop", "unknown top-level field"),
-		errorCode(surface.FamilyCommand, "listindexes", "missing collection"),
-		errorCode(surface.FamilyCommand, "dropindexes", "missing collection"),
-		errorCode(surface.FamilyCommand, "ping", "unknown top-level field"),
-
-		errorCode(surface.FamilyOption, "find.maxTimeMS", "negative"),
-		errorCode(surface.FamilyOption, "find.maxTimeMS", "non-numeric"),
-		errorCode(surface.FamilyOption, "ping.maxTimeMS", "non-numeric"),
-		errorCode(surface.FamilyOption, "ping.maxTimeMS", "fractional"),
-		errorCode(surface.FamilyOption, "ping.maxTimeMS", "int32 overflow"),
-		errorCode(surface.FamilyOption, "hello.maxTimeMS", "negative"),
-		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "non-numeric"),
-		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "fractional"),
-		errorCode(surface.FamilyOption, "buildInfo.maxTimeMS", "int32 overflow"),
-		errorCode(surface.FamilyOption, "find.skip", "negative"),
-		errorCode(surface.FamilyOption, "find.limit", "negative"),
-		errorCode(surface.FamilyOption, "find.batchSize", "negative"),
-		errorCode(surface.FamilyOption, "find.singleBatch", "non-bool"),
-		errorCode(surface.FamilyOption, "aggregate.cursor", "non-document"),
-		errorCode(surface.FamilyOption, "aggregate.cursor.notAField", "unknown field"),
-		errorCode(surface.FamilyOption, "aggregate.cursor.batchSize", "negative"),
-		errorCode(surface.FamilyOption, "aggregate.hint", "unknown index"),
-		errorCode(surface.FamilyOption, "count.skip", "negative"),
-		errorCode(surface.FamilyOption, "count.hint", "unknown index"),
-		errorCode(surface.FamilyOption, "findAndModify.hint", "unknown index"),
-		errorCode(surface.FamilyOption, "getMore.batchSize", "negative"),
-		errorCode(surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"),
-		errorCode(surface.FamilyNestedOption, "update.updates[].notAField", "unknown field"),
-		errorCode(surface.FamilyNestedOption, "delete.deletes[].notAField", "unknown field"),
-
-		failLoud(surface.FamilyOption, "find.collation", "simple collation"),
-		failLoud(surface.FamilyOption, "find.let", "command variables"),
-		failLoud(surface.FamilyOption, "find.returnKey", "metadata projection"),
-		failLoud(surface.FamilyOption, "find.showRecordId", "record id metadata"),
-		failLoud(surface.FamilyOption, "find.min", "indexed bounds"),
-		failLoud(surface.FamilyOption, "find.max", "indexed bounds"),
-		failLoud(surface.FamilyOption, "find.min+max", "indexed bounds"),
-		failLoud(surface.FamilyOption, "count.collation", "simple collation"),
-		failLoud(surface.FamilyOption, "distinct.collation", "simple collation"),
-		failLoud(surface.FamilyOption, "aggregate.collation", "simple collation"),
-		failLoud(surface.FamilyOption, "aggregate.explain", "explain plan"),
-		failLoud(surface.FamilyOption, "aggregate.let", "command variables"),
-		failLoud(surface.FamilyOption, "update.let", "command variables"),
-		failLoud(surface.FamilyOption, "delete.let", "command variables"),
-		failLoud(surface.FamilyOption, "findAndModify.fields", "projection"),
-		failLoud(surface.FamilyOption, "findAndModify.arrayFilters", "array filters"),
-		failLoud(surface.FamilyOption, "findAndModify.collation", "simple collation"),
-		failLoud(surface.FamilyOption, "findAndModify.let", "command variables"),
-		failLoud(surface.FamilyOption, "create.capped", "collection option"),
-		failLoud(surface.FamilyOption, "create.validator", "collection option"),
-		failLoud(surface.FamilyOption, "create.collation", "collection option"),
-
-		failLoud(surface.FamilyNestedOption, "update.updates[].collation", "statement collation"),
-		failLoud(surface.FamilyNestedOption, "update.updates[].sort", "single-update sort"),
-		failLoud(surface.FamilyNestedOption, "delete.deletes[].collation", "statement collation"),
-
-		errorCode(surface.FamilyIndexOption, "createIndexes.indexes[].key", "missing"),
-		errorCode(surface.FamilyIndexOption, "createIndexes.indexes[].name", "missing"),
-		errorCode(surface.FamilyIndexKey, "createIndexes.indexes[].key", "empty key pattern"),
-		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].sparse", "index option"),
-		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "index option"),
-		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].collation", "index option"),
-		failLoud(surface.FamilyIndexOption, "createIndexes.indexes[].expireAfterSeconds", "index option"),
-		failLoud(surface.FamilyIndexKey, "text", "external text engine"),
-	)
-	return append([]surface.Guarantee(nil), rows...)
-}
-
-func cursorReplyParity(family surface.Family, name, region string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: family, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareByteExact,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCursorReply,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceCursorBatch},
-	}
-}
-
-func createCommandReplyParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "target states byte-exact ok reply",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareByteExact,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceCreateCommandReply,
-			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
-		},
-	}
-}
-
-func dropCommandReplyParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "target states ns/nIndexesWas reply and empty post-state",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareByteExact,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceDropCommandReply,
-			Cases:  []surface.EvidenceCase{surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs},
-		},
-	}
-}
-
-func dropDatabaseOutcomeParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "database states command outcome and empty seeded collections",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareCommandOutcome,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceDropDatabaseOutcome,
-			Cases: []surface.EvidenceCase{
-				surface.EvidenceCaseDropDatabaseSingleCollection,
-				surface.EvidenceCaseDropDatabaseMultipleCollections,
-				surface.EvidenceCaseDropDatabaseAbsent,
-				surface.EvidenceCaseDropDatabaseRedrop,
-			},
-		},
-	}
-}
-
-func lenientCommandOutcomeParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "unknown top-level field tolerated",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareCommandOutcome,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceLenientCommandOutcome},
-	}
-}
-
-func listCollectionsReplyParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "full/nameOnly/filter collection name set",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareLogicalSet,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCursorReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceListCollectionsReply,
-			Cases: []surface.EvidenceCase{
-				surface.EvidenceCaseListCollectionsFull,
-				surface.EvidenceCaseListCollectionsNameOnly,
-				surface.EvidenceCaseListCollectionsNameFilter,
-				surface.EvidenceCaseListCollectionsNameFilterNoMatch,
-			},
-		},
-	}
-}
-
-func listDatabasesOutcomeParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "nameOnly/full command outcome and required/absent name membership",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareCommandOutcome,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceListDatabasesOutcome,
-			Cases: []surface.EvidenceCase{
-				surface.EvidenceCaseListDatabasesNameOnly,
-				surface.EvidenceCaseListDatabasesFull,
-			},
-		},
-	}
-}
-
-func renameCommandReplyParity() surface.Guarantee {
-	return surface.Guarantee{
-		Region:      "state matrix ok/code reply and byte-exact post-state",
-		Expectation: surface.ExpectationParity,
-		Compare:     surface.CompareByteExact,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandReply,
-		Evidence: surface.Evidence{
-			Runner: surface.EvidenceRenameCommandReply,
-			Cases:  []surface.EvidenceCase{surface.EvidenceCaseRenameStateMatrix},
-		},
-	}
-}
-
-func errorCode(family surface.Family, name, region string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: family, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationError,
-		Compare:     surface.CompareErrorCode,
-		Oracle:      surface.OracleStandaloneRejects,
-		Placement:   surface.PlacementCommandError,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceCommandError},
-	}
-}
-
-func failLoud(family surface.Family, name, region string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: family, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationFailLoud,
-		Compare:     surface.CompareOracleOKMonckoUnsupported,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandError,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
-	}
+	rows := catalogue.Commands().Guarantees()
+	return append(rows, catalogue.CommandOptionGuarantees()...)
 }
 
 // Handle is the wire.HandlerFunc: it renders one request to a reply document. Command failures are
@@ -473,10 +239,23 @@ func (d *Dispatcher) Handle(req *wire.Request) (bson.Raw, error) {
 	return raw, nil
 }
 
+// dispatch is the three-way spine decision (docs/design/surface.md §6): a bound command runs; a
+// declared-but-unbound command (recognized, not implemented) returns the loud CommandNotSupported (115);
+// an undeclared name returns CommandNotFound. Both errors echo the ORIGINAL-case command name, because
+// mongod echoes the case the client sent — so dispatch resolves on the lower-cased lookup key but builds
+// the error from req.Command. It cannot use Registry.Dispatch, whose unknown/unimplemented funcs only see
+// the lower-cased key. Routing through the Bound guard rather than Entry().Exec is load-bearing:
+// Entry() returns ok=true for a declared-but-unbound atom with a nil Exec, so calling it directly would be
+// a nil-handler panic instead of the loud 115 the trichotomy requires. Every command is currently bound,
+// so the unbound branch is forward-correct but unreached.
 func (d *Dispatcher) dispatch(req *wire.Request) (bson.D, error) {
-	entry, ok := commandRegistry.Entry(strings.ToLower(req.Command))
+	name := strings.ToLower(req.Command)
+	entry, ok := commandRegistry.Entry(name)
 	if !ok {
 		return nil, mongoerr.CommandNotFound(req.Command)
+	}
+	if !commandRegistry.Bound(name) {
+		return nil, mongoerr.CommandNotSupported(req.Command)
 	}
 	return entry.Exec(d, req)
 }

@@ -3,7 +3,10 @@
 // tests attach evidence to the same rows.
 package surface
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Family identifies the production surface family an atom belongs to. The same spelling can have
 // different semantics in different families, such as expr:$sum vs a group accumulator $sum.
@@ -385,6 +388,21 @@ type Guarantee struct {
 
 // Key returns the stable row key. Rows are unique by atom+region.
 func (g Guarantee) Key() string { return g.Atom.Key() + "\x00" + g.Region }
+
+// Equal reports whether two guarantee rows are identical in every field. Guarantee is not comparable with
+// == because Evidence.Cases is a slice; the comparable fields use == and the case list uses slices.Equal
+// (which, unlike a deep compare, treats a nil and an empty case list as equal).
+func (g Guarantee) Equal(o Guarantee) bool {
+	return g.Atom == o.Atom &&
+		g.Region == o.Region &&
+		g.Expectation == o.Expectation &&
+		g.Compare == o.Compare &&
+		g.Oracle == o.Oracle &&
+		g.Placement == o.Placement &&
+		g.Issue == o.Issue &&
+		g.Evidence.Runner == o.Evidence.Runner &&
+		slices.Equal(g.Evidence.Cases, o.Evidence.Cases)
+}
 
 // Entry is one named production surface entry with its family-typed executable payload. Exec is opaque to
 // this package; owning family packages dispatch and call it with their own concrete type.

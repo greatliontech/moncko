@@ -154,6 +154,53 @@ func TestEnumValidity(t *testing.T) {
 	}
 }
 
+func TestGuaranteeEqual(t *testing.T) {
+	base := Guarantee{
+		Atom:        Atom{Family: FamilyOption, Name: "find.batchSize"},
+		Region:      "negative",
+		Expectation: ExpectationError,
+		Compare:     CompareErrorCode,
+		Oracle:      OracleStandaloneRejects,
+		Placement:   PlacementCommandError,
+		Evidence:    Evidence{Runner: EvidenceCommandError},
+	}
+	withCases := func(g Guarantee, cs ...EvidenceCase) Guarantee {
+		g.Evidence.Cases = cs
+		return g
+	}
+
+	if !base.Equal(base) {
+		t.Fatal("a row is not equal to itself")
+	}
+	// nil vs empty case list compare equal.
+	if !withCases(base).Equal(withCases(base, []EvidenceCase{}...)) {
+		t.Fatal("nil and empty case lists should compare equal")
+	}
+	// Same cases in the same order compare equal.
+	a := withCases(base, EvidenceCaseAbsent, EvidenceCaseEmpty)
+	if !a.Equal(withCases(base, EvidenceCaseAbsent, EvidenceCaseEmpty)) {
+		t.Fatal("identical case lists should compare equal")
+	}
+
+	// Each field difference is detected.
+	for name, mutate := range map[string]func(Guarantee) Guarantee{
+		"atom name":   func(g Guarantee) Guarantee { g.Atom.Name = "find.skip"; return g },
+		"atom family": func(g Guarantee) Guarantee { g.Atom.Family = FamilyCommand; return g },
+		"region":      func(g Guarantee) Guarantee { g.Region = "non-numeric"; return g },
+		"expectation": func(g Guarantee) Guarantee { g.Expectation = ExpectationParity; return g },
+		"compare":     func(g Guarantee) Guarantee { g.Compare = CompareByteExact; return g },
+		"oracle":      func(g Guarantee) Guarantee { g.Oracle = OracleStandaloneOK; return g },
+		"placement":   func(g Guarantee) Guarantee { g.Placement = PlacementCursorReply; return g },
+		"issue":       func(g Guarantee) Guarantee { g.Issue = "docs/issues/x.md"; return g },
+		"runner":      func(g Guarantee) Guarantee { g.Evidence.Runner = EvidenceFailLoud; return g },
+		"cases":       func(g Guarantee) Guarantee { g.Evidence.Cases = []EvidenceCase{EvidenceCaseAbsent}; return g },
+	} {
+		if base.Equal(mutate(base)) {
+			t.Errorf("%s difference not detected by Equal", name)
+		}
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }

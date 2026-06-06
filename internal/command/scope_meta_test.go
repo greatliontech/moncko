@@ -6,8 +6,12 @@ import (
 )
 
 func TestSourceDerivedCommandFieldSets(t *testing.T) {
-	// Source-derived from MongoDB 8.0.23 IDL: generic_argument.idl, find_command.idl,
-	// aggregate_command.idl, count_command.idl, getmore_command.idl, and write_ops.idl.
+	// The want lists are source-derived from MongoDB 8.0.23 IDL: generic_argument.idl, find_command.idl,
+	// aggregate_command.idl, count_command.idl, getmore_command.idl, and write_ops.idl. The per-command
+	// field sets are derived from the command spine (catalogue.CommandMeta.FieldNames, via commandMetas);
+	// this test pins that single source to the authoritative IDL. genericArgs and the nested statement
+	// field sets stay command-local value-validation (docs/design/surface.md §13.4), so they are checked
+	// against their own vars.
 	for _, tc := range []struct {
 		name string
 		got  fieldSet
@@ -22,7 +26,7 @@ func TestSourceDerivedCommandFieldSets(t *testing.T) {
 			"usesDefaultMaxTimeMS", "$configTime", "$topologyTime", "txnRetryCounter", "mayBypassWriteBlocking",
 			"expectPrefix", "requestGossipRoutingCache", "startOrContinueTransaction",
 		}},
-		{"find", findFields, []string{
+		{"find", commandFieldSet("find"), []string{
 			"filter", "projection", "sort", "hint", "querySettings", "collation", "skip", "limit",
 			"batchSize", "singleBatch", "allowDiskUse", "min", "max", "returnKey", "showRecordId",
 			"$queryOptions", "tailable", "oplogReplay", "noCursorTimeout", "awaitData", "allowPartialResults",
@@ -30,18 +34,18 @@ func TestSourceDerivedCommandFieldSets(t *testing.T) {
 			"readConcern", "$_startAt", "runtimeConstants", "collectionUUID", "encryptionInformation",
 			"mirrored", "sampleId", "includeQueryStatsMetrics",
 		}},
-		{"getMore", getMoreFields, []string{"collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics"}},
-		{"count", countFields, []string{"query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId"}},
-		{"aggregate", aggregateFields, []string{
+		{"getMore", commandFieldSet("getmore"), []string{"collection", "batchSize", "maxTimeMS", "term", "lastKnownCommittedOpTime", "includeQueryStatsMetrics"}},
+		{"count", commandFieldSet("count"), []string{"query", "limit", "skip", "hint", "collation", "fields", "encryptionInformation", "mirrored", "sampleId"}},
+		{"aggregate", commandFieldSet("aggregate"), []string{
 			"pipeline", "cursor", "explain", "allowDiskUse", "bypassDocumentValidation", "readConcern",
 			"collation", "hint", "let", "needsMerge", "fromMongos", "fromRouter", "$queryOptions",
 			"collectionUUID", "encryptionInformation", "isMapReduceCommand", "requestResumeToken",
 			"useNewUpsert", "includeQueryStatsMetrics",
 		}},
-		{"insert", insertFields, []string{"documents", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
-		{"update", updateFields, []string{"updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
-		{"delete", deleteFields, []string{"deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
-		{"findAndModify", findAndModifyFields, []string{
+		{"insert", commandFieldSet("insert"), []string{"documents", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
+		{"update", commandFieldSet("update"), []string{"updates", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
+		{"delete", commandFieldSet("delete"), []string{"deletes", "let", "runtimeConstants", "bypassDocumentValidation", "ordered", "stmtIds", "isTimeseriesNamespace", "collectionUUID", "encryptionInformation", "bypassEmptyTsReplacement"}},
+		{"findAndModify", commandFieldSet("findandmodify"), []string{
 			"query", "sort", "remove", "update", "new", "upsert", "fields", "arrayFilters",
 			"bypassDocumentValidation", "collation", "hint", "let", "runtimeConstants", "encryptionInformation",
 			"sampleId", "bypassEmptyTsReplacement", "stmtId", "collectionUUID",
@@ -52,6 +56,17 @@ func TestSourceDerivedCommandFieldSets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertSourceFieldSet(t, tc.got, tc.want)
 		})
+	}
+}
+
+// TestCommandsFullyBound is the migration invariant that every command declared on the spine has a bound
+// handler — a recognized command never silently degrades to the unimplemented (loud 115) branch
+// (docs/design/surface.md §3; the "all commands stay bound" rule). The reverse direction (a handler naming
+// an atom the spine does not declare) is enforced by surface.Bind, which panics at commandRegistry
+// construction (package init), so the package would fail to load rather than reach this test.
+func TestCommandsFullyBound(t *testing.T) {
+	if unbound := commandRegistry.Unbound(); len(unbound) > 0 {
+		t.Fatalf("commands declared on the spine but not bound to a handler: %v", unbound)
 	}
 }
 

@@ -264,7 +264,8 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
   three-way `Dispatch`); keep the old `NewRegistry` path compiling beside it during the move. (§11.1)
 - [x] Migrate **stages**: `stageSpecs` names/constraints/guarantee rows → catalogue; pipeline keeps only
   the parser bindings; retire `implemented bool` / `knownStage` / `implementedStage` / `stageMap`. (§11.2)
-- [ ] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3)
+- [x] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3) — command
+  landed via the §13 full collapse; see "Command migration — landed" below.
 - [ ] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
   the ~12 `*PayloadsMatchDeclaredSurfaceRows` clones into one generic `runner[P]` driver; add the
   completeness meta-test surfacing the declared-but-unbound backlog. (§11.4)
@@ -273,54 +274,39 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
   this issue doc and its index entry.
 
-## Command migration — working notes (handoff)
+## Command migration — landed
 
-State: §11.1–§11.4 stages/query/expr are landed. The command-option **full-collapse** redesign
-(`docs/design/surface.md` §13) is the active work. Foundation done: `surface.CommandMeta`/`OptionDecl`/
-`OptionContract`/`OptionGroup` + `FieldNames`/`Unsupported`/`Rows(prefix)` (commit `feat(surface):
-structured command-option vocabulary + derivation (§13)`), unit-tested, not yet consumed. `command` and
-`catalogue/command.go` are at HEAD (the earlier draft was reverted for the redesign).
+The command family migrated via the `docs/design/surface.md` §13 full collapse. `internal/catalogue/
+command.go` is now the single source: each command's `AtomDecl` carries its command-atom guarantee rows
+(reply parity, lenient fail-loud, the strict "unknown top-level field" / "missing collection" errorCode
+rows), and its `CommandMeta` carries the option tree. `internal/command` derives `validateFields` /
+`rejectUnsupportedCommandOptions` from it, binds handlers via `surface.Bind(catalogue.Commands(), …)`, and
+dispatches through the §6 three-way `Bound` guard; the per-command `fieldSet`s, `unsupportedCommandOptions`,
+`createOptions`, and the option/command guarantee helpers are gone. `SurfaceGuarantees()` is
+`Commands().Guarantees()` ∪ `CommandOptionGuarantees()`.
 
-Remaining, in order (read `surface.md` §13 + §13.7 first):
+Two design points settled here (now recorded in `surface.md` §13.2/§13.3, where the rationale lives):
 
-1. **Author `internal/catalogue/command.go`** — for each command: its `AtomDecl` (FamilyCommand) with
-   the command-atom guarantees (reply-parity, lenient fail-loud, the `errorCode` "unknown top-level
-   field" / "missing collection" rows) **declared directly on the atom**; and its `CommandMeta` (option
-   tree). Plus the 2 direct irregular rows: `find.min+max` (FamilyOption fail-loud, "indexed bounds")
-   and `text` (FamilyIndexKey fail-loud, "external text engine"). Expose `Commands()` (FamilyCatalogue),
-   `CommandMetas()` (or per-command accessors), and `CommandOptionGuarantees()` (= every command's
-   `meta.Rows(displayName)` ∪ the 2 irregulars).
-2. **Exact-equality net** — a `command` test (it sees both sides): for every command, derived field set
-   (`meta.FieldNames`) == today's `fieldSet`; derived unsupported (`meta.Unsupported`) == today's
-   `unsupportedCommandOptions[cmd]`; derived option rows == today's `SurfaceGuarantees()` option rows.
-   Exact, both directions. **Author against this failing test until green** — it pins every nuance.
-3. **Cut `command` over** — delete the `fieldSet`s + `unsupportedCommandOptions` + the option/command
-   guarantee helpers; build `validateFields`/`rejectUnsupportedCommandOptions` from the derived sets;
-   `commandRegistry = surface.Bind(catalogue.Commands(), commandHandlers())`; `SurfaceGuarantees()` =
-   `Commands().Guarantees()` ∪ `CommandOptionGuarantees()`. Replace `dispatch`'s `Entry().Exec` with the
-   **three-way Bound guard** (Entry → `!ok` CommandNotFound(req.Command); `!Bound` CommandNotSupported(
-   req.Command); else Exec) — original-case errors, no nil-handler panic.
-4. **Close `command-dispatch-unbound-exec`** (chunk close-out): the Bound guard resolves it — promote the
-   rationale into the dispatch comment, delete the issue + its README row.
+- **The option trichotomy.** `Loud` conflated two of the three states; an option is now exactly one of
+  accepted / opted-partial (`Loud`, proven loud-fail + row) / unimplemented (`Unimplemented`, loud-fail
+  with no proven row — the backlog) / generic. `Unsupported()` derives from both loud states, `Rows()`
+  from `Loud` only, and `CommandMeta.Validate()` enforces the dispositions pairwise-exclusive.
+- **`create` unified.** Its ad-hoc `createOptions` loud-fail folded into the one derived mechanism (clean
+  break: the loud-fail message dropped its quotes to match every other command — the fail-loud contract is
+  code `115` + oracle-OK, which the differential compares, not the message text).
 
-Triage at command.1: `command-dispatch-unbound-exec` folds here (step 4). `tailable-awaitdata-cursors`
-stays deferred (condition "tailable/awaitData cursor semantics" is not met by this chunk); its
-`getMore.maxTimeMS` "non-awaitData cursor" row migrates as an `errorCode` option contract.
+`command-dispatch-unbound-exec` is **closed**: the §6 three-way `Bound` guard (a recognized-but-unbound
+command returns a loud `CommandNotSupported` echoing the original-case name, never a nil-handler panic)
+resolves it; its rationale is promoted into the `command.dispatch` comment. `tailable-awaitdata-cursors`
+remains deferred — its condition ("tailable / awaitData cursor semantics") is not met by this work;
+`find.tailable`/`awaitData` are modeled as `Unimplemented` options and `getMore.maxTimeMS` "non-awaitData
+cursor" rides as an `errorCode` option contract.
 
-Gotchas the net enforces, but worth knowing up front:
-- **All commands stay bound.** Unimplemented commands keep their `CommandNotSupported` handlers
-  (`unimplemented.go`); do NOT convert them to declared-unbound (it would drop the lenient generic-arg
-  validation and change the error case). The Bound guard is forward-correct, currently always-true.
-- **Option-row prefixes use the DISPLAY command name** (`findAndModify`, `getMore`, `buildInfo`,
-  `createIndexes`), not the lower-cased wire name. The command `AtomDecl`/dispatch uses the wire name.
-- **Family by position**: top-level → `FamilyOption`; `aggregate.cursor` sub-doc group → `FamilyOption`;
-  `update.updates[]`/`delete.deletes[]` → `FamilyNestedOption`; `createIndexes.indexes[]` →
-  `FamilyIndexOption`, with the `key` "empty key pattern" contract overridden to `FamilyIndexKey`.
-- **Generic args** stay one shared set (`genericArgs` in `validate.go`); `maxTimeMS` per-command
-  contracts (`find.maxTimeMS`, `ping.maxTimeMS`, `hello.maxTimeMS`, `buildInfo.maxTimeMS`) are
-  `OptionDecl{Generic:true, Contracts:…}` — contract rows without a field-set entry.
-- Author per command-group with a fresh-eyes review before committing (likely 2 commits: catalogue
-  authoring + net, then command cut-over + issue close-out).
+Migration proof: a temporary exact-equality net asserted the derived field sets / unsupported sets / rows
+were byte-identical to the old hand-lists (both directions, every command) before the cut-over deleted
+them; it retired once the hand-lists were gone. The surviving kept-current pins are `scope_meta_test.go`
+(derived field sets vs the authoritative MongoDB IDL), `TestCommandsFullyBound` (every spine command is
+bound), and the mongotest evidence meta-tests (every derived row has executable evidence).
 
 ## Constraints
 

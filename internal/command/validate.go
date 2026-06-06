@@ -81,18 +81,27 @@ func rejectUnsupportedOptions(body bson.Raw, command string, options ...string) 
 	return nil
 }
 
-var unsupportedCommandOptions = map[string][]string{
-	"aggregate":     {"collation", "explain", "let"},
-	"count":         {"collation"},
-	"delete":        {"let", "runtimeConstants"},
-	"distinct":      {"collation"},
-	"find":          {"collation", "let", "min", "max", "returnKey", "showRecordId", "tailable", "awaitData"},
-	"findAndModify": {"fields", "arrayFilters", "collation", "let", "runtimeConstants"},
-	"update":        {"let", "runtimeConstants"},
+// unsupportedCommandOptions maps each command (lower-cased wire name) to the top-level options it
+// loud-fails — both opted-partial and unimplemented-backlog, since both reject on presence — derived once
+// from the command spine (docs/design/surface.md §13.3). It is the single source the loud-fail validation
+// reads; there is no hand-maintained second copy.
+var unsupportedCommandOptions = deriveUnsupportedCommandOptions()
+
+func deriveUnsupportedCommandOptions() map[string][]string {
+	out := make(map[string][]string, len(commandMetas))
+	for wire, meta := range commandMetas {
+		if u := meta.Unsupported(); len(u) > 0 {
+			out[wire] = u
+		}
+	}
+	return out
 }
 
+// rejectUnsupportedCommandOptions loud-fails the first present unsupported option of command. command is
+// the DISPLAY name (e.g. "findAndModify") used in the error message; the unsupported set is looked up by
+// its lower-cased wire name (the spine key).
 func rejectUnsupportedCommandOptions(body bson.Raw, command string) error {
-	return rejectUnsupportedOptions(body, command, unsupportedCommandOptions[command]...)
+	return rejectUnsupportedOptions(body, command, unsupportedCommandOptions[strings.ToLower(command)]...)
 }
 
 func validateLenientGenericArgs(body bson.Raw) error {

@@ -9,26 +9,15 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// createOptions is the COMPLETE set of collection-defining options the create command accepts in the
-// pinned oracle (mongo r8.0.23 src/mongo/db/commands/create.idl). moncko models none of them yet, so any
-// present makes create loud-fail (unimplemented-loud) — never silently ignored, which would be a
-// silent wrong result. A plain create (none present) makes an empty collection. The list is complete
-// for the pinned 8.0.23 IDL and is re-verified when the oracle digest bumps; `note` is omitted on
-// purpose (informational string, accepted-and-ignored by mongod, so ignoring it is parity).
-var createOptions = []string{
-	"capped", "size", "max", "validator", "validationLevel", "validationAction",
-	"collation", "viewOn", "pipeline", "timeseries", "clusteredIndex", "expireAfterSeconds",
-	"storageEngine", "indexOptionDefaults", "changeStreamPreAndPostImages", "autoIndexId",
-	"idIndex", "temp", "flags", "encryptedFields", "recordIdsReplicated",
-}
-
 // create makes an empty collection. mongod's create is idempotent for matching options, so a plain
-// create of an existing collection is a no-op success; an option moncko cannot model is loud-fail.
+// create of an existing collection is a no-op success; any collection-defining option moncko cannot model
+// loud-fails (recognized-but-unimplemented, never silently ignored — that would be a silent wrong result).
+// The complete set of loud-failing options is the create command's CommandMeta on the spine
+// (internal/catalogue), from which the unsupported list derives; `note` is accepted-and-ignored, as mongod
+// ignores it (parity).
 func (d *Dispatcher) create(req *wire.Request) (bson.D, error) {
-	for _, opt := range createOptions {
-		if present(req.Body, opt) {
-			return nil, mongoerr.Unimplemented("create option '" + opt + "'")
-		}
+	if err := rejectUnsupportedCommandOptions(req.Body, "create"); err != nil {
+		return nil, err
 	}
 	d.store.CreateCollection(nsOf(req.Body, "create"))
 	return bson.D{{Key: "ok", Value: float64(1)}}, nil

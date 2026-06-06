@@ -374,8 +374,8 @@ is independently reviewable (one commit per family or tighter):
    surface is redesigned into structured `CommandMeta` (the single source from which the field set,
    the unsupported-option list, and the option/nested/index guarantee rows all derive), so the
    option/nested-option/index families need no separate mechanism — their atoms are the derived rows.
-   The command-dispatch migration (Bind + the §11.4 three-way `Bound` guard) rides on top and folds
-   `command-dispatch-unbound-exec`.
+   The command-dispatch migration (Bind + the three-way `Bound` guard of §6 — a recognized-but-unbound
+   command returns a loud `CommandNotSupported`, never a nil-handler panic) rides on top.
 4. **`mongotest` selects from the spine; runner contracts hoist to it** — promote each runner's
    row-shape to `surface.RunnerDef`, beside the `allowsCase` case domain the spine already owns (§8.1);
    the production helpers build rows from it and the per-runner `isXSurface` predicates delete. Collapse
@@ -455,15 +455,37 @@ with no single source.**
 > set (validation), the unsupported-option list (loud-fail), and the option guarantee rows (contract)
 > all **derive** from that single declaration.
 
+An own option is in exactly one of the **same trichotomy states** the atom dispatch carries (§6) — an
+option is an input-region of its command (§3.1), so the per-`(atom,region)` trichotomy applies per option:
+
+| Option state | Atom analog (§6) | In field set? | Unsupported (loud)? | Row? | Encoding |
+|---|---|---|---|---|---|
+| accepted / parity | bound | yes | no | no | `{Name}` |
+| **opted-partial** (proven loud-fail) | declared + fail-loud contract | yes | yes | **yes** | `{Name, Loud:"region"}` |
+| **unimplemented** (loud, en-route backlog) | declared-but-unbound (loud `115`) | yes | yes | **no** | `{Name, Unimplemented:true}` |
+| unknown | undeclared | no | — (`40415`) | no | absent |
+| generic arg | — | no | no | (contracts only) | `{Name, Generic:true}` |
+
+`Loud`, `Unimplemented`, and `Generic` are pairwise exclusive, and `Contracts`/`Group` (reachable
+sub-structure) attach only to a reachable option — an accepted own field or, for `Contracts`, a generic
+arg — never to a loud-failing option, which is rejected wholesale on presence (all enforced by
+`CommandMeta.Validate`). The **unimplemented** state is the load-bearing addition: moncko loud-fails many recognized options it has not
+proven against the oracle (`find.tailable`, `update.runtimeConstants`, most `create` options), exactly as a
+declared-but-unbound atom loud-fails `115`. Modeling it as opted-partial would falsely claim a proven
+contract; omitting it would silently accept the option (a wrong result). The unsupported-option list
+therefore derives from **both** loud states; only the proven (opted-partial) subset additionally carries a
+row.
+
 ```go
 // internal/surface — vocabulary (internal/surface/options.go)
 type CommandMeta struct{ Options []OptionDecl }
 type OptionDecl struct {
-    Name      string           // the field name (e.g. "collation")
-    Loud      string           // != "" → unimplemented-loud own field; this is the fail-loud region
-    Generic   bool             // a generic arg (shared set): carries Contracts but is NOT a field-set entry
-    Contracts []OptionContract // errorCode / cursor-parity rows on this option
-    Group     *OptionGroup     // nested sub-options (updates[], indexes[], aggregate.cursor)
+    Name          string           // the field name (e.g. "collation")
+    Loud          string           // opted-partial: != "" → loud own field WITH a proven fail-loud row (the region)
+    Unimplemented bool             // unimplemented backlog: loud own field with NO row (en route to parity)
+    Generic       bool             // a generic arg (shared set): carries Contracts but is NOT a field-set entry
+    Contracts     []OptionContract // errorCode / cursor-parity rows on this option
+    Group         *OptionGroup     // nested sub-options (updates[], indexes[], aggregate.cursor)
 }
 type OptionContract struct {
     Kind   OptionContractKind  // OptionErrorCode | OptionCursorParity
@@ -492,12 +514,15 @@ From a command's `CommandMeta`, `internal/command` derives — no second hand-li
 - **the field set** (`validateFields`, `CommandMeta.FieldNames`) — the own (non-`Generic`) `Options`
   names (∪ the shared generic args, §13.5);
 - **the unsupported-option list** (`rejectUnsupportedCommandOptions`, `CommandMeta.Unsupported`) — the
-  `Options` with `Loud != ""`;
+  `Options` that loud-fail: both opted-partial (`Loud != ""`) and unimplemented-backlog
+  (`Unimplemented`). This is the single loud-fail mechanism — the ad-hoc per-command lists it replaces
+  (`unsupportedCommandOptions`, `create`'s `createOptions`) are deleted;
 - **the guarantee rows** (`CommandMeta.Rows`) — a `failLoud(FamilyOption, "cmd.opt", Loud)` for each
-  `Loud` option; an `errorCode`/`cursorParity` row for each option `Contract` (family from the enclosing
-  group, or the contract's `Family` override); and nested rows for each `Group` (with its `Family` and
-  `Path`). The command-atom `errorCode` rows (strict "unknown top-level field", "missing collection")
-  are declared on the command `AtomDecl`, not derived here (§13.2).
+  `Loud` (opted-partial) option *only* (an `Unimplemented` option carries no row); an
+  `errorCode`/`cursorParity` row for each option `Contract` (family from the enclosing group, or the
+  contract's `Family` override); and nested rows for each `Group` (with its `Family` and `Path`). The
+  command-atom `errorCode` rows (strict "unknown top-level field", "missing collection") are declared on
+  the command `AtomDecl`, not derived here (§13.2).
 
 The `find.collation` example collapses to a single line:
 `{Name:"collation", Loud:"simple collation"}` — and the field set, the loud-fail, and the row all fall
@@ -547,8 +572,9 @@ Replaces the command step of §11.3:
    derived field set == today's `fieldSet`, the derived unsupported set == `unsupportedCommandOptions`,
    and the derived rows == today's `SurfaceGuarantees()` command/option/index rows (exact, both ways).
 3. `command` consumes the derived field set / unsupported set (deleting the hand-lists) and binds the
-   command handlers via `surface.Bind(catalogue.Commands(), …)` with the §11.4 three-way dispatch (the
-   `Bound` guard that folds `command-dispatch-unbound-exec`).
+   command handlers via `surface.Bind(catalogue.Commands(), …)` with the §6 three-way dispatch `Bound`
+   guard (a recognized-but-unbound command returns a loud `CommandNotSupported` echoing the original-case
+   name, never a nil-handler panic).
 4. `SurfaceGuarantees()` returns the derived rows; mongotest selection is unchanged (same keys).
 
 Build the model + derivation first behind the existing meta-tests; migrate commands against the
