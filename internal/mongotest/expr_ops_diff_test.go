@@ -637,66 +637,10 @@ func genFieldArg(t *rapid.T) any {
 	}
 }
 
-// TestDiffGetSetFieldRapid: $getField (literal field read; field may be dynamic, 3041704 if non-string;
-// input missing→missing/null→null/non-object→missing), $setField (constant-string field set/append,
-// $$REMOVE removes, input nullish→null/non-object→4161105, field validation 4161106-4161108), and
-// $unsetField must agree with the oracle byte-for-byte (value/document + error code). $setField output
-// preserves field order (in-place update, append, remove), so the comparison is byte-exact.
-func TestDiffGetSetFieldRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			sub := value.NewDocument()
-			for _, k := range []string{"a", "b", "c"} {
-				if rapid.IntRange(0, 3).Draw(t, "sp_"+k) != 0 {
-					sub.Set(k, genValue(1).Draw(t, "sv_"+k))
-				}
-			}
-			d.Set("dd", sub)
-			d.Set("fn", value.Str(rapid.SampledFrom([]string{"a", "b", "c", "z"}).Draw(t, "fn")))
-			x := genValue(0).Draw(t, "x") // a scalar (used as a non-object input / a set value)
-			if ts, ok := x.(value.Timestamp); ok && ts.T == 0 && ts.I == 0 {
-				x = value.Timestamp{T: 0, I: 1} // top-level Timestamp(0,0) is server-generated payload.
-			}
-			d.Set("x", x)
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		input := rapid.SampledFrom([]any{"$dd", nil, "$nope", "$x", "$$ROOT"}).Draw(t, "inp")
-		var expr any
-		switch rapid.SampledFrom([]string{"$getField", "$setField", "$unsetField"}).Draw(t, "fop") {
-		case "$getField":
-			if rapid.Bool().Draw(t, "shorthand") {
-				expr = bD(bE("$getField", genFieldArg(t)))
-			} else {
-				expr = bD(bE("$getField", bD(bE("field", genFieldArg(t)), bE("input", input))))
-			}
-		case "$setField":
-			val := rapid.SampledFrom([]any{int32(9), "hello", "$$REMOVE", "$x", "$dd", nil}).Draw(t, "sval")
-			expr = bD(bE("$setField", bD(bE("field", genFieldArg(t)), bE("input", input), bE("value", val))))
-		default:
-			expr = bD(bE("$unsetField", bD(bE("field", genFieldArg(t)), bE("input", input))))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The field-access operators ($getField/$setField/$unsetField) are driven per region from the spine by
+// TestDiffGetSetFieldRegions (docs/design/surface.md §11.5): the single byteExact "object" region.
+// genGetSetFieldDoc / genGetSetFieldSpec (expr_getsetfield_regions_diff_test.go) are its bound corpus + spec
+// generators; genFieldArg above is their shared 'field' operand generator.
 
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 

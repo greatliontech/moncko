@@ -57,9 +57,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$mergeObjects"),
 		exprAtom("$objectToArray"),
 		exprAtom("$arrayToObject"),
-		exprAtom("$getField"),
-		exprAtom("$setField"),
-		exprAtom("$unsetField"),
 		exprAtom("$dateToParts"),
 		exprAtom("$dateFromParts"),
 		exprAtom("$dateAdd"),
@@ -145,6 +142,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range regexAtoms {
 		decls = append(decls, exprAtom(name, RegexPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range getSetFieldAtoms {
+		decls = append(decls, exprAtom(name, GetSetFieldPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -586,6 +586,33 @@ func RegexPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(regexAtoms))
 	for _, n := range regexAtoms {
 		m[n] = stringLogicalPartition()
+	}
+	return m
+}
+
+// getSetFieldAtoms are the field-access operators ($getField reads a literal-named field, $setField
+// sets/appends/removes one, $unsetField removes one) — each a single byteExact "object" region claiming
+// anyTypeKinds: the success holds for an object/document input (byte-exact: $setField preserves field
+// order — in-place update, append, remove), while a nullish input yields null and any non-object input
+// (a number of any kind, a string, a date, …) yields missing ($getField) or rejects (4161105, $setField) —
+// all riding free through the outcome-aware compareResults. The corpus input spans every BSON kind (a scalar
+// "$x" drawn from genValue, an object "$dd"/"$$ROOT", null, a missing path), so the region claims all six
+// kinds. Field-arg validation (3041704/4161106-4161108) also rides free.
+var getSetFieldAtoms = []string{"$getField", "$setField", "$unsetField"}
+
+// getSetFieldPartition is the input-space partition for the field-access operators: one byteExact "object"
+// region.
+func getSetFieldPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("object", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// GetSetFieldPartitions maps each field-access atom to its byteExact "object" partition (§3.1, §11.5).
+func GetSetFieldPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(getSetFieldAtoms))
+	for _, n := range getSetFieldAtoms {
+		m[n] = getSetFieldPartition()
 	}
 	return m
 }
