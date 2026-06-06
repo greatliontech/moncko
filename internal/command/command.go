@@ -262,6 +262,8 @@ func SurfaceGuarantees() []surface.Guarantee {
 		errorCode(surface.FamilyOption, "aggregate.cursor.notAField", "unknown field"),
 		errorCode(surface.FamilyOption, "aggregate.cursor.batchSize", "negative"),
 		errorCode(surface.FamilyOption, "count.skip", "negative"),
+		errorCode(surface.FamilyOption, "count.hint", "unknown index"),
+		errorCode(surface.FamilyOption, "findAndModify.hint", "unknown index"),
 		errorCode(surface.FamilyOption, "getMore.batchSize", "negative"),
 		errorCode(surface.FamilyOption, "getMore.maxTimeMS", "non-awaitData cursor"),
 		errorCode(surface.FamilyNestedOption, "update.updates[].notAField", "unknown field"),

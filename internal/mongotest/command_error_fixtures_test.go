@@ -123,6 +123,12 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "count skip negative", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("count", coll), bE("skip", int32(-1)))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "count.skip", "negative"}}},
+	{name: "count hint unknown index", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("count", coll), bE("query", bD()), bE("hint", "nope"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "count.hint", "unknown index"}}},
+	{name: "findAndModify hint unknown index", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", "nope"))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "findAndModify.hint", "unknown index"}}},
 	{name: "getMore batchSize negative", setup: commandErrorSetupCursor, getMoreCmd: func(coll string, id int64) bson.D {
 		return bD(bE("getMore", id), bE("collection", coll), bE("batchSize", int32(-1)))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "getMore.batchSize", "negative"}}},
