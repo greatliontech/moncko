@@ -1018,8 +1018,7 @@ func TestDiffOut(t *testing.T) {
 // whenMatched pipeline with $$new/let, non-_id on fields backed by unique indexes, whenMatched:fail
 // (duplicate-key) and whenNotMatched:fail (13113), the string-into shorthand, and the validation surface
 // (into 51178/5786800/5786801/40414; on 51186/51134/51187/31465; missing on-index 51183; whenMatched
-// 51191 + BadValue enum; whenNotMatched BadValue enum; let 51199 / 51273; the fail/discard combo 51189;
-// not-last 40601). ---
+// 51191 + BadValue enum; whenNotMatched BadValue enum; let 51199 / 51273; the fail/discard combo 51189). ---
 
 func TestDiffMerge(t *testing.T) {
 	b := dialBackends(t)
@@ -1242,12 +1241,6 @@ func TestDiffMerge(t *testing.T) {
 				errCase(t, nil, nil, func(_, _ string) bson.D { return bD(bE("$merge", c.merge)) })
 			})
 		}
-	})
-	t.Run("not-last", func(t *testing.T) { // $merge must be the final stage → 40601
-		src := freshColl()
-		defer dropColl(b, src)
-		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{bD(bE("$merge", "t")), bD(bE("$match", bD()))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
 	})
 }
 

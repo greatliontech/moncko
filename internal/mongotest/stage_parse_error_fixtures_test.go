@@ -33,6 +33,7 @@ var stageParseErrorFixtures = []stageParseErrorFixture{
 	{name: "out non-string non-object spec", pipeline: bson.A{bD(bE("$out", int32(5)))}, evidenceCase: surface.EvidenceCaseOutSpecType, expectedCode: mongoerr.CodeOutSpecType, evidence: []surfaceRef{{surface.FamilyStage, "$out", "non-string/non-object spec"}}},
 	{name: "out object missing db", pipeline: bson.A{bD(bE("$out", bD(bE("coll", "x"))))}, evidenceCase: surface.EvidenceCaseOutObjectMissingDB, expectedCode: mongoerr.CodeIDLFailedToParse, evidence: []surfaceRef{{surface.FamilyStage, "$out", "object spec missing db"}}},
 	{name: "out object unknown field", pipeline: bson.A{bD(bE("$out", bD(bE("db", "d"), bE("coll", "x"), bE("bad", int32(1)))))}, evidenceCase: surface.EvidenceCaseOutObjectUnknownField, expectedCode: mongoerr.CodeIDLUnknownField, evidence: []surfaceRef{{surface.FamilyStage, "$out", "object spec unknown field"}}},
+	{name: "merge non-final position", pipeline: bson.A{bD(bE("$merge", "t")), bD(bE("$match", bD()))}, evidenceCase: surface.EvidenceCaseMergeNonFinalPosition, expectedCode: mongoerr.CodeStageLastOnly, evidence: []surfaceRef{{surface.FamilyStage, "$merge", "non-final position"}}},
 }
 
 func addStageParseErrorEvidence(m map[string][]string) {

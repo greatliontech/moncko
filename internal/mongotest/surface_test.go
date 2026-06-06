@@ -726,6 +726,8 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 			return mongoerr.CodeIDLFailedToParse, true
 		case surface.EvidenceCaseOutObjectUnknownField:
 			return mongoerr.CodeIDLUnknownField, true
+		case surface.EvidenceCaseMergeNonFinalPosition:
+			return mongoerr.CodeStageLastOnly, true
 		}
 	}
 	return 0, false
