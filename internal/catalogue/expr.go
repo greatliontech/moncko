@@ -176,18 +176,43 @@ func parity(name, region string, cmp surface.Compare) surface.Guarantee {
 	return surface.RowAt(surface.EvidenceExprParity, surface.Atom{Name: name}, region, cmp, surface.PlacementEvalTime)
 }
 
+// numericKinds and decimalKinds are the operand kinds the math regions claim (docs/design/surface.md §3.1).
+var numericKinds = []surface.OperandKind{surface.OperandInt, surface.OperandLong, surface.OperandDouble}
+var decimalKinds = []surface.OperandKind{surface.OperandDecimal}
+
+func exprParityRegion(name string, kinds []surface.OperandKind, cmp surface.Compare) surface.Region {
+	return surface.Region{Name: name, Kinds: kinds, Runner: surface.EvidenceExprParity, Compare: cmp, Placement: surface.PlacementEvalTime}
+}
+
+// exactMathPartition is the input-space partition for the exact unary math operators ($abs/$ceil/$floor/
+// $sqrt): logical-exact on int/long/double (the result may be int or double), byte-exact on decimal
+// (docs/design/surface.md §3.1). The non-numeric (error) and null/missing regions are not yet declared —
+// they land when the per-region generators widen to those kinds (the §11.5 widening pass).
+func exactMathPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("int/long/double", numericKinds, surface.CompareLogicalOrdered),
+		exprParityRegion("decimal", decimalKinds, surface.CompareByteExact),
+	}}
+}
+
+// transcendentalPartition is the partition for the transcendental unary math operators ($exp/$ln/$log10/
+// $log/$pow) and trig: bounded-approx (libm low-bit divergence) on int/long/double; decimal stays fail-loud
+// because ericlagergren is 1 ULP off mongod's Intel-BID (docs/issues/decimal-math-ops.md).
+func transcendentalPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("int/long/double", numericKinds, surface.CompareBoundedDoubleApprox),
+		{Name: "decimal", Kinds: decimalKinds, Runner: surface.EvidenceFailLoud,
+			Compare: surface.CompareOracleOKMonckoUnsupported, Placement: surface.PlacementEvalTime,
+			Issue: "docs/issues/decimal-math-ops.md"},
+	}}
+}
+
 func exactMathGuarantees(name string) []surface.Guarantee {
-	return []surface.Guarantee{
-		parity(name, "int/long/double", surface.CompareLogicalOrdered),
-		parity(name, "decimal", surface.CompareByteExact),
-	}
+	return exactMathPartition().Rows(surface.Atom{Name: name})
 }
 
 func transcendentalGuarantees(name string) []surface.Guarantee {
-	return []surface.Guarantee{
-		parity(name, "int/long/double", surface.CompareBoundedDoubleApprox),
-		failLoudAt(name, "decimal", surface.PlacementEvalTime, "docs/issues/decimal-math-ops.md"),
-	}
+	return transcendentalPartition().Rows(surface.Atom{Name: name})
 }
 
 func trigGuarantees(name string) []surface.Guarantee { return transcendentalGuarantees(name) }
