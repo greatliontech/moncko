@@ -352,10 +352,14 @@ old bundled shape* is incremental and behind the existing meta-tests, family by 
 is independently reviewable (one commit per family or tighter):
 
 1. **`internal/catalogue` skeleton** — the data-only spine types/holders, depending only on `surface`
-   + `mongoerr`. Move the `surface.Registry[T]` builder to a **bind-against-catalogue** form
-   (`catalogue.Family().Bind(name→Exec, unimplementedHandler)`), with the *binding ⊆ definition* panic
-   and the three-way `Dispatch` (§6). Keep the old `NewRegistry` path compiling beside it during the
-   move.
+   + `mongoerr`. Add a **bind-against-catalogue** builder — a generic free function
+   `surface.Bind[T](catalogue.Family(), name→Exec)` (a *method* can't add a type parameter in Go, so
+   the typed binder is a free function); the catalogue carries the unknown-name and unimplemented
+   routing rules, with the *binding ⊆ definition* panic and the three-way `Dispatch` (§6). Keep the old
+   `NewRegistry` path compiling beside it during the move. *(Landed: `surface.FamilyCatalogue` +
+   `surface.Bind` + `Registry.Bound`/`Unbound`, commit `feat(surface): add the definition-spine
+   bind-against-catalogue mechanism`. The `internal/catalogue` content package lands with step 2 to
+   avoid a dead empty package.)*
 2. **Stages first** — migrate `internal/pipeline`: move `stageSpecs` (names + constraints + guarantee
    rows, now as **input-space regions** with their data-predicates or classifier tokens, §3.1) into the
    catalogue; the package keeps only the parser bindings. This retires `implemented bool`,
