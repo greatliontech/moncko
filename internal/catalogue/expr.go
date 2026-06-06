@@ -46,9 +46,6 @@ func exprDecls() []surface.AtomDecl {
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$tsSecond"),
-		exprAtom("$tsIncrement"),
-		exprAtom("$toHashedIndexKey"),
 		exprAtom("$rand"),
 		exprAtom("$expr"),
 		exprAtom("$convert"),
@@ -142,6 +139,12 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range dateToStringAtoms {
 		decls = append(decls, exprAtom(name, DateToStringPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range tsAtoms {
+		decls = append(decls, exprAtom(name, TsPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range hashedAtoms {
+		decls = append(decls, exprAtom(name, HashedPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -733,6 +736,51 @@ func DateToStringPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(dateToStringAtoms))
 	for _, n := range dateToStringAtoms {
 		m[n] = dateToStringPartition()
+	}
+	return m
+}
+
+// tsKinds are the operand kinds $tsSecond/$tsIncrement claim: a Timestamp (byteExact success → a NumberLong,
+// OperandOther), an int or non-timestamp "other" (→ 5687301/5687302), and nullish (→ null). The corpus emits
+// no long/double/decimal — claim what is proven. All ride free through the outcome-aware compareResults.
+var tsKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
+
+// tsAtoms are the Timestamp field extractors ($tsSecond/$tsIncrement) — each a single byteExact "timestamp"
+// region.
+var tsAtoms = []string{"$tsSecond", "$tsIncrement"}
+
+func tsPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("timestamp", tsKinds, surface.CompareByteExact),
+	}}
+}
+
+// TsPartitions maps each Timestamp extractor to its byteExact "timestamp" partition (§3.1, §11.5).
+func TsPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(tsAtoms))
+	for _, n := range tsAtoms {
+		m[n] = tsPartition()
+	}
+	return m
+}
+
+// hashedAtoms is $toHashedIndexKey — a single byteExact "any type" region (anyTypeKinds): it hashes a value
+// of any BSON kind (the corpus roams genValue's full kind range) to a NumberLong (BSONElementHasher::hash64,
+// seed 0); the hash is byte-exact, and a missing operand hashes as null. Both mongod engines (SBE/classic)
+// and moncko's single engine must compute the same value.
+var hashedAtoms = []string{"$toHashedIndexKey"}
+
+func hashedPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("any type", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// HashedPartitions maps $toHashedIndexKey to its byteExact "any type" partition (§3.1, §11.5).
+func HashedPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(hashedAtoms))
+	for _, n := range hashedAtoms {
+		m[n] = hashedPartition()
 	}
 	return m
 }
