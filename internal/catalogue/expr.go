@@ -872,6 +872,14 @@ func unimplementedGuarantees(name string) []surface.Guarantee {
 		return []surface.Guarantee{failLoudAt(name, "accumulator expression spelling", surface.PlacementParseTime, "")}
 	case "$function":
 		return []surface.Guarantee{failLoudAt(name, "javascript runtime", surface.PlacementParseTime, "")}
+	case "$avg", "$min", "$max", "$stdDevPop", "$stdDevSamp", "$median", "$percentile",
+		"$firstN", "$lastN", "$maxN", "$minN":
+		// Accumulators mongod also accepts as aggregation expressions; moncko recognizes the name but binds
+		// no expression parser, so it loud-fails (Unimplemented) while the oracle computes a value — the
+		// EvidenceFailLoud oracle-OK/moncko-unsupported contract (docs/design/surface.md §3.1, §6).
+		return []surface.Guarantee{failLoudAt(name, "accumulator expression spelling", surface.PlacementParseTime, "")}
+	case "$dateFromString":
+		return []surface.Guarantee{failLoudAt(name, "free-form string parse", surface.PlacementParseTime, "docs/issues/datefromstring.md")}
 	default:
 		return nil
 	}

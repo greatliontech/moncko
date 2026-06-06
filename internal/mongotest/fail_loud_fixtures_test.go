@@ -191,6 +191,32 @@ var failLoudOperatorStageFixtures = []failLoudCommandFixture{
 	}, evidence: []surfaceRef{{surface.FamilyStage, "$indexStats", "recognized stage"}}},
 }
 
+// failLoudExprCmd wraps an aggregation-expression document in an aggregate/$project command — the shape that
+// evaluates a single expression and so triggers a recognized-but-unimplemented operator's loud failure.
+func failLoudExprCmd(expr bson.D) func(string) bson.D {
+	return func(coll string) bson.D {
+		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", expr))))}), bE("cursor", bD()))
+	}
+}
+
+// failLoudUnimplementedExprFixtures attribute the recognized-but-unimplemented expr operators that mongod
+// ALSO accepts as aggregation expressions (so the oracle computes a value while moncko loud-fails) — the
+// EvidenceFailLoud oracle-OK/moncko-unsupported contract. Constant args keep the oracle on the success path.
+var failLoudUnimplementedExprFixtures = []failLoudCommandFixture{
+	{name: "expr-avg", cmd: failLoudExprCmd(bD(bE("$avg", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$avg", "accumulator expression spelling"}}},
+	{name: "expr-min", cmd: failLoudExprCmd(bD(bE("$min", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$min", "accumulator expression spelling"}}},
+	{name: "expr-max", cmd: failLoudExprCmd(bD(bE("$max", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$max", "accumulator expression spelling"}}},
+	{name: "expr-stdDevPop", cmd: failLoudExprCmd(bD(bE("$stdDevPop", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$stdDevPop", "accumulator expression spelling"}}},
+	{name: "expr-stdDevSamp", cmd: failLoudExprCmd(bD(bE("$stdDevSamp", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$stdDevSamp", "accumulator expression spelling"}}},
+	{name: "expr-median", cmd: failLoudExprCmd(bD(bE("$median", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$median", "accumulator expression spelling"}}},
+	{name: "expr-percentile", cmd: failLoudExprCmd(bD(bE("$percentile", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("p", bson.A{0.5}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$percentile", "accumulator expression spelling"}}},
+	{name: "expr-firstN", cmd: failLoudExprCmd(bD(bE("$firstN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$firstN", "accumulator expression spelling"}}},
+	{name: "expr-lastN", cmd: failLoudExprCmd(bD(bE("$lastN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$lastN", "accumulator expression spelling"}}},
+	{name: "expr-maxN", cmd: failLoudExprCmd(bD(bE("$maxN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$maxN", "accumulator expression spelling"}}},
+	{name: "expr-minN", cmd: failLoudExprCmd(bD(bE("$minN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$minN", "accumulator expression spelling"}}},
+	{name: "expr-dateFromString", cmd: failLoudExprCmd(bD(bE("$dateFromString", bD(bE("dateString", "2024-01-01T00:00:00Z"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$dateFromString", "free-form string parse"}}},
+}
+
 type failLoudExprFixture struct {
 	name     string
 	expr     bson.D
@@ -247,6 +273,7 @@ func failLoudPayloadsBySurface() map[string][]failLoudPayload {
 	addCommandPayloads(m, failLoudCollectionCommandFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, failLoudExternalEngineFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, failLoudOperatorStageFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudUnimplementedExprFixtures, failLoudSetupSeed)
 	addExprPayloads(m, failLoudDecimalMathFixtures)
 	return m
 }
