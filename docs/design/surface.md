@@ -80,40 +80,54 @@ per-input-region form of all this is §3.1.
 
 ### 3.1 The guarantee is a total function over the input space
 
-The trichotomy is finer than per-atom: it is per-**`(atom, input-region)`**. An atom's input space is
-**partitioned into regions**, and each region declares its own guarantee — `$add` is byte-exact parity
-on decimal/int/long operands, **bounded-approx** parity on double operands (`1 ≈ 1.0000001` — a tiny
-ULP/decimal difference that is *correct*, a documented non-contract, not a divergence), an **error** on
-a non-numeric operand, and (for some atoms) **fail-loud** on a sub-region needing an external engine.
-`Region` therefore graduates from a free-text *label* to a *characterization of a sub-space of inputs*,
-and the regions for an atom **tile** its input space — cover it with **no gaps** and **no overlaps**.
+The trichotomy is finer than per-atom: it is per-**`(atom, input-region)`**. An atom's input space carries
+a guarantee that **varies by region**, and a region graduates from a free-text *label* to **a guarantee of a
+definite strength together with the inputs on which that strength holds** — `$sqrt` is logical-exact parity
+on int/long/double, byte-exact on decimal, **bounded-approx** where only the low result bits diverge, a
+**domain/type error** on a negative or non-numeric operand, **null** on null/missing, and (for some atoms)
+**fail-loud** on a sub-region needing an external engine.
 
-This exposes a smell in the current tests: a rapid generator is **hand-narrowed** so it only emits
-inputs matching one compare mode (the byte-exact generator never emits a double), which hides the
-input→compare mapping *inside the generator* and deliberately avoids the rest of the space. The
-inversion — the same one as the spine itself, one level deeper — is: **the surface declares the full
-input-space partition**; one **broad generator roams the whole domain**; each input is routed to its
-region; the differential applies *that region's* compare mode. "Narrow the generator to fit byteExact"
-becomes "declare double→approx and let the generator roam."
+**Regions are strength-ordered and may overlap — deliberately.** A stronger guarantee (`byteExact`) holds on
+a *narrower* input set than a weaker one (`boundedApprox`); the narrow set is **contained** in the wide one,
+and the overlap is **consistent**, not a conflict, because the stronger guarantee *implies* the weaker
+(byte-exact equality is trivially within tolerance). So an atom declares a **layered set of regions** of
+decreasing strength — each claiming as much of the space as its strength survives — where the **weakest
+region of each concern covers its whole sub-space**, so no input is left unguaranteed. This is **not** a flat
+no-overlap tiling; it is a partial order by strength in which each input's **effective** guarantee is the
+**strongest** region that claims it. (The per-*slot* trichotomy of §3 and the option trichotomy of §13 stay
+clean disjoint partitions — the layering is specific to an input region's guarantee *strength*.)
 
-**The classifier is the third instance of the same pattern.** `region : classifier :: row : runner ::
-atom : Exec`. The spine declares the named region as **definition**, with a data predicate where the
-split is type/structure-based (`operand types ∈ {decimal, int, long}`). The **classifier** — routing a
-concrete input to its region — is the typed attachment: **spine-data** when type-based (a generic
-evaluator reads the predicate), a **function in the test layer** when value-dependent (`a double whose
-low bits diverge`). Same production↔test boundary as `Exec` and runners, same join-by-name.
+This names the smell in the current tests: a rapid generator is **hand-narrowed** to one compare mode (the
+byte-exact generator never emits a double) and the narrowing is **undeclared** — the surface says nothing
+about where byte-exactness ends and approx begins, and the rest of the space is silently avoided. The
+inversion — the same one as the spine, one level deeper — is: **the surface declares the layered regions**,
+**each region carries its own generator and compare**, and the differential **runs them all**; because the
+weakest region of each concern roams its whole sub-space, nothing is avoided. "Narrow the generator to fit
+byteExact" stops being a hidden trick and becomes a **declared `byteExact` region whose generator is then
+widened — a deliberate validation pass — until byte-exactness breaks: that boundary is the region's true
+edge**, and the next-weaker region picks up beyond it.
 
-**"Prove the full input space"** cannot mean enumerating all BSON; it means two meta-properties over
-the broad generator (§8): **no-fallthrough** — every sampled input matches **exactly one** region
-(gaps *and* overlaps fail, rapid-shrunk to a minimal repro) — and **region-coverage** — every declared
-region is hit. Together they pin *generator-range = partition = domain*: the achievable proof that the
-declared regions are a **total** tiling, so no input carries an undeclared guarantee.
+**A region's realization is the third instance of the spine pattern.** `region : generator+compare :: row :
+runner :: atom : Exec`. The spine declares the region as **definition** — its guarantee strength (`compare` /
+`expectation` / `placement`) and the input kinds it claims (data, e.g. `operand kind ∈ {decimal}`). The
+**generator+compare** — emitting inputs in the region and asserting its strength — is the typed attachment in
+the test layer (mongotest), joined to the declared region by name. Same production↔test boundary as `Exec`
+and the runner contracts.
 
-This subsumes the per-slot trichotomy of §3: verified-parity / opted-partial / unimplemented are
-properties of a **region**, and "unsupported" is simply a region whose guarantee is fail-loud or error,
-proven by tiling like any other. The surface is a **total guarantee function over the input space**, and
-tests prove all of it. The only exemption is regions the oracle itself cannot exercise (internal stages
-it rejects) — structural-only + the §8 backlog.
+**"Prove the full input space"** cannot mean enumerating all BSON; it means meta-properties over the regions
+and a broad generator (§8): **coverage** — the regions claim every sampled input (no gaps in the type-domain,
+rapid-shrunk); **consistency** — wherever regions overlap, the stronger guarantee implies the weaker, so no
+input carries contradictory claims; and **region-coverage** — every declared region's generator actually
+fires. The value-level boundary *within* a kind (which decimals are byte-exact) is not a static predicate; it
+is established by the **widening discipline** — push each region's generator as wide as its strength survives.
+Together these pin *regions = layered guarantees that cover the domain*: the achievable proof that no input
+carries an undeclared or contradictory guarantee.
+
+This subsumes the per-slot trichotomy of §3: verified-parity / opted-partial / unimplemented are properties
+of a **region**, and "unsupported" is a region whose guarantee is fail-loud or error, validated like any
+other. The surface is a **total guarantee function over the input space** — a strongest-wins overlay of
+layered regions — and tests prove all of it. The only exemption is regions the oracle itself cannot exercise
+(internal stages it rejects) — structural-only + the §8 backlog.
 
 ## 4. The spine is data-only
 
@@ -210,11 +224,13 @@ The spine is only single-source-of-truth if drift is impossible. The meta-tests 
   surface from the union of family declarations instead asserts each family's bound names are a subset
   of the spine's declared names for that family, and surfaces the *declared-but-unbound* set as the
   live, countable "unimplemented" backlog (§3).
-- **Completeness (input space)** — for each atom the declared regions *tile* its domain: a property
-  test over the broad generator asserts every sampled input matches **exactly one** region (gaps and
-  overlaps both fail, rapid-shrunk — *no-fallthrough*) and every declared region is hit
-  (*region-coverage*). Together these pin generator-range = partition = domain — the achievable form of
-  "prove the full input space" (§3.1).
+- **Completeness (input space)** — for each atom the declared regions are a **layered cover** of its
+  domain (§3.1): a property test over a broad generator asserts every sampled input is claimed by **at
+  least one** region (no gaps, rapid-shrunk — *coverage*); a *consistency* check asserts that wherever
+  regions overlap the stronger guarantee implies the weaker (no contradictory claims); and every declared
+  region's generator fires (*region-coverage*). Overlap is the strength nesting of §3.1, **not** a tiling
+  fault. Value-level boundaries are tightened by the §3.1 widening discipline, not a static classifier.
+  Together these are the achievable form of "prove the full input space."
 
 ### 8.1 Evidence runners — the test-side twin of `Exec`
 
@@ -377,12 +393,10 @@ is independently reviewable (one commit per family or tighter):
    bind-against-catalogue mechanism`. The `internal/catalogue` content package lands with step 2 to
    avoid a dead empty package.)*
 2. **Stages first** — migrate `internal/pipeline`: move `stageSpecs` (names + constraints + guarantee
-   rows, now as **input-space regions** with their data-predicates or classifier tokens, §3.1) into the
-   catalogue; the package keeps only the parser bindings. This retires `implemented bool`,
+   rows, now as **input-space regions**, §3.1, fully realized as the explicit `Partition` at §11.5) into
+   the catalogue; the package keeps only the parser bindings. This retires `implemented bool`,
    `knownStage`/`implementedStage`, and the `stageMap` flag-derivations in favour of spine metadata +
-   bound/unbound, and is where the flat-rows-vs-explicit-`Partition` authoring shape (§12.3) is decided
-   against real examples. (Stages are the clearest win — they already enumerate the full set via
-   `knownStage`.)
+   bound/unbound. (Stages are the clearest win — they already enumerate the full set via `knownStage`.)
 3. **Expr, query, command** — same move per family: enumeration + contract → catalogue; `Exec` binding
    stays. Expr and query are the straight collapse (done). **Command** is governed by §13: its option
    surface is redesigned into structured `CommandMeta` (the single source from which the field set,
@@ -403,12 +417,13 @@ is independently reviewable (one commit per family or tighter):
    conformance tag. `catalogue.Guarantees()` is the selector; the declared-but-unbound backlog stays
    surfaced per family in-package (the family registries own the binding; the spine holds no `Exec`); the
    RunnerDef↔runner bijection is the completeness net. Full rationale promotes to §8.1 at the §11 close-out.)*
-5. **Generators roam + route per region** — the `genExpr`/`genFilter`/`genPipeline` operator sets derive
-   from spine definition-metadata (§4, [D4]); generators **roam the full input domain** and the
-   differential applies each region's compare mode via the classifier, replacing the hand-narrowed
-   per-mode generators (§3.1). The **no-fallthrough / region-coverage** meta-test (§8) proves the tiling.
-   This closes the last drift between generator and parser *and* between generator and the declared
-   input-space partition.
+5. **Generators per region + run-them-all** — the `genExpr`/`genFilter`/`genPipeline` operator sets derive
+   from spine definition-metadata (§4, [D4]); each declared region carries its own generator + compare and
+   the differential **runs them all** (§3.1), the weakest region of each concern roaming its whole
+   sub-space, replacing the hand-narrowed *undeclared* per-mode generators. The **coverage / consistency /
+   region-coverage** meta-tests (§8) prove the layered cover; a follow-on **widening** pass pushes each
+   generator to its strength boundary. This closes the last drift between generator and parser *and*
+   between generator and the declared input-space partition.
 
 Each step lands with the adversarial review loop per chunk; the suite (incl. the
 `surface-registry-transition` meta-tests, retargeted) stays green at every commit.
@@ -420,14 +435,17 @@ Each step lands with the adversarial review loop per chunk; the suite (incl. the
    Fields start from today's flags and **grow per-migration** as dispatch/generators consume them; no
    modeling of fields nothing reads. [§4, §7]
 2. **Input-space guarantee** (was "unimplemented evidence policy") — subsumed by §3.1: the guarantee is
-   a **total function over the input space**; regions tile it; tests prove the whole space (roam +
-   no-fallthrough). "Unsupported" is a region whose guarantee is loud. Only oracle-unexercisable regions
-   (internal stages it rejects) are structural-only + the §8 backlog.
-3. **Catalogue authoring** — per-family files under `internal/catalogue`, **data-only** builders that
-   preserve today's `implementedStage("$x", withGuarantees(...))` ergonomics, value-dependent
-   classifiers referenced **by token** (bound in `mongotest`). The flat-rows-vs-explicit-`Partition`
-   structure is **deferred to stage migration** (§11.2), decided against real examples; the §8
-   no-fallthrough meta-test enforces tiling either way.
+   a **total function over the input space**; regions are a layered strength-ordered cover of it; tests
+   prove the whole space (run-them-all + coverage/consistency, §3.1). "Unsupported" is a region whose
+   guarantee is loud. Only oracle-unexercisable regions (internal stages it rejects) are structural-only
+   + the §8 backlog.
+3. **Catalogue authoring** — per-family files under `internal/catalogue`, **data-only** builders.
+   **Settled at §11.5 against the math family:** an atom's input regions are an **explicit
+   `surface.Partition`** (not flat rows) — a strength-ordered, possibly-overlapping **layered cover**
+   (§3.1). Each region declares its guarantee strength (data) and is realized by a **per-region generator
+   + compare** in `mongotest` — the differential **runs them all** (no routing classifier). The §8
+   **coverage / consistency** meta-tests enforce the layered cover; the **widening** pass tightens the
+   value-level boundaries.
 4. **Issue retarget** — done: `surface-registry-transition.md` is retargeted to the §11 steps and
    `architecture.md` §6 points here. Close-out (per Issue triage) promotes the lasting rationale here
    and deletes the issue when the migration lands.
@@ -470,10 +488,12 @@ with no single source.**
 
 ### 13.2 The model — an option is structured metadata of its command
 
-> A command's **option space tiles** the way an atom's input space does (§3.1): the command declares its
-> option set **once**, each option carries its disposition and any input-region contracts, and the field
-> set (validation), the unsupported-option list (loud-fail), and the option guarantee rows (contract)
-> all **derive** from that single declaration.
+> A command's **option space** is a clean disjoint **tiling** — each own option in exactly one trichotomy
+> state (§3/§6), the disjoint special case of §3.1's per-`(atom,region)` guarantee (options carry a
+> disposition, not a layered guarantee strength): the command declares its option set **once**, each
+> option carries its disposition and any input-region contracts, and the field set (validation), the
+> unsupported-option list (loud-fail), and the option guarantee rows (contract) all **derive** from that
+> single declaration.
 
 An own option is in exactly one of the **same trichotomy states** the atom dispatch carries (§6) — an
 option is an input-region of its command (§3.1), so the per-`(atom,region)` trichotomy applies per option:
