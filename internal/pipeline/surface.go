@@ -62,7 +62,3 @@ func parseImplementedStage(name string) stageParser {
 		return pipelineStage{name: name, op: rawStageOp(raw), rawBoundary: true}, nil
 	}
 }
-
-// SurfaceGuarantees returns the pipeline-stage guarantee rows declared on the spine. Fixture evidence is
-// attached by mongotest to these rows.
-func SurfaceGuarantees() []surface.Guarantee { return stagesRegistry().Guarantees() }

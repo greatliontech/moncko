@@ -302,3 +302,45 @@ func TestSurfacePayloadsMatchDeclaredRows(t *testing.T) {
 		})
 	}
 }
+
+// nonPayloadRunners are the surface.Runners tokens NOT driven by a payload registry. exprParity is
+// rapid-generator-driven (checked by TestExprParityEvidenceMatchesDeclaredSurfaceRows), so it has neither a
+// payloadChecker nor a payloadExecutor.
+var nonPayloadRunners = map[surface.EvidenceRunner]bool{surface.EvidenceExprParity: true}
+
+// assertRunnerBijection pins the RunnerDef↔runner bijection (docs/design/surface.md §8): every payload
+// runner — every surface.Runners token except the non-payload ones — is registered exactly once, and every
+// registered token is a declared payload runner. Collapsing the ~12 per-runner clones into one registry
+// means a runner accidentally dropped from the registry would otherwise vanish silently (the old world had
+// one named test per runner, so a deletion was visible); this is the net that restores that signal. It is
+// shared by the hermetic checker registry and the conformance executor registry.
+func assertRunnerBijection(t *testing.T, kind string, registered []surface.EvidenceRunner) {
+	t.Helper()
+	count := map[surface.EvidenceRunner]int{}
+	for _, name := range registered {
+		if _, ok := surface.Runners[name]; !ok {
+			t.Fatalf("%s names unknown runner %q (not in surface.Runners)", kind, name)
+		}
+		if nonPayloadRunners[name] {
+			t.Fatalf("%s registered for non-payload runner %q", kind, name)
+		}
+		count[name]++
+	}
+	for name := range surface.Runners {
+		if nonPayloadRunners[name] {
+			continue
+		}
+		if count[name] != 1 {
+			t.Fatalf("payload runner %q has %d %s(s); want exactly 1", name, count[name], kind)
+		}
+	}
+}
+
+// TestSurfaceCheckerRunnerBijection pins that every payload runner has exactly one hermetic checker.
+func TestSurfaceCheckerRunnerBijection(t *testing.T) {
+	var names []surface.EvidenceRunner
+	for _, c := range surfaceCheckers() {
+		names = append(names, c.name())
+	}
+	assertRunnerBijection(t, "checker", names)
+}

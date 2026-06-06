@@ -2,6 +2,23 @@ package catalogue
 
 import "github.com/greatliontech/moncko/internal/surface"
 
+// Guarantees returns every executable guarantee row the spine declares, across all families: the command
+// atoms and their derived option/nested/index rows, the query path/pathless operators, the expression
+// operators, and the pipeline stages. It is the single selector by which tests enumerate the surface — the
+// catalogue IS the surface (docs/design/surface.md §8), so guarantee enumeration reads from the spine, not
+// from a reconstructed union of per-family declarations. The owning family packages bind Exec against these
+// same FamilyCatalogues; internal/mongotest attaches executable evidence to these rows.
+func Guarantees() []surface.Guarantee {
+	var rows []surface.Guarantee
+	rows = append(rows, Commands().Guarantees()...)
+	rows = append(rows, CommandOptionGuarantees()...)
+	rows = append(rows, PathOps().Guarantees()...)
+	rows = append(rows, PathlessOps().Guarantees()...)
+	rows = append(rows, Expressions().Guarantees()...)
+	rows = append(rows, Stages().Guarantees()...)
+	return rows
+}
+
 // failLoud is a parse-time fail-loud guarantee row for a recognized-but-unimplemented atom whose
 // divergence is an opted-partial — behaviour needing an external engine moncko deliberately does not
 // embed (architecture §0/§6). The oracle accepts the input; moncko returns a loud CommandNotSupported.

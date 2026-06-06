@@ -271,7 +271,3 @@ func exprParsers() map[string]exprParser {
 	}
 	return parsers
 }
-
-// SurfaceGuarantees returns expression-family guarantee rows declared on the spine. Fixture evidence is
-// attached by mongotest to these rows.
-func SurfaceGuarantees() []surface.Guarantee { return expressionRegistry().Guarantees() }

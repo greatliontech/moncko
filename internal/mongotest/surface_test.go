@@ -2,15 +2,11 @@ package mongotest
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"testing"
 
-	"github.com/greatliontech/moncko/internal/command"
-	"github.com/greatliontech/moncko/internal/expr"
+	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/mongoerr"
-	"github.com/greatliontech/moncko/internal/pipeline"
-	"github.com/greatliontech/moncko/internal/query"
 	"github.com/greatliontech/moncko/internal/surface"
 )
 
@@ -126,28 +122,14 @@ func TestExprParityEvidenceMatchesDeclaredSurfaceRows(t *testing.T) {
 	}
 }
 
+// allSurfaceGuarantees enumerates the whole guarantee surface from the definition spine
+// (internal/catalogue) — the catalogue IS the surface (docs/design/surface.md §8), so tests select rows
+// from the spine, not from a reconstructed union of the per-family production declarations. Equal coverage
+// with the former per-family union is pinned by the evidence nets that run over these rows
+// (TestSurfaceGuaranteesHaveEvidence and TestSurfacePayloadsMatchDeclaredRows): any row added or dropped
+// here breaks evidence binding loudly.
 func allSurfaceGuarantees() []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, fn := range []func() []surface.Guarantee{
-		command.SurfaceGuarantees,
-		query.SurfaceGuarantees,
-		expr.SurfaceGuarantees,
-		pipeline.SurfaceGuarantees,
-	} {
-		rows = append(rows, fn()...)
-	}
-	return rows
-}
-
-func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.Guarantee {
-	var rows []surface.Guarantee
-	for _, row := range allSurfaceGuarantees() {
-		if row.Evidence.Runner == runner {
-			rows = append(rows, row)
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
-	return rows
+	return catalogue.Guarantees()
 }
 
 func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {

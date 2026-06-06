@@ -209,15 +209,6 @@ func commandFieldSet(name string) fieldSet {
 	return newFieldSet(meta.FieldNames()...)
 }
 
-// SurfaceGuarantees returns the command family's guarantee rows from the definition spine: the
-// command-atom rows (reply parity, lenient fail-loud, and the strict "unknown top-level field" / "missing
-// collection" errorCode rows) unioned with the option/nested/index rows derived from each command's
-// structured CommandMeta (docs/design/surface.md §13). Evidence is attached by mongotest to these rows.
-func SurfaceGuarantees() []surface.Guarantee {
-	rows := catalogue.Commands().Guarantees()
-	return append(rows, catalogue.CommandOptionGuarantees()...)
-}
-
 // Handle is the wire.HandlerFunc: it renders one request to a reply document. Command failures are
 // coded {ok:0,...} reply documents; a Go error is returned only when even rendering a reply fails
 // (connection-fatal).

@@ -85,11 +85,3 @@ func pathlessOpParsers() map[string]pathlessParser {
 		},
 	}
 }
-
-// SurfaceGuarantees returns query-family guarantee rows declared on the spine. The parser registries own
-// recognition; tests attach executable evidence to these rows.
-func SurfaceGuarantees() []surface.Guarantee {
-	rows := pathRegistry().Guarantees()
-	rows = append(rows, pathlessRegistry().Guarantees()...)
-	return append([]surface.Guarantee(nil), rows...)
-}

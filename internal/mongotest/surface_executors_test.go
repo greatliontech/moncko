@@ -4,6 +4,7 @@ package mongotest
 
 import (
 	"context"
+	"sort"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/surface"
@@ -11,6 +12,20 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
+
+// surfaceGuaranteesByEvidenceRunner returns the declared guarantee rows bound to one evidence runner, in
+// key order — the per-runner row slice the executor iterates. It lives in the conformance build because the
+// executor is its only consumer (the hermetic checker reads the whole surface and filters in checkRows).
+func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.Guarantee {
+	var rows []surface.Guarantee
+	for _, row := range allSurfaceGuarantees() {
+		if row.Evidence.Runner == runner {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
+	return rows
+}
 
 // surfaceExecutor erases the payload type P so one conformance meta-test drives every payload runner's live
 // differential against the oracle. It is the conformance half of the §8.1 runner registry; the hermetic
@@ -219,4 +234,16 @@ func TestDiffSurfaceGuarantees(t *testing.T) {
 			e.execute(t, b)
 		})
 	}
+}
+
+// TestSurfaceExecutorRunnerBijection pins that every payload runner has exactly one conformance executor —
+// the executor-side twin of TestSurfaceCheckerRunnerBijection. It builds the registry but dials no backend,
+// so it needs no oracle. Together the two bijection tests guarantee every payload runner is both validated
+// (checker) and exercised (executor); a runner dropped from either registry fails loudly (§8 completeness).
+func TestSurfaceExecutorRunnerBijection(t *testing.T) {
+	var names []surface.EvidenceRunner
+	for _, e := range surfaceExecutors() {
+		names = append(names, e.name())
+	}
+	assertRunnerBijection(t, "executor", names)
 }
