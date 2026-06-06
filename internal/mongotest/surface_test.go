@@ -730,6 +730,36 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 			return mongoerr.CodeStageLastOnly, true
 		case surface.EvidenceCaseMergeObjectUnknownField:
 			return mongoerr.CodeIDLUnknownField, true
+		case surface.EvidenceCaseMergeSpecType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeEmptyStringTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeIntoCollEmpty:
+			return mongoerr.CodeMergeIntoCollEmpty, true
+		case surface.EvidenceCaseMergeObjectMissingInto:
+			return mongoerr.CodeIDLFailedToParse, true
+		case surface.EvidenceCaseMergeOnType:
+			return mongoerr.CodeMergeOnType, true
+		case surface.EvidenceCaseMergeOnElementType:
+			return mongoerr.CodeMergeOnElem, true
+		case surface.EvidenceCaseMergeOnEmptyArray:
+			return mongoerr.CodeMergeOnEmpty, true
+		case surface.EvidenceCaseMergeOnDuplicateField:
+			return mongoerr.CodeMergeOnDuplicate, true
+		case surface.EvidenceCaseMergeOnEmptyFieldPath:
+			return mongoerr.CodeFieldPathEmptyPath, true
+		case surface.EvidenceCaseMergeOnTrailingDotFieldPath:
+			return mongoerr.CodeFieldPathEndDot, true
+		case surface.EvidenceCaseMergeWhenMatchedType:
+			return mongoerr.CodeMergeWhenMatchedType, true
+		case surface.EvidenceCaseMergeWhenMatchedInvalidMode:
+			return mongoerr.CodeBadValue, true
+		case surface.EvidenceCaseMergeWhenNotMatchedInvalidMode:
+			return mongoerr.CodeBadValue, true
+		case surface.EvidenceCaseMergeLetWithoutPipeline:
+			return mongoerr.CodeMergeLetNonPipeline, true
+		case surface.EvidenceCaseMergeLetReservedNew:
+			return mongoerr.CodeMergeLetReservedNew, true
 		}
 	}
 	return 0, false

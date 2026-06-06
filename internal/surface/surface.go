@@ -173,6 +173,21 @@ const (
 	EvidenceCaseOutObjectUnknownField                 EvidenceCase = "outObjectUnknownField"
 	EvidenceCaseMergeNonFinalPosition                 EvidenceCase = "mergeNonFinalPosition"
 	EvidenceCaseMergeObjectUnknownField               EvidenceCase = "mergeObjectUnknownField"
+	EvidenceCaseMergeSpecType                         EvidenceCase = "mergeSpecType"
+	EvidenceCaseMergeEmptyStringTarget                EvidenceCase = "mergeEmptyStringTarget"
+	EvidenceCaseMergeIntoCollEmpty                    EvidenceCase = "mergeIntoCollEmpty"
+	EvidenceCaseMergeObjectMissingInto                EvidenceCase = "mergeObjectMissingInto"
+	EvidenceCaseMergeOnType                           EvidenceCase = "mergeOnType"
+	EvidenceCaseMergeOnElementType                    EvidenceCase = "mergeOnElementType"
+	EvidenceCaseMergeOnEmptyArray                     EvidenceCase = "mergeOnEmptyArray"
+	EvidenceCaseMergeOnDuplicateField                 EvidenceCase = "mergeOnDuplicateField"
+	EvidenceCaseMergeOnEmptyFieldPath                 EvidenceCase = "mergeOnEmptyFieldPath"
+	EvidenceCaseMergeOnTrailingDotFieldPath           EvidenceCase = "mergeOnTrailingDotFieldPath"
+	EvidenceCaseMergeWhenMatchedType                  EvidenceCase = "mergeWhenMatchedType"
+	EvidenceCaseMergeWhenMatchedInvalidMode           EvidenceCase = "mergeWhenMatchedInvalidMode"
+	EvidenceCaseMergeWhenNotMatchedInvalidMode        EvidenceCase = "mergeWhenNotMatchedInvalidMode"
+	EvidenceCaseMergeLetWithoutPipeline               EvidenceCase = "mergeLetWithoutPipeline"
+	EvidenceCaseMergeLetReservedNew                   EvidenceCase = "mergeLetReservedNew"
 	EvidenceCaseListCollectionsFull                   EvidenceCase = "listCollectionsFull"
 	EvidenceCaseListCollectionsNameOnly               EvidenceCase = "listCollectionsNameOnly"
 	EvidenceCaseListCollectionsNameFilter             EvidenceCase = "listCollectionsNameFilter"
@@ -195,6 +210,12 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
 		EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType, EvidenceCaseOutObjectMissingDB,
 		EvidenceCaseOutObjectUnknownField, EvidenceCaseMergeNonFinalPosition, EvidenceCaseMergeObjectUnknownField,
+		EvidenceCaseMergeSpecType, EvidenceCaseMergeEmptyStringTarget, EvidenceCaseMergeIntoCollEmpty,
+		EvidenceCaseMergeObjectMissingInto, EvidenceCaseMergeOnType, EvidenceCaseMergeOnElementType,
+		EvidenceCaseMergeOnEmptyArray, EvidenceCaseMergeOnDuplicateField, EvidenceCaseMergeOnEmptyFieldPath,
+		EvidenceCaseMergeOnTrailingDotFieldPath, EvidenceCaseMergeWhenMatchedType,
+		EvidenceCaseMergeWhenMatchedInvalidMode, EvidenceCaseMergeWhenNotMatchedInvalidMode,
+		EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
@@ -240,7 +261,13 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 		switch c {
 		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
 			EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType, EvidenceCaseOutObjectMissingDB,
-			EvidenceCaseOutObjectUnknownField, EvidenceCaseMergeNonFinalPosition, EvidenceCaseMergeObjectUnknownField:
+			EvidenceCaseOutObjectUnknownField, EvidenceCaseMergeNonFinalPosition, EvidenceCaseMergeObjectUnknownField,
+			EvidenceCaseMergeSpecType, EvidenceCaseMergeEmptyStringTarget, EvidenceCaseMergeIntoCollEmpty,
+			EvidenceCaseMergeObjectMissingInto, EvidenceCaseMergeOnType, EvidenceCaseMergeOnElementType,
+			EvidenceCaseMergeOnEmptyArray, EvidenceCaseMergeOnDuplicateField, EvidenceCaseMergeOnEmptyFieldPath,
+			EvidenceCaseMergeOnTrailingDotFieldPath, EvidenceCaseMergeWhenMatchedType,
+			EvidenceCaseMergeWhenMatchedInvalidMode, EvidenceCaseMergeWhenNotMatchedInvalidMode,
+			EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew:
 			return true
 		default:
 			return false

@@ -1016,9 +1016,9 @@ func TestDiffOut(t *testing.T) {
 // overlapping target, runs $merge on both backends, and compares the (empty) cursor result then the
 // target collection. Covers whenMatched replace/keepExisting/merge with whenNotMatched insert/discard,
 // whenMatched pipeline with $$new/let, non-_id on fields backed by unique indexes, whenMatched:fail
-// (duplicate-key) and whenNotMatched:fail (13113), the string-into shorthand, and the validation surface
-// (into 51178/5786800/5786801/40414; on 51186/51134/51187/31465; missing on-index 51183; whenMatched
-// 51191 + BadValue enum; whenNotMatched BadValue enum; let 51199 / 51273; the fail/discard combo 51189). ---
+// (duplicate-key) and whenNotMatched:fail (13113), the string-into shorthand, and the remaining validation
+// surface (on field-path overflow / missing supporting index 51183, nested whenMatched pipeline validation,
+// and the fail/discard combo 51189). ---
 
 func TestDiffMerge(t *testing.T) {
 	b := dialBackends(t)
@@ -1193,27 +1193,15 @@ func TestDiffMerge(t *testing.T) {
 			name  string
 			merge any // the $merge argument
 		}{
-			{"into-type", int32(5)},                                                                                                                                         // 51178
-			{"into-empty-string", ""},                                                                                                                                       // 5786800
-			{"into-coll-empty", bD(bE("into", bD(bE("coll", ""))))},                                                                                                         // 5786801
-			{"into-missing", bD(bE("whenMatched", "merge"))},                                                                                                                // 40414
-			{"on-type", bD(bE("into", "t"), bE("on", int32(5)))},                                                                                                            // 51186
-			{"on-elem", bD(bE("into", "t"), bE("on", bson.A{int32(5)}))},                                                                                                    // 51134
-			{"on-empty", bD(bE("into", "t"), bE("on", bson.A{}))},                                                                                                           // 51187
-			{"on-dup", bD(bE("into", "t"), bE("on", bson.A{"x", "x"}))},                                                                                                     // 31465
-			{"on-fieldpath-empty", bD(bE("into", "t"), bE("on", ""))},                                                                                                       // 40352
-			{"on-fieldpath-end-dot", bD(bE("into", "t"), bE("on", "a."))},                                                                                                   // 40353
-			{"on-fieldpath-too-deep", bD(bE("into", "t"), bE("on", tooDeepOn))},                                                                                             // Overflow
-			{"on-fieldpath-allowed-dollar", bD(bE("into", "t"), bE("on", "$id"))},                                                                                           // 51183, not 16410
-			{"whenMatched-type", bD(bE("into", "t"), bE("whenMatched", int32(5)))},                                                                                          // 51191
-			{"whenMatched-enum", bD(bE("into", "t"), bE("whenMatched", "bogus"))},                                                                                           // BadValue
-			{"whenMatched-pipeline-elem", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{int32(5)}))},                                                          // TypeMismatch before 51183
-			{"whenMatched-pipeline-empty", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD()}))},                                                             // 40323 before 51183
-			{"whenMatched-pipeline-multi", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$set", bD()), bE("$project", bD()))}))},                       // 40323 before 51183
-			{"whenMatched-pipeline-name", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$noSuchStage", bD()))}))},                                      // 40324 before 51183
-			{"whenMatched-pipeline-lookup-lite", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", int32(5)))}))},                                // FailedToParse before 51183
-			{"whenMatched-pipeline-lookup-collectionless", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", bD(bE("as", "x"))))}))},             // FailedToParse before 51183
-			{"whenMatched-pipeline-lookup-empty-from", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", bD(bE("from", ""), bE("as", "x"))))}))}, // InvalidNamespace before 51183
+			{"on-fieldpath-too-deep", bD(bE("into", "t"), bE("on", tooDeepOn))},                                                                                                                                 // Overflow
+			{"on-fieldpath-allowed-dollar", bD(bE("into", "t"), bE("on", "$id"))},                                                                                                                               // 51183, not 16410
+			{"whenMatched-pipeline-elem", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{int32(5)}))},                                                                                              // TypeMismatch before 51183
+			{"whenMatched-pipeline-empty", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD()}))},                                                                                                 // 40323 before 51183
+			{"whenMatched-pipeline-multi", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$set", bD()), bE("$project", bD()))}))},                                                           // 40323 before 51183
+			{"whenMatched-pipeline-name", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$noSuchStage", bD()))}))},                                                                          // 40324 before 51183
+			{"whenMatched-pipeline-lookup-lite", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", int32(5)))}))},                                                                    // FailedToParse before 51183
+			{"whenMatched-pipeline-lookup-collectionless", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", bD(bE("as", "x"))))}))},                                                 // FailedToParse before 51183
+			{"whenMatched-pipeline-lookup-empty-from", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", bD(bE("from", ""), bE("as", "x"))))}))},                                     // InvalidNamespace before 51183
 			{"whenMatched-pipeline-lookup-from-object", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$lookup", bD(bE("from", bD(bE("db", "test"), bE("coll", "c"))), bE("as", "x"))))}))}, // FailedToParse before 51183
 			{"whenMatched-pipeline-union-lite", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$unionWith", int32(5)))}))},                                                                  // FailedToParse before 51183
 			{"whenMatched-pipeline-union-collectionless", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$unionWith", bD(bE("pipeline", bson.A{}))))}))},                                    // FailedToParse before 51183
@@ -1230,9 +1218,6 @@ func TestDiffMerge(t *testing.T) {
 			{"whenMatched-pipeline-merge-version-empty", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$merge", bD(bE("into", "valid_target"), bE("targetCollectionVersion", bD()))))}))},  // nested merge IDL before 51183
 			{"whenMatched-pipeline-merge-inner-pipeline", bD(bE("into", "t"), bE("on", "k"), bE("whenMatched", bson.A{bD(bE("$merge", bD(bE("into", "valid_target"), bE("whenMatched", bson.A{int32(5)}))))}))}, // nested lite parse before 51183
 			{"whenMatched-pipeline-before-on", bD(bE("into", "t"), bE("on", ""), bE("whenMatched", bson.A{int32(5)}))},                                                                                          // TypeMismatch before 40352
-			{"whenNotMatched-enum", bD(bE("into", "t"), bE("whenNotMatched", "bogus"))},                                                                                                                         // BadValue
-			{"let-no-pipeline", bD(bE("into", "t"), bE("let", bD(bE("v", int32(1)))))},                                                                                                                          // 51199
-			{"let-new-invalid", bD(bE("into", "t"), bE("whenMatched", bson.A{}), bE("let", bD(bE("new", "$x"))))},                                                                                               // 51273
 			{"fail-discard-combo", bD(bE("into", "t"), bE("whenMatched", "fail"), bE("whenNotMatched", "discard"))},                                                                                             // 51189
 		}
 		for _, c := range cases {
