@@ -563,64 +563,10 @@ func genSubstrIdx(t *rapid.T) any {
 // agree with mongod's PCRE on match positions and captures (probe).
 var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+", "a", "a.c", "(a)(b)", "([0-9]+)", "(x.)", "l", "[a-z]", "", "(", "["}
 
-// TestDiffRegexFindRapid: $regexFind (first match document {match, idx, captures} or null) and
-// $regexFindAll (the array of them) must agree with the oracle — match substring, code-point idx, and
-// capture groups (null for an unmatched group) — over RE2-safe non-anchored patterns and ASCII/multibyte
-// inputs, or on the argument-error code. Compared field-order-insensitively (the match docs are
-// server-constructed) but array-order-sensitively (match order is contractual).
-func TestDiffRegexFindRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
-		if n > 0 {
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				d := value.NewDocument()
-				d.Set("_id", value.Int32(int32(i)))
-				switch rapid.IntRange(0, 4).Draw(t, "sk") {
-				case 0:
-					// s missing
-				case 1:
-					d.Set("s", value.Null{})
-				case 2:
-					d.Set("s", value.Int32(int32(rapid.IntRange(0, 9).Draw(t, "sint")))) // non-string → 51104
-				default:
-					d.Set("s", value.Str(rapid.SampledFrom([]string{"hello", "abc123", "axbxc", "aaa", "héllo", "naïve", "", "a1b2c3", "xyz"}).Draw(t, "sstr")))
-				}
-				raw, err := d.ToRaw()
-				if err != nil {
-					panic(err)
-				}
-				docs[i] = raw
-			}
-			insertBoth(t, b, coll, docs)
-		}
-
-		op := rapid.SampledFrom([]string{"$regexFind", "$regexFindAll"}).Draw(t, "rfop")
-		input := rapid.SampledFrom([]any{"$s", "hello", "abc123", "axbxc", "aaa", "héllo", ""}).Draw(t, "rfin")
-		inner := bD(bE("input", input))
-		switch rapid.IntRange(0, 4).Draw(t, "rfregexkind") {
-		case 0, 1:
-			inner = append(inner, bE("regex", rapid.SampledFrom(safeFindPatterns).Draw(t, "rfpat")))
-			if o := rapid.SampledFrom([]string{"", "", "i", "s"}).Draw(t, "rfopt"); o != "" {
-				inner = append(inner, bE("options", o))
-			}
-		case 2:
-			inner = append(inner, bE("regex", bson.Regex{Pattern: rapid.SampledFrom(safeFindPatterns).Draw(t, "rflpat"), Options: rapid.SampledFrom([]string{"", "i", "s"}).Draw(t, "rflflag")}))
-		default:
-			inner = append(inner, bE("regex", nil)) // nullish regex → null / []
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// The regex find operators ($regexFind/$regexFindAll) are driven per region from the spine by
+// TestDiffRegexFindRegions (docs/design/surface.md §11.5): the single logicalOrdered "string" region.
+// genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) are its bound corpus + spec
+// generators; safeFindPatterns is their shared pattern corpus.
 
 // genBitFieldV draws a bitwise-op corpus value: int/long (the operable types, exercising the int∘int→int
 // vs any-long→long result rule and sign-extension), a double (→ TypeMismatch), a string/bool (→

@@ -664,32 +664,9 @@ func genRegexMatchSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$regexMatch", inner))))
 }
 
-// TestDiffRegexMatchRapid: a random $regexMatch over a random corpus must agree with the oracle on the
-// boolean result (RE2-compatible patterns/flags, nullish input/regex → false) or on the argument-error
-// code (51103-51111, 31022-31024). The corpus size includes 0 so a constant pattern's parse-time
-// precompile is exercised over an empty collection. A leading $sort fixes the stream.
-func TestDiffRegexMatchRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
-		if n > 0 {
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = genRegexMatchDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genRegexMatchSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// $regexMatch is driven per region from the spine by TestDiffRegexMatchRegions (docs/design/surface.md
+// §11.5): the single logicalOrdered "string" region (shared with $regexFind/$regexFindAll). genRegexMatchDoc
+// / genRegexMatchSpec above are its bound corpus + spec generators.
 
 // --- $addFields / $set differential ---
 

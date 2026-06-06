@@ -57,9 +57,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$mergeObjects"),
 		exprAtom("$objectToArray"),
 		exprAtom("$arrayToObject"),
-		exprAtom("$regexMatch"),
-		exprAtom("$regexFind"),
-		exprAtom("$regexFindAll"),
 		exprAtom("$getField"),
 		exprAtom("$setField"),
 		exprAtom("$unsetField"),
@@ -145,6 +142,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range stringByteExactAtoms {
 		decls = append(decls, exprAtom(name, StringByteExactPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range regexAtoms {
+		decls = append(decls, exprAtom(name, RegexPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -559,6 +559,33 @@ func StringByteExactPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringByteExactAtoms))
 	for _, n := range stringByteExactAtoms {
 		m[n] = stringConcatPartition()
+	}
+	return m
+}
+
+// regexAtoms are the regular-expression operators ($regexFind/$regexFindAll/$regexMatch) — each on a single
+// logicalOrdered "string" region (stringConcatKinds): a string input produces the byteExact match result
+// ($regexFind/$regexFindAll → a match document / array of match documents; $regexMatch → a bool), a
+// non-string input rejects (51104), and a nullish input yields the empty result (null / [] / false). Unlike
+// the byteExact string operators these are compared with the logical compare (the match-document field order
+// is server-constructed), so the region's compare is logicalOrdered. The corpus emits only int among the
+// numerics (no long/double/decimal) — claim what is proven. Argument-shape parse errors (51103/31022-31024,
+// 51105-51111) ride free through the outcome-aware compareResults.
+var regexAtoms = []string{"$regexFind", "$regexFindAll", "$regexMatch"}
+
+// stringLogicalPartition is the input-space partition for the regex operators: one logicalOrdered "string"
+// region.
+func stringLogicalPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("string", stringConcatKinds, surface.CompareLogicalOrdered),
+	}}
+}
+
+// RegexPartitions maps each regex atom to its logicalOrdered "string" partition (§3.1, §11.5).
+func RegexPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(regexAtoms))
+	for _, n := range regexAtoms {
+		m[n] = stringLogicalPartition()
 	}
 	return m
 }
