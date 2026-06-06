@@ -10,21 +10,36 @@ every implemented atom carries a declared guarantee, and "unsupported is a regio
 (§12.2). In practice the catalogue is **far from total**: most declared atoms are *dispatched* (the family
 binds or recognizes them) but carry **no guarantee row**, so they are tested only as incidental nodes of
 broad differentials (or, for unimplemented ones, not declared loud at all) rather than *attributed* on the
-catalogue surface. A census (the probe test below) over the dispatch families finds bare declared atoms:
+catalogue surface. A census over the dispatch families (each family's `surface.Registry` — `Names`/`Unbound`/`Guarantees`)
+splits the 190 bare declared atoms into the two sub-classes:
 
-| family | bare declared atoms |
-|---|---|
-| command | 30 |
-| query-path | 45 |
-| query-pathless | 20 |
-| stage | 77 |
-| expr | 18 (all recognized-but-unimplemented — the implemented expr surface is now total) |
+| family | total | bound | implemented-bare | unimplemented-bare |
+|---|---|---|---|---|
+| command | 49 | 49 | **30** | 0 |
+| query-path | 46 | 21 | **21** | 24 |
+| query-pathless | 22 | 5 | **5** | 15 |
+| stage | 83 | 28 | **24** | 53 |
+| expr | 160 | 140 | **0** | 18 |
+| **total** | | | **80** | **110** |
 
-`surface.Bind` enforces binding ⊆ declaration; nothing enforces the converse (a declared/bound atom carries
-a row), which is why this gap is silent. The expr **combinator/`$rand`** slice of it was closed (commit
-`refactor(surface): attribute the combinator + $rand expr atoms on the catalogue (§3.1)`): the EvidenceExprTree
-(broad-tree-covered) and EvidenceExprRand (non-deterministic contract) runners are the pattern for attributing
-"covered by a broad differential, not an operand-kind region" atoms.
+So **80 implemented-bare** (sub-class 1: working, differential-tested, unattributed) and **110
+unimplemented-bare** (sub-class 2: recognized-but-unimplemented, no loud row). The implemented expr surface
+is already total (0). `surface.Bind` enforces binding ⊆ declaration; nothing enforces the converse (a
+declared/bound atom carries a row), which is why this gap is silent. The expr **combinator/`$rand`** slice
+was closed (commit `refactor(surface): attribute the combinator + $rand expr atoms on the catalogue (§3.1)`):
+EvidenceExprTree (broad-tree-covered) and EvidenceExprRand (non-deterministic contract) are the pattern for
+attributing "covered by a broad differential, not an operand-kind region" atoms.
+
+The implemented-bare set (sub-class 1, the attribution work):
+- **command (30):** aggregate, update, findandmodify, getmore, getlog, getparameter, killcursors,
+  killsessions, listcommands, createindexes, collstats, dbstats, datasize, compact, reindex, mapreduce,
+  buildinfo, hostinfo, serverstatus, … (every implemented command — all bound, none row-attributed)
+- **query-path (21):** $eq $ne $gt $gte $lt $lte $in $nin $all $exists $type $size $mod $regex $options
+  $elemMatch $not $bitsAllSet $bitsAllClear $bitsAnySet $bitsAnyClear
+- **query-pathless (5):** $and $or $nor $expr $comment
+- **stage (24):** $match $group $unwind $lookup $graphLookup $bucket $bucketAuto $facet $sample $redact
+  $unionWith $addFields $set $unset $count $limit $skip $sortByCount $replaceRoot $replaceWith $documents
+  $fill $densify $setWindowFields
 
 ## Two sub-classes
 
