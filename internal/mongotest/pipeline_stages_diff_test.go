@@ -1234,7 +1234,6 @@ func TestDiffMerge(t *testing.T) {
 			{"let-no-pipeline", bD(bE("into", "t"), bE("let", bD(bE("v", int32(1)))))},                                                                                                                          // 51199
 			{"let-new-invalid", bD(bE("into", "t"), bE("whenMatched", bson.A{}), bE("let", bD(bE("new", "$x"))))},                                                                                               // 51273
 			{"fail-discard-combo", bD(bE("into", "t"), bE("whenMatched", "fail"), bE("whenNotMatched", "discard"))},                                                                                             // 51189
-			{"unknown-field", bD(bE("into", "t"), bE("bad", int32(1)))},                                                                                                                                         // 40415
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {

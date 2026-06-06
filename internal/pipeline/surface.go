@@ -78,6 +78,7 @@ var stageSpecs = []stageSpec{
 	)),
 	implementedStage("$merge", facetDisallowedStage, writeStage, withGuarantees(
 		stageParseError("$merge", "non-final position", surface.EvidenceCaseMergeNonFinalPosition),
+		stageParseError("$merge", "object spec unknown field", surface.EvidenceCaseMergeObjectUnknownField),
 	)),
 	implementedStage("$setWindowFields"),
 	implementedStage("$fill"),
