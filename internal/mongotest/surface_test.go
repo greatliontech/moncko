@@ -293,6 +293,7 @@ func surfaceEvidence() map[string][]string {
 	addObjectRegionEvidence(m)
 	addDateRegionEvidence(m)
 	addTsHashedRegionEvidence(m)
+	addConvertRegionEvidence(m)
 	return m
 }
 

@@ -48,16 +48,6 @@ func exprDecls() []surface.AtomDecl {
 		),
 		exprAtom("$rand"),
 		exprAtom("$expr"),
-		exprAtom("$convert"),
-		exprAtom("$toString"),
-		exprAtom("$toBool"),
-		exprAtom("$toInt"),
-		exprAtom("$toLong"),
-		exprAtom("$toDouble"),
-		exprAtom("$toDecimal"),
-		exprAtom("$toDate"),
-		exprAtom("$toObjectId"),
-		exprAtom("$toUUID"),
 	}
 
 	for _, op := range dateExtractExprNames {
@@ -145,6 +135,12 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range hashedAtoms {
 		decls = append(decls, exprAtom(name, HashedPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range convertAtoms {
+		decls = append(decls, exprAtom(name, ConvertPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range convertUUIDAtoms {
+		decls = append(decls, exprAtom(name, ConvertUUIDPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -781,6 +777,57 @@ func HashedPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(hashedAtoms))
 	for _, n := range hashedAtoms {
 		m[n] = hashedPartition()
+	}
+	return m
+}
+
+// convertAtoms are $convert and the $to* shorthands whose corpus roams every BSON kind ($convert,
+// $toString/$toBool/$toInt/$toLong/$toDouble/$toDecimal/$toDate/$toObjectId) — each a single byteExact
+// "convertible" region claiming anyTypeKinds: a convertible (input,target) cell yields the byteExact result,
+// an unconvertible cell rejects (ConversionFailure 241, caught by onError), and a nullish input yields the
+// onNull value, all riding free through the outcome-aware compareResults. The issue-deferred cells (string→
+// date free-form parse, double-NaN→decimal payload — docs/issues/decimal-update-bytes.md) are the byteExact
+// region's widening edge: the conformance generator (convDeferred) excludes them, not a weaker region. $toUUID
+// is split off (convertUUIDAtoms) — its corpus feeds only strings.
+var convertAtoms = []string{
+	"$convert", "$toString", "$toBool", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toDate", "$toObjectId",
+}
+
+func convertPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("convertible", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// ConvertPartitions maps each full-kind convert atom to its byteExact "convertible" partition (§3.1, §11.5).
+func ConvertPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(convertAtoms))
+	for _, n := range convertAtoms {
+		m[n] = convertPartition()
+	}
+	return m
+}
+
+// convertUUIDKinds: $toUUID's operand is always a string in the corpus, so its byteExact "convertible" region
+// claims only {other} (claim what is proven — the other convert atoms roam anyTypeKinds via genConvInput, but
+// $toUUID is fed strings only). A valid-UUID string yields a byteExact BinData(subtype 4); an invalid string
+// rejects (241), the value-level boundary handled by the widening discipline + outcome-aware compareResults.
+var convertUUIDKinds = []surface.OperandKind{surface.OperandOther}
+
+// convertUUIDAtoms is $toUUID — a single byteExact "convertible" region over the string operand domain.
+var convertUUIDAtoms = []string{"$toUUID"}
+
+func convertUUIDPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("convertible", convertUUIDKinds, surface.CompareByteExact),
+	}}
+}
+
+// ConvertUUIDPartitions maps $toUUID to its byteExact "convertible" partition (§3.1, §11.5).
+func ConvertUUIDPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(convertUUIDAtoms))
+	for _, n := range convertUUIDAtoms {
+		m[n] = convertUUIDPartition()
 	}
 	return m
 }
