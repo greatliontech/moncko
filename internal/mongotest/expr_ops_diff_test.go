@@ -359,52 +359,10 @@ func genRoundPrecision(t *rapid.T) (any, bool) {
 	}
 }
 
-// TestDiffRoundTruncRapid: $round/$trunc over int/long/double/decimal with an optional precision must
-// produce a BYTE-IDENTICAL result (logicalSpec()) or the same error code (28667 arity / 51081
-// non-numeric value / 51082 precision not 32-bit-integral / 51083 precision out of [-20,100] / 16004
-// non-numeric precision). Doubles too: mongod rounds a double as Decimal128(double, 34 digits).quantize().
-// toDouble(), and moncko mirrors that (SetFloat64 → Quantize → Float64) — quantize and the decimal↔double
-// conversions are correctly-rounded, so the eric and Intel-BID backends agree exactly (the 1-ULP
-// divergence in decimal-math-ops.md is only for decimal transcendentals). A leading $sort fixes the
-// stream so a content-dependent error code is deterministic.
-func TestDiffRoundTruncRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			if v := genRoundNum(t); !value.IsMissing(v) {
-				d.Set("n", v)
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-		op := rapid.SampledFrom([]string{"$round", "$trunc"}).Draw(t, "rtop")
-		var inner any = "$n"
-		if prec, has := genRoundPrecision(t); has {
-			inner = bson.A{"$n", prec}
-		}
-		// occasional wrong arity → 28667
-		if rapid.IntRange(0, 9).Draw(t, "rtarity") == 0 {
-			inner = bson.A{"$n", 1, 2}
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE(op, inner)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// $round/$trunc are driven per region from the spine by TestDiffRoundTruncRegions (docs/design/surface.md
+// §11.5): the logicalOrdered "numeric" region. genRoundNum / genRoundPrecision are its bound corpus + arg
+// generators (genRoundTruncDoc / genRoundTruncSpec in expr_roundtrunc_regions_diff_test.go build the doc +
+// $project spec from them).
 
 // --- set operators ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) differential ---
 

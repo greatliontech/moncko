@@ -96,8 +96,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$toDate"),
 		exprAtom("$toObjectId"),
 		exprAtom("$toUUID"),
-		exprAtom("$round"),
-		exprAtom("$trunc"),
 	}
 
 	for _, op := range dateExtractExprNames {
@@ -152,6 +150,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range setOpAtoms {
 		decls = append(decls, exprAtom(name, SetOpPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range roundTruncAtoms {
+		decls = append(decls, exprAtom(name, RoundTruncPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -525,6 +526,28 @@ func SetOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(setOpAtoms))
 	for _, n := range setOpAtoms {
 		m[n] = arrayOpPartition()
+	}
+	return m
+}
+
+// roundTruncAtoms ($round/$trunc) round/truncate a number with an optional precision: a logicalOrdered
+// "numeric" region claiming anyTypeKinds — int/long/double/decimal succeed (byte-identical, compared with
+// logicalSpec), a non-numeric value rejects (51081), a nullish value yields null, and the precision-arg /
+// arity errors (28667/51082/51083/16004) ride free through compareResults. (Extreme-precision decimal is
+// excluded by the curated generator — the decimal-math-ops.md backend boundary.)
+var roundTruncAtoms = []string{"$round", "$trunc"}
+
+func roundTruncPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("numeric", anyTypeKinds, surface.CompareLogicalOrdered),
+	}}
+}
+
+// RoundTruncPartitions maps each rounding atom to its logicalOrdered "numeric" partition (§3.1, §11.5).
+func RoundTruncPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(roundTruncAtoms))
+	for _, n := range roundTruncAtoms {
+		m[n] = roundTruncPartition()
 	}
 	return m
 }
