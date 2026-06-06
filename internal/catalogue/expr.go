@@ -71,9 +71,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$regexMatch"),
 		exprAtom("$regexFind"),
 		exprAtom("$regexFindAll"),
-		exprAtom("$concat"),
-		exprAtom("$strLenBytes"),
-		exprAtom("$strLenCP"),
 		exprAtom("$toLower"),
 		exprAtom("$toUpper"),
 		exprAtom("$strcasecmp"),
@@ -139,6 +136,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range arrayOpAtoms {
 		decls = append(decls, exprAtom(name, ArrayOpPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range stringConcatAtoms {
+		decls = append(decls, exprAtom(name, StringConcatPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -331,6 +332,35 @@ func ArrayOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arrayOpAtoms))
 	for _, n := range arrayOpAtoms {
 		m[n] = arrayOpPartition()
+	}
+	return m
+}
+
+// stringConcatKinds are the operand kinds the string-required operators ($concat/$strLenBytes/$strLenCP)
+// claim: a string (byteExact success, OperandOther), an int (→ non-string error: 16702 for $concat,
+// 34473/34471 for $strLen), and nullish (→ null). The corpus emits no long/double/decimal, so the region
+// claims only int among the numerics (claim what is proven; widening can add the rest).
+var stringConcatKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
+
+// stringConcatAtoms are the string-required operators — each a single byteExact "string" region.
+var stringConcatAtoms = []string{"$concat", "$strLenBytes", "$strLenCP"}
+
+// stringConcatPartition is the input-space partition for the string-required operators: one byteExact
+// "string" region (the success holds for a string operand; non-string errors, nullish yields null, riding
+// free through the outcome-aware compareResults).
+func stringConcatPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("string", stringConcatKinds, surface.CompareByteExact),
+	}}
+}
+
+// StringConcatPartitions maps each string-required atom to its input-space partition — the spine source from
+// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffStringConcatRegions
+// and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func StringConcatPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(stringConcatAtoms))
+	for _, n := range stringConcatAtoms {
+		m[n] = stringConcatPartition()
 	}
 	return m
 }

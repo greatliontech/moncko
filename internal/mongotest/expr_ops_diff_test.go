@@ -564,48 +564,10 @@ func genStrOperand(t *rapid.T) any {
 	}
 }
 
-// TestDiffStringLenConcatRapid: $concat (nullish arg → null; non-string → 16702) and $strLenBytes/
-// $strLenCP (a non-string argument, nullish included, errors 34473/34471; byte vs code-point length)
-// over a string/number/null corpus must agree with the oracle byte-for-byte (value + error code).
-func TestDiffStringLenConcatRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genStrFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom([]string{"$strLenBytes", "$strLenCP", "$concat"}).Draw(t, "strop")
-		var expr any
-		if op == "$concat" {
-			expr = bD(bE(op, bson.A(rapid.SliceOfN(rapid.Custom(genStrOperand), 0, 3).Draw(t, "nops"))))
-		} else {
-			expr = bD(bE(op, genStrOperand(t)))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The string-required family ($concat/$strLenBytes/$strLenCP) is driven per region from the spine by
+// TestDiffStringConcatRegions (docs/design/surface.md §11.5): the single byteExact "string" region.
+// genStrFieldV / genStrOperand are its bound corpus + operand generators (genStringConcatDoc /
+// genStringConcatSpec in expr_stringconcat_regions_diff_test.go build the doc + $project spec from them).
 
 // genCaseFieldV draws a corpus value for the coercing case operators: strings (mixed case + multibyte,
 // to pin ASCII-only folding), the full numeric span (int/long/double incl. the %g-precision-6 corners
