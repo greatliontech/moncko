@@ -95,11 +95,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$bitOr"),
 		exprAtom("$bitXor"),
 		exprAtom("$bitNot"),
-		exprAtom("$type"),
-		exprAtom("$isArray"),
-		exprAtom("$isNumber"),
-		exprAtom("$binarySize"),
-		exprAtom("$bsonSize"),
 		exprAtom("$getField"),
 		exprAtom("$setField"),
 		exprAtom("$unsetField"),
@@ -139,6 +134,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range arithByteExactAtoms {
 		decls = append(decls, exprAtom(name, ArithPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range typeOpAtoms {
+		decls = append(decls, exprAtom(name, TypeOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -247,6 +246,40 @@ func ArithPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arithByteExactAtoms))
 	for _, n := range arithByteExactAtoms {
 		m[n] = arithByteExactPartition()
+	}
+	return m
+}
+
+// anyTypeKinds is the full operand-kind set — the type-inspection operators ($type/$isArray/$isNumber/
+// $binarySize/$bsonSize) are byte-exact over an operand of ANY BSON type (the success result is a fixed
+// type-name string, a bool, or an integer size). $binarySize/$bsonSize reject the kinds they cannot size,
+// and a missing operand yields a defined result — both ride free through the outcome-aware compareResults,
+// so the single byteExact region's success claim spans every kind.
+var anyTypeKinds = []surface.OperandKind{
+	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
+	surface.OperandDecimal, surface.OperandNullish, surface.OperandOther,
+}
+
+// typeOpAtoms are the type-inspection operators — each a single full-kind byteExact region, kept in
+// catalogue declaration order.
+var typeOpAtoms = []string{"$type", "$isArray", "$isNumber", "$binarySize", "$bsonSize"}
+
+// typeOpPartition is the input-space partition for the type-inspection operators: one full-kind ("any type")
+// byteExact region (docs/design/surface.md §3.1) — the step-1 single-region shape for an operator that is
+// byte-exact-total over its whole input domain.
+func typeOpPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("any type", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// TypeOpPartitions maps each type-inspection atom to its input-space partition — the spine source from which
+// exprDecls derives the rows and which internal/mongotest reads to drive the per-region differential
+// (TestDiffTypeOpRegions) and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func TypeOpPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(typeOpAtoms))
+	for _, n := range typeOpAtoms {
+		m[n] = typeOpPartition()
 	}
 	return m
 }

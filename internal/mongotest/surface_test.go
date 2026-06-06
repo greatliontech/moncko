@@ -273,6 +273,7 @@ func surfaceEvidence() map[string][]string {
 	addCursorBatchEvidence(m)
 	addMathRegionEvidence(m)
 	addArithRegionEvidence(m)
+	addTypeOpRegionEvidence(m)
 	return m
 }
 

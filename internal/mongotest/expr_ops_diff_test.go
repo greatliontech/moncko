@@ -1092,45 +1092,9 @@ func TestDiffBitwiseRapid(t *testing.T) {
 	})
 }
 
-// TestDiffTypeOpsRapid: $type (BSON type name; missing → "missing"), $isArray, $isNumber, $binarySize
-// (string/BinData byte length, nullish → null, else 51276), and $bsonSize (document objsize, nullish →
-// null, else 31393) over a corpus of arbitrary-typed fields (the full genValue space, incl. subdocuments,
-// arrays, BinData) must agree with the oracle byte-for-byte (value + error code). $$ROOT and a missing
-// field path are included.
-func TestDiffTypeOpsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c", "d"} {
-				if rapid.IntRange(0, 5).Draw(t, "p_"+f) != 0 { // ~83% present (so "missing" is exercised)
-					d.Set(f, genValue(2).Draw(t, "v_"+f))
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom([]string{"$type", "$isArray", "$isNumber", "$binarySize", "$bsonSize"}).Draw(t, "top")
-		operand := rapid.SampledFrom([]any{"$a", "$b", "$c", "$d", "$nope", "$$ROOT"}).Draw(t, "toperand")
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE(op, operand)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
+// spine by TestDiffTypeOpRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.
+// genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
 
 // genFieldArg draws the 'field' operand for $getField/$setField/$unsetField: a bare constant name (a
 // literal field name), a {$literal: name} (incl. dotted/$-prefixed, which is still a literal name), a
