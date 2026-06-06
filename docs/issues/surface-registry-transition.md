@@ -266,9 +266,11 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
   the parser bindings; retire `implemented bool` / `knownStage` / `implementedStage` / `stageMap`. (§11.2)
 - [x] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3) — command
   landed via the §13 full collapse; see "Command migration — landed" below.
-- [ ] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
+- [~] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
   the ~12 `*PayloadsMatchDeclaredSurfaceRows` clones into one generic `runner[P]` driver; add the
-  completeness meta-test surfacing the declared-but-unbound backlog. (§11.4)
+  completeness meta-test surfacing the declared-but-unbound backlog. (§11.4) — **11.4a + 11.4b landed**
+  (`RunnerDef`/`Runners` + `Evidence.Valid`/`Guarantee.RunnerConsistent`; production builds rows via
+  `surface.Row`/`RowAt`). **11.4c/11.4d remain** — see "Runner-contract migration — working notes (handoff)".
 - [ ] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5)
 - [ ] Resolve the `surface.md` §12 open questions as their steps land.
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
@@ -307,6 +309,61 @@ were byte-identical to the old hand-lists (both directions, every command) befor
 them; it retired once the hand-lists were gone. The surviving kept-current pins are `scope_meta_test.go`
 (derived field sets vs the authoritative MongoDB IDL), `TestCommandsFullyBound` (every spine command is
 bound), and the mongotest evidence meta-tests (every derived row has executable evidence).
+
+## Runner-contract migration — working notes (handoff)
+
+State: §11.4a + §11.4b landed (commits `refactor(surface): hoist evidence-runner contracts to RunnerDef`
+and `refactor(surface): build guarantee rows from the runner contracts`). `surface.RunnerDef` + `Runners`
+own each runner's row-shape (expectation/oracle scalar; compare/placement permitted **sets**) and case
+domain (allowed/required); `Evidence.Valid` + `Guarantee.RunnerConsistent` read it; production builds every
+row via `surface.Row`/`RowAt`. `surface.md` §8.1 updated (Placement-as-set; caseless ⟺ `AllowedCases` empty).
+
+Remaining: **§11.4c** (collapse the per-runner test machinery) and **§11.4d** (`allSurfaceGuarantees` →
+catalogue; drop the per-family `SurfaceGuarantees()` union; completeness meta-test for the
+declared-but-unbound backlog).
+
+### §11.4c — the runner[P] collapse (mapped + designed; not yet implemented)
+
+Goal: replace the ~13 `isXSurface` predicates and the ~12 `*PayloadsMatch` + ~12 `TestDiffX...SurfaceGuarantees`
+clones with generic drivers over a runner registry. The ~12 runners (failLoud, commandError, stageParseError,
+cursorBatch, create/drop/dropDatabase/listDatabases/listCollections/rename reply, lenientCommandOutcome,
+metaParseError) each have: a payload struct, an `XPayloadsBySurface()` builder, an `addXEvidence` label
+aggregator (all **hermetic**, in `*_fixtures_test.go`), and a `runXPayload` executor + `TestDiffX` (all
+**conformance**, `//go:build conformance`, in `*_diff_test.go`). `exprParity` is NOT a payload runner
+(rapid-generator-driven via `exprParityEvidenceSpecs`) — leave it as its own path.
+
+**The build-tag fork (the load-bearing design decision).** §8.1 says "one registry" holding both `valid`
+(hermetic) and `run` (conformance). But `run` references `*backends`, which is `//go:build conformance` —
+so a single `run`-bearing registry forces `checkRows` under conformance too, moving payload-shape validation
+out of the hermetic suite (a coverage regression). **Resolution: two registries** that share the payload
+builders — a hermetic `checker[P]` (payloads + `valid` + coverage) driving one `checkRows` meta-test
+(replacing the 12 `*PayloadsMatch` clones), and a conformance `executor[P]` (payloads + `run`) driving one
+`execute` meta-test (replacing the 12 `TestDiffX`). This keeps payload validation hermetic and is the
+faithful collapse respecting the build-tag split §8.1 omitted. (If a future maintainer prefers §8.1's literal
+single registry, the cost is payload-shape validation becoming conformance-only — flag to the user first.)
+
+**Coverage model.** Generalize the case-coverage check to coverage *keys* so case-runners and rename unify:
+`coverage func(P) any` (the key a payload covers) + `expected func(row) []any` (the keys a row requires);
+caseless runners set both nil. For case-aware runners coverage=the payload's `EvidenceCase`,
+expected=`row.Evidence.Cases`; for **rename** coverage=the payload's `renameCommandReplyState`,
+expected=`renameCommandReplyExpectedStates()`. `checkRows`: `RunnerConsistent(row)` for shape, payloads
+non-empty + `valid`, and (when coverage set) each payload's key ∈ expected, no dups, all expected covered.
+
+Each runner's `valid` closure is the per-payload shape check lifted verbatim from its current `*PayloadsMatch`
+test (e.g. cursorBatch: `setup==initial ⟺ cmd!=nil,getMoreCmd==nil,want.batchField=="firstBatch"`); its
+`run` closure is its current `runXPayload`. **Delete** the `isXSurface` predicates and the redundant
+`XExpectedCases` shape-helpers (coverage now comes from `row.Evidence.Cases` + the def); **keep**
+`stageParseErrorExpectedCode`/`metaParseErrorExpectedCode` (the executors probe these), `surfaceEvidence`/
+`addXEvidence` (the hermetic label net), `TestSurfaceGuaranteesHaveEvidence`, and the exprParity path.
+Suggested two commits: hermetic checker collapse (fully verifiable by `go test ./...`), then conformance
+executor collapse (verify by `go build -tags conformance`; the user runs the differential against the oracle).
+
+### §11.4d
+
+Repoint `allSurfaceGuarantees()` at `internal/catalogue` (the spine is the selector), drop the per-family
+`SurfaceGuarantees()` union once the meta-test proves equal coverage, and add the completeness meta-test
+that surfaces the declared-but-unbound backlog (`Registry.Unbound()` per family + the RunnerDef↔runner
+bijection from §11.4c).
 
 ## Constraints
 
