@@ -57,7 +57,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$setDifference"),
 		exprAtom("$setEquals"),
 		exprAtom("$setIsSubset"),
-		exprAtom("$range"),
 		exprAtom("$sortArray"),
 		exprAtom("$zip"),
 		exprAtom("$anyElementTrue"),
@@ -146,6 +145,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range mapFilterAtoms {
 		decls = append(decls, exprAtom(name, MapFilterPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range rangeAtoms {
+		decls = append(decls, exprAtom(name, RangePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -470,6 +473,26 @@ func MapFilterPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(mapFilterAtoms))
 	for _, n := range mapFilterAtoms {
 		m[n] = mapFilterPartition()
+	}
+	return m
+}
+
+// rangeAtoms is $range — a single byteExact "int/long" region over its integer args (reusing numericKinds,
+// no decimal): integer start/end/step produce the byteExact sequence array, a non-integral/non-numeric arg
+// rejects (34443/34445/34447) and a nullish arg yields null, both riding free through compareResults.
+var rangeAtoms = []string{"$range"}
+
+func rangePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("int/long", numericKinds, surface.CompareByteExact),
+	}}
+}
+
+// RangePartitions maps $range to its input-space partition (docs/design/surface.md §3.1, §11.5).
+func RangePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(rangeAtoms))
+	for _, n := range rangeAtoms {
+		m[n] = rangePartition()
 	}
 	return m
 }

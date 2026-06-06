@@ -1152,45 +1152,9 @@ func genRangeArg(t *rapid.T) any {
 	}
 }
 
-// TestDiffRangeRapid: $range must agree with the oracle byte-for-byte on the generated int32 array, or on
-// the same error — numeric/32-bit-integral start/end/step (34443-34448), non-zero step (34449), and the
-// ExceededMemoryLimit guard for an over-large result.
-func TestDiffRangeRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 4).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b"} {
-				if v := genRangeField(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		args := bson.A{genRangeArg(t), genRangeArg(t)}
-		if rapid.Bool().Draw(t, "range3") {
-			args = append(args, genRangeArg(t))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE("$range", args)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $range is driven per region from the spine by TestDiffRangeRegions (docs/design/surface.md §11.5): the
+// single byteExact "int/long" region. genRangeField / genRangeArg are its bound corpus + arg generators
+// (genRangeDoc / genRangeSpec in expr_range_regions_diff_test.go build the doc + $project spec from them).
 
 // --- $reduce differential ---
 
