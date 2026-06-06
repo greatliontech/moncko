@@ -168,6 +168,7 @@ const (
 	EvidenceCaseSortDuplicateKey                      EvidenceCase = "sortDuplicateKey"
 	EvidenceCaseProjectExpressionLookingSubprojection EvidenceCase = "projectExpressionLookingSubprojection"
 	EvidenceCaseOutNonFinalPosition                   EvidenceCase = "outNonFinalPosition"
+	EvidenceCaseOutSpecType                           EvidenceCase = "outSpecType"
 	EvidenceCaseListCollectionsFull                   EvidenceCase = "listCollectionsFull"
 	EvidenceCaseListCollectionsNameOnly               EvidenceCase = "listCollectionsNameOnly"
 	EvidenceCaseListCollectionsNameFilter             EvidenceCase = "listCollectionsNameFilter"
@@ -188,7 +189,7 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
 		EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop,
 		EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
-		EvidenceCaseOutNonFinalPosition,
+		EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
@@ -233,7 +234,7 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 	case EvidenceStageParseError:
 		switch c {
 		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
-			EvidenceCaseOutNonFinalPosition:
+			EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType:
 			return true
 		default:
 			return false

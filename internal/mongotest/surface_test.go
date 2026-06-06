@@ -720,6 +720,8 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 			return mongoerr.CodeFieldPathDollar, true
 		case surface.EvidenceCaseOutNonFinalPosition:
 			return mongoerr.CodeStageLastOnly, true
+		case surface.EvidenceCaseOutSpecType:
+			return mongoerr.CodeOutSpecType, true
 		}
 	}
 	return 0, false

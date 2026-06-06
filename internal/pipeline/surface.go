@@ -72,6 +72,7 @@ var stageSpecs = []stageSpec{
 	implementedStage("$documents", facetDisallowedStage, collectionlessStage),
 	implementedStage("$out", facetDisallowedStage, writeStage, withGuarantees(
 		stageParseError("$out", "non-final position", surface.EvidenceCaseOutNonFinalPosition),
+		stageParseError("$out", "non-string/non-object spec", surface.EvidenceCaseOutSpecType),
 	)),
 	implementedStage("$merge", facetDisallowedStage, writeStage),
 	implementedStage("$setWindowFields"),
