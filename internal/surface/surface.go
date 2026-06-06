@@ -157,48 +157,74 @@ func (r EvidenceRunner) Valid() bool {
 type EvidenceCase string
 
 const (
-	EvidenceCaseAbsent                                EvidenceCase = "absent"
-	EvidenceCaseEmpty                                 EvidenceCase = "empty"
-	EvidenceCaseWithDocs                              EvidenceCase = "withDocs"
-	EvidenceCaseDropDatabaseSingleCollection          EvidenceCase = "dropDatabaseSingleCollection"
-	EvidenceCaseDropDatabaseMultipleCollections       EvidenceCase = "dropDatabaseMultipleCollections"
-	EvidenceCaseDropDatabaseAbsent                    EvidenceCase = "dropDatabaseAbsent"
-	EvidenceCaseDropDatabaseRedrop                    EvidenceCase = "dropDatabaseRedrop"
-	EvidenceCaseSortEmptySpec                         EvidenceCase = "sortEmptySpec"
-	EvidenceCaseSortDuplicateKey                      EvidenceCase = "sortDuplicateKey"
-	EvidenceCaseProjectExpressionLookingSubprojection EvidenceCase = "projectExpressionLookingSubprojection"
-	EvidenceCaseOutNonFinalPosition                   EvidenceCase = "outNonFinalPosition"
-	EvidenceCaseOutSpecType                           EvidenceCase = "outSpecType"
-	EvidenceCaseOutObjectMissingDB                    EvidenceCase = "outObjectMissingDB"
-	EvidenceCaseOutObjectUnknownField                 EvidenceCase = "outObjectUnknownField"
-	EvidenceCaseMergeNonFinalPosition                 EvidenceCase = "mergeNonFinalPosition"
-	EvidenceCaseMergeObjectUnknownField               EvidenceCase = "mergeObjectUnknownField"
-	EvidenceCaseMergeSpecType                         EvidenceCase = "mergeSpecType"
-	EvidenceCaseMergeEmptyStringTarget                EvidenceCase = "mergeEmptyStringTarget"
-	EvidenceCaseMergeIntoCollEmpty                    EvidenceCase = "mergeIntoCollEmpty"
-	EvidenceCaseMergeObjectMissingInto                EvidenceCase = "mergeObjectMissingInto"
-	EvidenceCaseMergeOnType                           EvidenceCase = "mergeOnType"
-	EvidenceCaseMergeOnElementType                    EvidenceCase = "mergeOnElementType"
-	EvidenceCaseMergeOnEmptyArray                     EvidenceCase = "mergeOnEmptyArray"
-	EvidenceCaseMergeOnDuplicateField                 EvidenceCase = "mergeOnDuplicateField"
-	EvidenceCaseMergeOnEmptyFieldPath                 EvidenceCase = "mergeOnEmptyFieldPath"
-	EvidenceCaseMergeOnTrailingDotFieldPath           EvidenceCase = "mergeOnTrailingDotFieldPath"
-	EvidenceCaseMergeWhenMatchedType                  EvidenceCase = "mergeWhenMatchedType"
-	EvidenceCaseMergeWhenMatchedInvalidMode           EvidenceCase = "mergeWhenMatchedInvalidMode"
-	EvidenceCaseMergeWhenNotMatchedInvalidMode        EvidenceCase = "mergeWhenNotMatchedInvalidMode"
-	EvidenceCaseMergeLetWithoutPipeline               EvidenceCase = "mergeLetWithoutPipeline"
-	EvidenceCaseMergeLetReservedNew                   EvidenceCase = "mergeLetReservedNew"
-	EvidenceCaseListCollectionsFull                   EvidenceCase = "listCollectionsFull"
-	EvidenceCaseListCollectionsNameOnly               EvidenceCase = "listCollectionsNameOnly"
-	EvidenceCaseListCollectionsNameFilter             EvidenceCase = "listCollectionsNameFilter"
-	EvidenceCaseListCollectionsNameFilterNoMatch      EvidenceCase = "listCollectionsNameFilterNoMatch"
-	EvidenceCaseListDatabasesNameOnly                 EvidenceCase = "listDatabasesNameOnly"
-	EvidenceCaseListDatabasesFull                     EvidenceCase = "listDatabasesFull"
-	EvidenceCaseMetaNonString                         EvidenceCase = "metaNonString"
-	EvidenceCaseMetaUnknownName                       EvidenceCase = "metaUnknownName"
-	EvidenceCaseMetaScoreFeatureFlag                  EvidenceCase = "metaScoreFeatureFlag"
-	EvidenceCaseMetaScoreDetailsFeatureFlag           EvidenceCase = "metaScoreDetailsFeatureFlag"
-	EvidenceCaseRenameStateMatrix                     EvidenceCase = "renameStateMatrix"
+	EvidenceCaseAbsent                                    EvidenceCase = "absent"
+	EvidenceCaseEmpty                                     EvidenceCase = "empty"
+	EvidenceCaseWithDocs                                  EvidenceCase = "withDocs"
+	EvidenceCaseDropDatabaseSingleCollection              EvidenceCase = "dropDatabaseSingleCollection"
+	EvidenceCaseDropDatabaseMultipleCollections           EvidenceCase = "dropDatabaseMultipleCollections"
+	EvidenceCaseDropDatabaseAbsent                        EvidenceCase = "dropDatabaseAbsent"
+	EvidenceCaseDropDatabaseRedrop                        EvidenceCase = "dropDatabaseRedrop"
+	EvidenceCaseSortEmptySpec                             EvidenceCase = "sortEmptySpec"
+	EvidenceCaseSortDuplicateKey                          EvidenceCase = "sortDuplicateKey"
+	EvidenceCaseProjectExpressionLookingSubprojection     EvidenceCase = "projectExpressionLookingSubprojection"
+	EvidenceCaseOutNonFinalPosition                       EvidenceCase = "outNonFinalPosition"
+	EvidenceCaseOutSpecType                               EvidenceCase = "outSpecType"
+	EvidenceCaseOutObjectMissingDB                        EvidenceCase = "outObjectMissingDB"
+	EvidenceCaseOutObjectUnknownField                     EvidenceCase = "outObjectUnknownField"
+	EvidenceCaseMergeNonFinalPosition                     EvidenceCase = "mergeNonFinalPosition"
+	EvidenceCaseMergeObjectUnknownField                   EvidenceCase = "mergeObjectUnknownField"
+	EvidenceCaseMergeSpecType                             EvidenceCase = "mergeSpecType"
+	EvidenceCaseMergeEmptyStringTarget                    EvidenceCase = "mergeEmptyStringTarget"
+	EvidenceCaseMergeIntoCollEmpty                        EvidenceCase = "mergeIntoCollEmpty"
+	EvidenceCaseMergeObjectMissingInto                    EvidenceCase = "mergeObjectMissingInto"
+	EvidenceCaseMergeOnType                               EvidenceCase = "mergeOnType"
+	EvidenceCaseMergeOnElementType                        EvidenceCase = "mergeOnElementType"
+	EvidenceCaseMergeOnEmptyArray                         EvidenceCase = "mergeOnEmptyArray"
+	EvidenceCaseMergeOnDuplicateField                     EvidenceCase = "mergeOnDuplicateField"
+	EvidenceCaseMergeOnEmptyFieldPath                     EvidenceCase = "mergeOnEmptyFieldPath"
+	EvidenceCaseMergeOnTrailingDotFieldPath               EvidenceCase = "mergeOnTrailingDotFieldPath"
+	EvidenceCaseMergeWhenMatchedType                      EvidenceCase = "mergeWhenMatchedType"
+	EvidenceCaseMergeWhenMatchedInvalidMode               EvidenceCase = "mergeWhenMatchedInvalidMode"
+	EvidenceCaseMergeWhenNotMatchedInvalidMode            EvidenceCase = "mergeWhenNotMatchedInvalidMode"
+	EvidenceCaseMergeLetWithoutPipeline                   EvidenceCase = "mergeLetWithoutPipeline"
+	EvidenceCaseMergeLetReservedNew                       EvidenceCase = "mergeLetReservedNew"
+	EvidenceCaseMergeOnFieldPathTooDeep                   EvidenceCase = "mergeOnFieldPathTooDeep"
+	EvidenceCaseMergeOnAllowedDollarMissingIndex          EvidenceCase = "mergeOnAllowedDollarMissingIndex"
+	EvidenceCaseMergeWhenMatchedPipelineElementType       EvidenceCase = "mergeWhenMatchedPipelineElementType"
+	EvidenceCaseMergeWhenMatchedPipelineEmptyStage        EvidenceCase = "mergeWhenMatchedPipelineEmptyStage"
+	EvidenceCaseMergeWhenMatchedPipelineMultiField        EvidenceCase = "mergeWhenMatchedPipelineMultiField"
+	EvidenceCaseMergeWhenMatchedPipelineUnknownStage      EvidenceCase = "mergeWhenMatchedPipelineUnknownStage"
+	EvidenceCaseMergeWhenMatchedLookupSpecType            EvidenceCase = "mergeWhenMatchedLookupSpecType"
+	EvidenceCaseMergeWhenMatchedLookupCollectionless      EvidenceCase = "mergeWhenMatchedLookupCollectionless"
+	EvidenceCaseMergeWhenMatchedLookupEmptyFrom           EvidenceCase = "mergeWhenMatchedLookupEmptyFrom"
+	EvidenceCaseMergeWhenMatchedLookupObjectFrom          EvidenceCase = "mergeWhenMatchedLookupObjectFrom"
+	EvidenceCaseMergeWhenMatchedUnionWithSpecType         EvidenceCase = "mergeWhenMatchedUnionWithSpecType"
+	EvidenceCaseMergeWhenMatchedUnionWithCollectionless   EvidenceCase = "mergeWhenMatchedUnionWithCollectionless"
+	EvidenceCaseMergeWhenMatchedFacetNestedLookup         EvidenceCase = "mergeWhenMatchedFacetNestedLookup"
+	EvidenceCaseMergeWhenMatchedGraphLookupFromType       EvidenceCase = "mergeWhenMatchedGraphLookupFromType"
+	EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom      EvidenceCase = "mergeWhenMatchedGraphLookupEmptyFrom"
+	EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom     EvidenceCase = "mergeWhenMatchedGraphLookupObjectFrom"
+	EvidenceCaseMergeWhenMatchedOutEmptyTarget            EvidenceCase = "mergeWhenMatchedOutEmptyTarget"
+	EvidenceCaseMergeWhenMatchedOutObjectEmptyColl        EvidenceCase = "mergeWhenMatchedOutObjectEmptyColl"
+	EvidenceCaseMergeWhenMatchedMergeEmptyTarget          EvidenceCase = "mergeWhenMatchedMergeEmptyTarget"
+	EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget    EvidenceCase = "mergeWhenMatchedMergeObjectEmptyTarget"
+	EvidenceCaseMergeWhenMatchedMergeOnType               EvidenceCase = "mergeWhenMatchedMergeOnType"
+	EvidenceCaseMergeWhenMatchedMergeLetType              EvidenceCase = "mergeWhenMatchedMergeLetType"
+	EvidenceCaseMergeWhenMatchedMergeVersionEmpty         EvidenceCase = "mergeWhenMatchedMergeVersionEmpty"
+	EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement EvidenceCase = "mergeWhenMatchedMergeInnerPipelineElement"
+	EvidenceCaseMergeWhenMatchedPipelineBeforeOn          EvidenceCase = "mergeWhenMatchedPipelineBeforeOn"
+	EvidenceCaseMergeFailDiscardCombo                     EvidenceCase = "mergeFailDiscardCombo"
+	EvidenceCaseListCollectionsFull                       EvidenceCase = "listCollectionsFull"
+	EvidenceCaseListCollectionsNameOnly                   EvidenceCase = "listCollectionsNameOnly"
+	EvidenceCaseListCollectionsNameFilter                 EvidenceCase = "listCollectionsNameFilter"
+	EvidenceCaseListCollectionsNameFilterNoMatch          EvidenceCase = "listCollectionsNameFilterNoMatch"
+	EvidenceCaseListDatabasesNameOnly                     EvidenceCase = "listDatabasesNameOnly"
+	EvidenceCaseListDatabasesFull                         EvidenceCase = "listDatabasesFull"
+	EvidenceCaseMetaNonString                             EvidenceCase = "metaNonString"
+	EvidenceCaseMetaUnknownName                           EvidenceCase = "metaUnknownName"
+	EvidenceCaseMetaScoreFeatureFlag                      EvidenceCase = "metaScoreFeatureFlag"
+	EvidenceCaseMetaScoreDetailsFeatureFlag               EvidenceCase = "metaScoreDetailsFeatureFlag"
+	EvidenceCaseRenameStateMatrix                         EvidenceCase = "renameStateMatrix"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
@@ -216,6 +242,19 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseMergeOnTrailingDotFieldPath, EvidenceCaseMergeWhenMatchedType,
 		EvidenceCaseMergeWhenMatchedInvalidMode, EvidenceCaseMergeWhenNotMatchedInvalidMode,
 		EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew,
+		EvidenceCaseMergeOnFieldPathTooDeep, EvidenceCaseMergeOnAllowedDollarMissingIndex,
+		EvidenceCaseMergeWhenMatchedPipelineElementType, EvidenceCaseMergeWhenMatchedPipelineEmptyStage,
+		EvidenceCaseMergeWhenMatchedPipelineMultiField, EvidenceCaseMergeWhenMatchedPipelineUnknownStage,
+		EvidenceCaseMergeWhenMatchedLookupSpecType, EvidenceCaseMergeWhenMatchedLookupCollectionless,
+		EvidenceCaseMergeWhenMatchedLookupEmptyFrom, EvidenceCaseMergeWhenMatchedLookupObjectFrom,
+		EvidenceCaseMergeWhenMatchedUnionWithSpecType, EvidenceCaseMergeWhenMatchedUnionWithCollectionless,
+		EvidenceCaseMergeWhenMatchedFacetNestedLookup, EvidenceCaseMergeWhenMatchedGraphLookupFromType,
+		EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom, EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom,
+		EvidenceCaseMergeWhenMatchedOutEmptyTarget, EvidenceCaseMergeWhenMatchedOutObjectEmptyColl,
+		EvidenceCaseMergeWhenMatchedMergeEmptyTarget, EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget,
+		EvidenceCaseMergeWhenMatchedMergeOnType, EvidenceCaseMergeWhenMatchedMergeLetType,
+		EvidenceCaseMergeWhenMatchedMergeVersionEmpty, EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement,
+		EvidenceCaseMergeWhenMatchedPipelineBeforeOn, EvidenceCaseMergeFailDiscardCombo,
 		EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
 		EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
@@ -267,7 +306,20 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 			EvidenceCaseMergeOnEmptyArray, EvidenceCaseMergeOnDuplicateField, EvidenceCaseMergeOnEmptyFieldPath,
 			EvidenceCaseMergeOnTrailingDotFieldPath, EvidenceCaseMergeWhenMatchedType,
 			EvidenceCaseMergeWhenMatchedInvalidMode, EvidenceCaseMergeWhenNotMatchedInvalidMode,
-			EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew:
+			EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew,
+			EvidenceCaseMergeOnFieldPathTooDeep, EvidenceCaseMergeOnAllowedDollarMissingIndex,
+			EvidenceCaseMergeWhenMatchedPipelineElementType, EvidenceCaseMergeWhenMatchedPipelineEmptyStage,
+			EvidenceCaseMergeWhenMatchedPipelineMultiField, EvidenceCaseMergeWhenMatchedPipelineUnknownStage,
+			EvidenceCaseMergeWhenMatchedLookupSpecType, EvidenceCaseMergeWhenMatchedLookupCollectionless,
+			EvidenceCaseMergeWhenMatchedLookupEmptyFrom, EvidenceCaseMergeWhenMatchedLookupObjectFrom,
+			EvidenceCaseMergeWhenMatchedUnionWithSpecType, EvidenceCaseMergeWhenMatchedUnionWithCollectionless,
+			EvidenceCaseMergeWhenMatchedFacetNestedLookup, EvidenceCaseMergeWhenMatchedGraphLookupFromType,
+			EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom, EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom,
+			EvidenceCaseMergeWhenMatchedOutEmptyTarget, EvidenceCaseMergeWhenMatchedOutObjectEmptyColl,
+			EvidenceCaseMergeWhenMatchedMergeEmptyTarget, EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget,
+			EvidenceCaseMergeWhenMatchedMergeOnType, EvidenceCaseMergeWhenMatchedMergeLetType,
+			EvidenceCaseMergeWhenMatchedMergeVersionEmpty, EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement,
+			EvidenceCaseMergeWhenMatchedPipelineBeforeOn, EvidenceCaseMergeFailDiscardCombo:
 			return true
 		default:
 			return false

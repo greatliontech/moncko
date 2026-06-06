@@ -760,6 +760,58 @@ func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 			return mongoerr.CodeMergeLetNonPipeline, true
 		case surface.EvidenceCaseMergeLetReservedNew:
 			return mongoerr.CodeMergeLetReservedNew, true
+		case surface.EvidenceCaseMergeOnFieldPathTooDeep:
+			return mongoerr.CodeOverflow, true
+		case surface.EvidenceCaseMergeOnAllowedDollarMissingIndex:
+			return mongoerr.CodeMergeOnNoIndex, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineElementType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineEmptyStage:
+			return mongoerr.CodeLiteStageOneField, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineMultiField:
+			return mongoerr.CodeLiteStageOneField, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineUnknownStage:
+			return mongoerr.CodeUnknownStage, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupSpecType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupCollectionless:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupEmptyFrom:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupObjectFrom:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedUnionWithSpecType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedUnionWithCollectionless:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedFacetNestedLookup:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupFromType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedOutEmptyTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedOutObjectEmptyColl:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeEmptyTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget:
+			return mongoerr.CodeMergeIntoEmpty, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeOnType:
+			return mongoerr.CodeMergeOnType, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeLetType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeVersionEmpty:
+			return mongoerr.CodeIDLFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineBeforeOn:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeFailDiscardCombo:
+			return mongoerr.CodeMergeModeCombo, true
 		}
 	}
 	return 0, false
