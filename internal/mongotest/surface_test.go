@@ -278,6 +278,7 @@ func surfaceEvidence() map[string][]string {
 	addArrayOpRegionEvidence(m)
 	addStringConcatRegionEvidence(m)
 	addStringCaseRegionEvidence(m)
+	addDateExtractRegionEvidence(m)
 	return m
 }
 

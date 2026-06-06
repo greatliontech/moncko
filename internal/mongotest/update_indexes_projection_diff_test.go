@@ -1313,48 +1313,11 @@ func genDateArg(t *rapid.T, operand string) any {
 	}
 }
 
-// TestDiffDateExtractorsRapid: the UTC date component extractors ($year/$month/$dayOfMonth/$hour/
-// $minute/$second/$millisecond/$dayOfWeek/$dayOfYear/$week/$isoDayOfWeek/$isoWeek/$isoWeekYear) over
-// a corpus of Date/Timestamp/ObjectID/non-date/null fields must agree with the oracle byte-for-byte —
-// the component value (NumberInt, except $isoWeekYear's NumberLong), nullish → null, the 16006
-// coercion error for a non-date, and the 40535/40539/40536 parse errors across all argument shapes.
-func TestDiffDateExtractorsRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	ops := []string{"$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
-		"$dayOfWeek", "$dayOfYear", "$week", "$isoDayOfWeek", "$isoWeek", "$isoWeekYear"}
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if rapid.IntRange(0, 5).Draw(t, "p_"+f) != 0 { // ~83% present (so missing is exercised)
-					d.Set(f, genDateFieldV(t))
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		op := rapid.SampledFrom(ops).Draw(t, "dop")
-		operand := rapid.SampledFrom([]string{"$a", "$b", "$c", "$nope", "$$ROOT"}).Draw(t, "doperand")
-		expr := bD(bE(op, genDateArg(t, operand)))
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// The UTC date-component extractors ($year/$month/$dayOfMonth/$hour/$minute/$second/$millisecond/
+// $dayOfWeek/$dayOfYear/$week/$isoDayOfWeek/$isoWeek/$isoWeekYear) are driven per region from the spine by
+// TestDiffDateExtractRegions (docs/design/surface.md §11.5): the single byteExact "date" region.
+// genDateFieldV / genDateArg are its bound corpus + argument-shape generators (genDateExtractDoc /
+// genDateExtractSpec in expr_dateextract_regions_diff_test.go build the doc + $project spec from them).
 
 // dateTZGood is the curated, oracle-verified set of timezone identifiers (UTC/GMT aliases, the legacy
 // abbreviation zones, IANA region zones across all continents incl. half-/45-min and 30-min-DST zones,
@@ -1421,7 +1384,7 @@ func genDateTZArg(t *rapid.T) any {
 // timezone → null, the 40533 non-string-timezone error, and the 40485 unrecognized-zone error (at
 // parse for a constant zone, per-document for a dynamic $tz). Dates are curated to [1990, 2200] and
 // zones to the oracle-verified common set, the agreed-faithful envelope (docs/issues/date-tz-snapshot.md);
-// UTC and the full int64 date range are covered by TestDiffDateExtractorsRapid.
+// UTC and the full int64 date range are covered by TestDiffDateExtractRegions.
 func TestDiffDateTZRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()

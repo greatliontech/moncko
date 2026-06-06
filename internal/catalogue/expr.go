@@ -112,7 +112,7 @@ func exprDecls() []surface.AtomDecl {
 	}
 
 	for _, op := range dateExtractExprNames {
-		decls = append(decls, exprAtom(op))
+		decls = append(decls, exprAtom(op, DateExtractPartitions()[op].Rows(surface.Atom{Name: op})...))
 	}
 
 	for _, name := range mathAtomOrder {
@@ -388,6 +388,31 @@ func StringCasePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringCaseAtoms))
 	for _, n := range stringCaseAtoms {
 		m[n] = stringCasePartition()
+	}
+	return m
+}
+
+// dateExtractKinds are the operand kinds the UTC date-component extractors claim: a date-coercible value
+// (Datetime/Timestamp/ObjectID — byteExact success, all OperandOther), an int/double or non-date "other"
+// (→ 16006 coercion error), and nullish (→ null). The corpus emits no long/decimal. Argument-shape parse
+// errors (40535/40539/40536) also ride free through the outcome-aware compareResults.
+var dateExtractKinds = []surface.OperandKind{surface.OperandInt, surface.OperandDouble, surface.OperandNullish, surface.OperandOther}
+
+// dateExtractPartition is the input-space partition for the UTC date-component extractors: one byteExact
+// "date" region.
+func dateExtractPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("date", dateExtractKinds, surface.CompareByteExact),
+	}}
+}
+
+// DateExtractPartitions maps each date-component extractor to its input-space partition — the spine source
+// from which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffDateExtractRegions
+// and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func DateExtractPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(dateExtractExprNames))
+	for _, n := range dateExtractExprNames {
+		m[n] = dateExtractPartition()
 	}
 	return m
 }
