@@ -73,6 +73,7 @@ var stageSpecs = []stageSpec{
 	implementedStage("$out", facetDisallowedStage, writeStage, withGuarantees(
 		stageParseError("$out", "non-final position", surface.EvidenceCaseOutNonFinalPosition),
 		stageParseError("$out", "non-string/non-object spec", surface.EvidenceCaseOutSpecType),
+		stageParseError("$out", "object spec missing db", surface.EvidenceCaseOutObjectMissingDB),
 	)),
 	implementedStage("$merge", facetDisallowedStage, writeStage),
 	implementedStage("$setWindowFields"),

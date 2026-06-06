@@ -31,6 +31,7 @@ var stageParseErrorFixtures = []stageParseErrorFixture{
 	{name: "project expression-looking subprojection", pipeline: bson.A{bD(bE("$project", bD(bE("a", bD(bE("$add", bson.A{int32(1), int32(2)}), bE("b", int32(1)))))))}, evidenceCase: surface.EvidenceCaseProjectExpressionLookingSubprojection, expectedCode: mongoerr.CodeFieldPathDollar, evidence: []surfaceRef{{surface.FamilyStage, "$project", "expression-looking subprojection"}}},
 	{name: "out non-final position", pipeline: bson.A{bD(bE("$out", "x")), bD(bE("$match", bD()))}, evidenceCase: surface.EvidenceCaseOutNonFinalPosition, expectedCode: mongoerr.CodeStageLastOnly, evidence: []surfaceRef{{surface.FamilyStage, "$out", "non-final position"}}},
 	{name: "out non-string non-object spec", pipeline: bson.A{bD(bE("$out", int32(5)))}, evidenceCase: surface.EvidenceCaseOutSpecType, expectedCode: mongoerr.CodeOutSpecType, evidence: []surfaceRef{{surface.FamilyStage, "$out", "non-string/non-object spec"}}},
+	{name: "out object missing db", pipeline: bson.A{bD(bE("$out", bD(bE("coll", "x"))))}, evidenceCase: surface.EvidenceCaseOutObjectMissingDB, expectedCode: mongoerr.CodeIDLFailedToParse, evidence: []surfaceRef{{surface.FamilyStage, "$out", "object spec missing db"}}},
 }
 
 func addStageParseErrorEvidence(m map[string][]string) {

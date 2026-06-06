@@ -943,7 +943,7 @@ func compareCollectionByID(t failer, b *backends, coll string) {
 // compares the (empty) cursor result + error code, then reads the written collection back sorted by _id.
 // Covers the string / {db,coll} /
 // self forms with an optional $project, an empty source (target emptied), a duplicate-_id output (a
-// write error that must leave the target untouched), and the object-form IDL spec errors (40414 / 40415). ---
+// write error that must leave the target untouched), and the object-form unknown-field IDL spec error (40415). ---
 
 func TestDiffOut(t *testing.T) {
 	b := dialBackends(t)
@@ -1012,7 +1012,6 @@ func TestDiffOut(t *testing.T) {
 		src := freshColl()
 		defer dropColl(b, src)
 		for _, stage := range []bson.D{
-			bD(bE("$out", bD(bE("coll", "x")))),                                     // object missing db → 40414
 			bD(bE("$out", bD(bE("db", "d"), bE("coll", "x"), bE("bad", int32(1))))), // unknown field → 40415
 		} {
 			cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{stage}), bE("cursor", bD()))
