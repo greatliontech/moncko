@@ -60,17 +60,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$regexMatch"),
 		exprAtom("$regexFind"),
 		exprAtom("$regexFindAll"),
-		exprAtom("$substrBytes"),
-		exprAtom("$substr"),
-		exprAtom("$substrCP"),
-		exprAtom("$split"),
-		exprAtom("$trim"),
-		exprAtom("$ltrim"),
-		exprAtom("$rtrim"),
-		exprAtom("$indexOfBytes"),
-		exprAtom("$indexOfCP"),
-		exprAtom("$replaceOne"),
-		exprAtom("$replaceAll"),
 		exprAtom("$getField"),
 		exprAtom("$setField"),
 		exprAtom("$unsetField"),
@@ -153,6 +142,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range roundTruncAtoms {
 		decls = append(decls, exprAtom(name, RoundTruncPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range stringByteExactAtoms {
+		decls = append(decls, exprAtom(name, StringByteExactPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -548,6 +540,25 @@ func RoundTruncPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(roundTruncAtoms))
 	for _, n := range roundTruncAtoms {
 		m[n] = roundTruncPartition()
+	}
+	return m
+}
+
+// stringByteExactAtoms are the byteExact string operators ($substr*/$split/$trim*/$indexOf*/$replace*) —
+// each on the shared byteExact "string" region (stringConcatPartition, {int,nullish,other}): a string
+// operand produces the byteExact result, a non-string rejects (per-op codes), a nullish operand yields
+// null, and the arg/shape errors ride free through the outcome-aware compareResults. The corpus emits only
+// int among the numerics (no long/double/decimal) — claim what is proven.
+var stringByteExactAtoms = []string{
+	"$substrBytes", "$substr", "$substrCP", "$split", "$trim", "$ltrim", "$rtrim",
+	"$indexOfBytes", "$indexOfCP", "$replaceOne", "$replaceAll",
+}
+
+// StringByteExactPartitions maps each byteExact string atom to the shared "string" partition (§3.1, §11.5).
+func StringByteExactPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(stringByteExactAtoms))
+	for _, n := range stringByteExactAtoms {
+		m[n] = stringConcatPartition()
 	}
 	return m
 }
