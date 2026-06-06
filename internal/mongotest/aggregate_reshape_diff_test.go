@@ -382,30 +382,9 @@ func genMapFilterSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$filter", inner))))
 }
 
-// TestDiffMapFilterRapid: a random $map/$filter (loop-variable binding) over a random array-or-not
-// field must agree with the oracle on the result array (null/missing propagation, missing→null in $map
-// output, $filter limit truncation, order preservation) or on the argument-error code. A leading $sort
-// fixes the stream so a content-dependent error code is deterministic.
-func TestDiffMapFilterRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genArrayAccessorDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genMapFilterSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// $map/$filter are driven per region from the spine by TestDiffMapFilterRegions (docs/design/surface.md
+// §11.5): the single logicalOrdered "array" region. genArrayAccessorDoc / genMapFilterSpec are its bound
+// corpus + spec generators (reused directly by the region driver in expr_mapfilter_regions_diff_test.go).
 
 // --- $concatArrays / $in / $anyElementTrue / $allElementsTrue differential ---
 

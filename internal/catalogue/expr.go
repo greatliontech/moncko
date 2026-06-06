@@ -50,8 +50,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$arrayElemAt"),
 		exprAtom("$first"),
 		exprAtom("$last"),
-		exprAtom("$map"),
-		exprAtom("$filter"),
 		exprAtom("$concatArrays"),
 		exprAtom("$in"),
 		exprAtom("$setUnion"),
@@ -144,6 +142,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range reduceAtoms {
 		decls = append(decls, exprAtom(name, ReducePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range mapFilterAtoms {
+		decls = append(decls, exprAtom(name, MapFilterPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -440,6 +442,34 @@ func ReducePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(reduceAtoms))
 	for _, n := range reduceAtoms {
 		m[n] = reducePartition()
+	}
+	return m
+}
+
+// mapFilterKinds are the operand kinds the $map/$filter input claims: an array (logical-ordered success,
+// OperandOther), an int or non-array "other" (→ argument error), and nullish (→ null). The corpus emits no
+// long/double/decimal. Unlike the byteExact array operators, $map/$filter results are compared with the
+// logical compare (root field order relaxed, array order preserved), so the region's compare is
+// logicalOrdered, not byteExact.
+var mapFilterKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
+
+// mapFilterAtoms are the array loop operators — each a single logicalOrdered "array" region.
+var mapFilterAtoms = []string{"$map", "$filter"}
+
+// mapFilterPartition is the input-space partition for $map/$filter: one logicalOrdered "array" region.
+func mapFilterPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("array", mapFilterKinds, surface.CompareLogicalOrdered),
+	}}
+}
+
+// MapFilterPartitions maps each $map/$filter atom to its input-space partition — the spine source from which
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffMapFilterRegions and the
+// partition meta-tests (docs/design/surface.md §3.1, §11.5).
+func MapFilterPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(mapFilterAtoms))
+	for _, n := range mapFilterAtoms {
+		m[n] = mapFilterPartition()
 	}
 	return m
 }
