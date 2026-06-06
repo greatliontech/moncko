@@ -260,6 +260,7 @@ func describeSurface(g surface.Guarantee) string {
 func surfaceEvidence() map[string][]string {
 	m := map[string][]string{}
 	addFailLoudFixtureEvidence(m)
+	addBothRejectFixtureEvidence(m)
 	addCommandErrorEvidence(m)
 	addLenientCommandOutcomeEvidence(m)
 	addStageParseErrorEvidence(m)

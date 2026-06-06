@@ -69,13 +69,19 @@ const (
 	// value-for-value; the runner's evidence verifies the operator's observable contract instead (parse
 	// parity + a value invariant, e.g. $rand → both backends return a double in [0,1)). Used by EvidenceExprRand.
 	CompareNonDeterministic Compare = "nonDeterministic"
+	// CompareBothReject marks a row where BOTH backends reject the input: moncko loud (recognized-but-
+	// unimplemented → Unimplemented), the oracle with its own code. The guarantee is "neither silently
+	// succeeds" — moncko's loud code is pinned, the oracle's is intentionally not matched (used for
+	// internal-only operators a client cannot meaningfully invoke). Used by EvidenceBothReject.
+	CompareBothReject Compare = "bothReject"
 )
 
 // Valid reports whether c is one of the declared compare enum values.
 func (c Compare) Valid() bool {
 	switch c {
 	case CompareByteExact, CompareLogicalOrdered, CompareLogicalSet, CompareBoundedDoubleApprox,
-		CompareCommandOutcome, CompareErrorCode, CompareOracleOKMonckoUnsupported, CompareNonDeterministic:
+		CompareCommandOutcome, CompareErrorCode, CompareOracleOKMonckoUnsupported, CompareNonDeterministic,
+		CompareBothReject:
 		return true
 	default:
 		return false
@@ -146,6 +152,7 @@ const (
 	EvidenceExprParity            EvidenceRunner = "exprParity"
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
+	EvidenceBothReject            EvidenceRunner = "bothReject"
 )
 
 // The set of valid evidence-runner tokens is the key set of Runners (below); a runner's validity is its
@@ -460,6 +467,17 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareNonDeterministic},
 		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceBothReject attributes recognized-but-unimplemented operators that a client cannot meaningfully
+	// invoke (internal-only, e.g. $_internalSortKey): the oracle rejects them with its own code and moncko
+	// loud-fails (Unimplemented). The differential verifies BOTH reject (neither silently succeeds), pinning
+	// moncko's loud code; the oracle's code is intentionally not matched (CompareBothReject).
+	EvidenceBothReject: {
+		Name:        EvidenceBothReject,
+		Expectation: ExpectationFailLoud,
+		Oracle:      OracleStandaloneRejects,
+		Compare:     []Compare{CompareBothReject},
+		Placement:   []Placement{PlacementParseTime},
 	},
 }
 

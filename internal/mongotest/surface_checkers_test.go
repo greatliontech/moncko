@@ -135,6 +135,16 @@ func surfaceCheckers() []surfaceChecker {
 				}
 			},
 		},
+		payloadChecker[failLoudPayload]{
+			runner:   surface.EvidenceBothReject,
+			payloads: bothRejectPayloadsBySurface(),
+			label:    func(p failLoudPayload) string { return p.label },
+			valid: func(t *testing.T, row surface.Guarantee, p failLoudPayload) {
+				if p.cmd == nil {
+					t.Fatalf("%s: incomplete both-reject payload %#v", describeSurface(row), p)
+				}
+			},
+		},
 		payloadChecker[commandErrorPayload]{
 			runner:   surface.EvidenceCommandError,
 			payloads: commandErrorPayloadsBySurface(),

@@ -31,6 +31,25 @@ func addExprRandEvidence(m map[string][]string) {
 	m[key] = append(m[key], "TestDiffRandRapid", "TestDiffRandNotFolded")
 }
 
+// TestExprSurfaceIsTotal pins §3.1 totality for the expr family: every declared expr atom carries at least
+// one guarantee row — a region/parity/tree/rand row, a metaParseError, a failLoud row (client-facing
+// unimplemented), or a bothReject row (internal-only unimplemented). A *bare* declared atom (dispatched but
+// unattributed) has zero rows and fails here. This is the converse of surface.Bind's binding⊆declaration
+// panic; the other families' totality is tracked in docs/issues/catalogue-surface-totality.md (the global
+// TestSurfaceFamiliesAreTotal lands when they too are total).
+func TestExprSurfaceIsTotal(t *testing.T) {
+	fc := catalogue.Expressions()
+	withRows := map[string]bool{}
+	for _, row := range fc.Guarantees() {
+		withRows[row.Atom.Name] = true
+	}
+	for _, name := range fc.Names() {
+		if !withRows[name] {
+			t.Errorf("expr atom %q is declared but carries no guarantee row (bare) — every dispatched atom must declare an attributed guarantee (docs/design/surface.md §3.1)", name)
+		}
+	}
+}
+
 // TestExprTreeAtomsAreGenExprEmitted pins the EvidenceExprTree rows (catalogue.ExprTreeAtoms) equal to the
 // operators genExpr actually emits (genExprControlOps) — both directions — so a tree row whose generator
 // stopped emitting it (its evidence gone silent), or a generator op with no declared row, fails loudly.

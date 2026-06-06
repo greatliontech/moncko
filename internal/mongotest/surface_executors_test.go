@@ -95,6 +95,14 @@ func surfaceExecutors() []surfaceExecutor {
 				runFailLoudPayload(t, b, p)
 			},
 		},
+		payloadExecutor[failLoudPayload]{
+			runner:   surface.EvidenceBothReject,
+			payloads: bothRejectPayloadsBySurface(),
+			label:    func(p failLoudPayload) string { return p.label },
+			run: func(t *testing.T, b *backends, _ any, _ surface.Guarantee, p failLoudPayload) {
+				runBothRejectPayload(t, b, p)
+			},
+		},
 		payloadExecutor[commandErrorPayload]{
 			runner:   surface.EvidenceCommandError,
 			payloads: commandErrorPayloadsBySurface(),

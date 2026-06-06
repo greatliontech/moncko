@@ -34,3 +34,10 @@ func failLoudAt(name, region string, placement surface.Placement, issue string) 
 	g.Issue = issue
 	return g
 }
+
+// bothReject is the guarantee for a recognized-but-unimplemented operator a client cannot meaningfully
+// invoke (internal-only): both backends reject it (moncko loud Unimplemented, the oracle with its own code),
+// neither silently succeeds. moncko's loud code is pinned; the oracle's is not matched.
+func bothReject(name, region string) surface.Guarantee {
+	return surface.RowAt(surface.EvidenceBothReject, surface.Atom{Name: name}, region, surface.CompareBothReject, surface.PlacementParseTime)
+}

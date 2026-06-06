@@ -217,6 +217,26 @@ var failLoudUnimplementedExprFixtures = []failLoudCommandFixture{
 	{name: "expr-dateFromString", cmd: failLoudExprCmd(bD(bE("$dateFromString", bD(bE("dateString", "2024-01-01T00:00:00Z"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$dateFromString", "free-form string parse"}}},
 }
 
+// bothRejectExprFixtures attribute the internal-only expr operators (a client cannot meaningfully invoke
+// them): the oracle rejects each with its own code and moncko loud-fails — EvidenceBothReject verifies BOTH
+// reject (neither silently succeeds), pinning moncko's loud code and not matching the oracle's.
+var bothRejectExprFixtures = []failLoudCommandFixture{
+	{name: "expr-internalFindAllValuesAtPath", cmd: failLoudExprCmd(bD(bE("$_internalFindAllValuesAtPath", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalFindAllValuesAtPath", "internal operator"}}},
+	{name: "expr-internalFleBetween", cmd: failLoudExprCmd(bD(bE("$_internalFleBetween", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalFleBetween", "internal operator"}}},
+	{name: "expr-internalFleEq", cmd: failLoudExprCmd(bD(bE("$_internalFleEq", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalFleEq", "internal operator"}}},
+	{name: "expr-internalJsEmit", cmd: failLoudExprCmd(bD(bE("$_internalJsEmit", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalJsEmit", "internal operator"}}},
+	{name: "expr-internalKeyStringValue", cmd: failLoudExprCmd(bD(bE("$_internalKeyStringValue", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalKeyStringValue", "internal operator"}}},
+	{name: "expr-internalSortKey", cmd: failLoudExprCmd(bD(bE("$_internalSortKey", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalSortKey", "internal operator"}}},
+}
+
+// bothRejectPayloadsBySurface maps each EvidenceBothReject row to its invocation payload (shared by the
+// hermetic checker and the conformance executor, like failLoudPayloadsBySurface).
+func bothRejectPayloadsBySurface() map[string][]failLoudPayload {
+	m := map[string][]failLoudPayload{}
+	addCommandPayloads(m, bothRejectExprFixtures, failLoudSetupSeed)
+	return m
+}
+
 type failLoudExprFixture struct {
 	name     string
 	expr     bson.D
@@ -256,6 +276,14 @@ func failLoudDecimal(s string) bson.Decimal128 {
 
 func addFailLoudFixtureEvidence(m map[string][]string) {
 	for key, payloads := range failLoudPayloadsBySurface() {
+		for _, payload := range payloads {
+			m[key] = append(m[key], payload.label)
+		}
+	}
+}
+
+func addBothRejectFixtureEvidence(m map[string][]string) {
+	for key, payloads := range bothRejectPayloadsBySurface() {
 		for _, payload := range payloads {
 			m[key] = append(m[key], payload.label)
 		}

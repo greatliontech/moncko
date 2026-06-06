@@ -27,6 +27,38 @@ func assertOracleOKMonckoUnsupportedOnDB(t *testing.T, b *backends, db, label st
 	}
 }
 
+// assertBothRejectOnDB pins the EvidenceBothReject contract: BOTH backends reject the command — moncko with
+// the loud Unimplemented code (pinned), the oracle with its own code (logged, intentionally not matched).
+// The guarantee is "neither silently succeeds" for an internal-only operator a client cannot invoke.
+func assertBothRejectOnDB(t *testing.T, b *backends, db, label string, cmd bson.D) {
+	t.Helper()
+	_, oc, ook := runCmdOnDB(t, b.oracle, db, cmd)
+	if ook {
+		t.Fatalf("%s: oracle accepted both-reject fixture (expected rejection); command=%v", label, cmd)
+	}
+	_, mc, mok := runCmdOnDB(t, b.moncko, db, cmd)
+	if mok {
+		t.Fatalf("%s: moncko accepted both-reject fixture; expected loud %d; command=%v", label, mongoerr.CodeCommandNotSupported, cmd)
+	}
+	if mc != int32(mongoerr.CodeCommandNotSupported) {
+		t.Fatalf("%s: moncko code=%d, want %d; command=%v (oracle rejected with code %d, not matched)", label, mc, mongoerr.CodeCommandNotSupported, cmd, oc)
+	}
+}
+
+func runBothRejectPayload(t *testing.T, b *backends, payload failLoudPayload) {
+	t.Helper()
+	coll := freshColl()
+	defer dropColl(b, coll)
+	switch payload.setup {
+	case failLoudSetupNone:
+	case failLoudSetupSeed:
+		seedFailLoudCollection(t, b, coll)
+	default:
+		t.Fatalf("%s: unknown both-reject setup %q", payload.label, payload.setup)
+	}
+	assertBothRejectOnDB(t, b, payload.database(), payload.label, payload.cmd(coll))
+}
+
 func runCmdOnDB(t failer, c *mongo.Client, db string, cmd bson.D) (bson.Raw, int32, bool) {
 	t.Helper()
 	guardOracle(t)

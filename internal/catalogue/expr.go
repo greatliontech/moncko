@@ -880,6 +880,12 @@ func unimplementedGuarantees(name string) []surface.Guarantee {
 		return []surface.Guarantee{failLoudAt(name, "accumulator expression spelling", surface.PlacementParseTime, "")}
 	case "$dateFromString":
 		return []surface.Guarantee{failLoudAt(name, "free-form string parse", surface.PlacementParseTime, "docs/issues/datefromstring.md")}
+	case "$_internalFindAllValuesAtPath", "$_internalFleBetween", "$_internalFleEq",
+		"$_internalJsEmit", "$_internalKeyStringValue", "$_internalSortKey":
+		// Internal-only operators: a client cannot meaningfully invoke them — the oracle rejects them with
+		// its own code and moncko loud-fails. Both reject; moncko's code is pinned, the oracle's is not
+		// matched (docs/design/surface.md §3.1; docs/issues/catalogue-surface-totality.md).
+		return []surface.Guarantee{bothReject(name, "internal operator")}
 	default:
 		return nil
 	}
