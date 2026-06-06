@@ -24,16 +24,6 @@ func exprAtom(name string, guarantees ...surface.Guarantee) surface.AtomDecl {
 
 func exprDecls() []surface.AtomDecl {
 	decls := []surface.AtomDecl{
-		exprAtom("$eq"),
-		exprAtom("$ne"),
-		exprAtom("$lt"),
-		exprAtom("$lte"),
-		exprAtom("$gt"),
-		exprAtom("$gte"),
-		exprAtom("$cmp"),
-		exprAtom("$and"),
-		exprAtom("$or"),
-		exprAtom("$not"),
 		exprAtom("$cond"),
 		exprAtom("$ifNull"),
 		exprAtom("$switch"),
@@ -141,6 +131,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range convertUUIDAtoms {
 		decls = append(decls, exprAtom(name, ConvertUUIDPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range comparisonBooleanAtoms {
+		decls = append(decls, exprAtom(name, ComparisonBooleanPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -828,6 +821,36 @@ func ConvertUUIDPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(convertUUIDAtoms))
 	for _, n := range convertUUIDAtoms {
 		m[n] = convertUUIDPartition()
+	}
+	return m
+}
+
+// comparisonBooleanAtoms are the comparison operators ($eq/$ne/$lt/$lte/$gt/$gte/$cmp — a total order over
+// any two BSON values → a byteExact bool, or -1/0/1 for $cmp) and the boolean operators ($and/$or/$not —
+// truthiness coercion over any value → a byteExact bool). Both are **total** (they never error on operand
+// kind, and null is a value in the order / a falsy success, not an error or null-result), so each is a single
+// byteExact "any type" region claiming anyTypeKinds — there is no error/null/strength sub-space to split, so
+// these stay single-region permanently (the per-outcome tightening of docs/issues/region-outcome-split.md
+// does not apply). Arity/shape parse errors are data-independent and covered by TestDiffExprErrorsRapid.
+var comparisonBooleanAtoms = []string{
+	"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp",
+	"$and", "$or", "$not",
+}
+
+// comparisonBooleanPartition is the input-space partition for the comparison/boolean operators: one byteExact
+// "any type" region (the success holds — byteExact bool/int — over every operand kind).
+func comparisonBooleanPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("any type", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// ComparisonBooleanPartitions maps each comparison/boolean atom to its byteExact "any type" partition
+// (§3.1, §11.5).
+func ComparisonBooleanPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(comparisonBooleanAtoms))
+	for _, n := range comparisonBooleanAtoms {
+		m[n] = comparisonBooleanPartition()
 	}
 	return m
 }

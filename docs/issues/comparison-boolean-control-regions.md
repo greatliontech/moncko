@@ -1,8 +1,10 @@
 # Comparison / boolean / control operators — region declaration
 
-Lands: the next chunk — authored per-family with the established `TestDiffXRegions` template, **before**
-`generic-region-driver.md`, so the generic driver later collapses these along with every other family in one
-pass over the complete set (the locked "generalize once every family's region run-kinds are known" order)
+Lands: when the bucket-3 attribution question (below) is decided. **Buckets 1 + 2 are LANDED** — comparison
+(`$eq/$ne/$lt/$lte/$gt/$gte/$cmp`) and boolean (`$and/$or/$not`) are now a single byteExact "any type"
+region (`catalogue.ComparisonBooleanPartitions`) driven by `TestDiffComparisonRegions` /
+`TestDiffBooleanRegions`, conformance-green at 1000 checks. Only bucket 3 (control/`$expr` stay tree-covered)
+and its attribution sub-question remain.
 
 These expr operators are currently **bare** (`exprAtom` with no guarantee rows) — they had no standalone
 `TestDiffXRapid` to migrate in §11.5, so they fell outside the partition migration. They are exercised
