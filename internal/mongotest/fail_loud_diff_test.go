@@ -94,8 +94,25 @@ func runFailLoudPayload(t *testing.T, b *backends, payload failLoudPayload) {
 		seedFailLoudCollection(t, b, coll)
 		idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
 		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, idx), runCreateIndexes(t, b.moncko, coll, idx))
+	case failLoudSetupGeoIndex:
+		seedFailLoudCollection(t, b, coll)
+		createOracleIndex(t, b, payload.database(), coll, payload.label, bD(bE("key", bD(bE("loc", "2dsphere"))), bE("name", "loc_2dsphere")))
+	case failLoudSetupTextIndex:
+		seedFailLoudCollection(t, b, coll)
+		createOracleIndex(t, b, payload.database(), coll, payload.label, bD(bE("key", bD(bE("s", "text"))), bE("name", "s_text")))
 	default:
 		t.Fatalf("%s: unknown fail-loud setup %q", payload.label, payload.setup)
 	}
 	assertOracleOKMonckoUnsupportedOnDB(t, b, payload.database(), payload.label, payload.cmd(coll))
+}
+
+// createOracleIndex creates an index on the ORACLE only — the index a geo-near / $text fail-loud fixture
+// needs for the oracle to accept the query. moncko loud-fails the recognized-but-unimplemented operator at
+// parse time (before any index lookup), so it needs no index and may not support the index type; creating
+// it on moncko would be irrelevant noise (or a spurious failure).
+func createOracleIndex(t *testing.T, b *backends, db, coll, label string, idx bson.D) {
+	t.Helper()
+	if _, code, ok := runCmdOnDB(t, b.oracle, db, bD(bE("createIndexes", coll), bE("indexes", bson.A{idx}))); !ok {
+		t.Fatalf("%s: oracle createIndexes failed with code %d; index=%v", label, code, idx)
+	}
 }

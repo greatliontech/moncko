@@ -67,33 +67,39 @@ var pathOpDecls = func() []surface.AtomDecl {
 	for _, name := range queryPathTreeAtoms {
 		decls = append(decls, queryAtom(name, queryTreeRow(name)))
 	}
-	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch).
+	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch). The oracle posture
+	// is probed (docs/issues/catalogue-surface-totality.md workflow): client-facing / mongod-implemented
+	// operators carry failLoud (oracle accepts, moncko loud-fails 115); the internal-only operators mongod
+	// itself rejects carry bothReject (both reject — $_internalEqHash and $_internalSchemaBinDataEncryptedType,
+	// which mongod rejects with BadValue even when properly indexed). The geo operators are evidenced via a
+	// find: $geoWithin/$geoIntersects/$within run by collection scan, while $geoNear/$near/$nearSphere need a
+	// 2dsphere index the fixture creates oracle-side.
 	return append(decls,
 		queryAtom("$geoWithin", failLoud("$geoWithin", "geo query")),
-		queryAtom("$geoIntersects"),
-		queryAtom("$geoNear"),
-		queryAtom("$near"),
-		queryAtom("$nearSphere"),
-		queryAtom("$within"),
-		queryAtom("$_internalEqHash"),
-		queryAtom("$_internalExprEq"),
-		queryAtom("$_internalExprGt"),
-		queryAtom("$_internalExprGte"),
-		queryAtom("$_internalExprLt"),
-		queryAtom("$_internalExprLte"),
-		queryAtom("$_internalSchemaAllElemMatchFromIndex"),
-		queryAtom("$_internalSchemaBinDataEncryptedType"),
-		queryAtom("$_internalSchemaBinDataSubType"),
-		queryAtom("$_internalSchemaEq"),
-		queryAtom("$_internalSchemaFmod"),
-		queryAtom("$_internalSchemaMatchArrayIndex"),
-		queryAtom("$_internalSchemaMaxItems"),
-		queryAtom("$_internalSchemaMaxLength"),
-		queryAtom("$_internalSchemaMinItems"),
-		queryAtom("$_internalSchemaMinLength"),
-		queryAtom("$_internalSchemaObjectMatch"),
-		queryAtom("$_internalSchemaType"),
-		queryAtom("$_internalSchemaUniqueItems"),
+		queryAtom("$geoIntersects", failLoud("$geoIntersects", "geo query")),
+		queryAtom("$geoNear", failLoud("$geoNear", "geo query")),
+		queryAtom("$near", failLoud("$near", "geo query")),
+		queryAtom("$nearSphere", failLoud("$nearSphere", "geo query")),
+		queryAtom("$within", failLoud("$within", "geo query")),
+		queryAtom("$_internalEqHash", bothReject("$_internalEqHash", "internal operator")),
+		queryAtom("$_internalExprEq", failLoud("$_internalExprEq", "internal operator")),
+		queryAtom("$_internalExprGt", failLoud("$_internalExprGt", "internal operator")),
+		queryAtom("$_internalExprGte", failLoud("$_internalExprGte", "internal operator")),
+		queryAtom("$_internalExprLt", failLoud("$_internalExprLt", "internal operator")),
+		queryAtom("$_internalExprLte", failLoud("$_internalExprLte", "internal operator")),
+		queryAtom("$_internalSchemaAllElemMatchFromIndex", failLoud("$_internalSchemaAllElemMatchFromIndex", "internal operator")),
+		queryAtom("$_internalSchemaBinDataEncryptedType", bothReject("$_internalSchemaBinDataEncryptedType", "internal operator")),
+		queryAtom("$_internalSchemaBinDataSubType", failLoud("$_internalSchemaBinDataSubType", "internal operator")),
+		queryAtom("$_internalSchemaEq", failLoud("$_internalSchemaEq", "internal operator")),
+		queryAtom("$_internalSchemaFmod", failLoud("$_internalSchemaFmod", "internal operator")),
+		queryAtom("$_internalSchemaMatchArrayIndex", failLoud("$_internalSchemaMatchArrayIndex", "internal operator")),
+		queryAtom("$_internalSchemaMaxItems", failLoud("$_internalSchemaMaxItems", "internal operator")),
+		queryAtom("$_internalSchemaMaxLength", failLoud("$_internalSchemaMaxLength", "internal operator")),
+		queryAtom("$_internalSchemaMinItems", failLoud("$_internalSchemaMinItems", "internal operator")),
+		queryAtom("$_internalSchemaMinLength", failLoud("$_internalSchemaMinLength", "internal operator")),
+		queryAtom("$_internalSchemaObjectMatch", failLoud("$_internalSchemaObjectMatch", "internal operator")),
+		queryAtom("$_internalSchemaType", failLoud("$_internalSchemaType", "internal operator")),
+		queryAtom("$_internalSchemaUniqueItems", failLoud("$_internalSchemaUniqueItems", "internal operator")),
 	)
 }()
 
@@ -103,24 +109,27 @@ var pathlessOpDecls = func() []surface.AtomDecl {
 	for _, name := range queryPathlessTreeAtoms {
 		decls = append(decls, queryAtom(name, queryTreeRow(name)))
 	}
-	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch).
+	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch). Oracle posture probed
+	// (as for path ops): client-facing operators carry failLoud; the internal-only $_internalPath, which
+	// mongod rejects (code 10065), carries bothReject. $text needs a text index the fixture creates
+	// oracle-side; the rest run by collection scan.
 	return append(decls,
-		queryAtom("$alwaysFalse"),
-		queryAtom("$alwaysTrue"),
-		queryAtom("$sampleRate"),
+		queryAtom("$alwaysFalse", failLoud("$alwaysFalse", "constant predicate")),
+		queryAtom("$alwaysTrue", failLoud("$alwaysTrue", "constant predicate")),
+		queryAtom("$sampleRate", failLoud("$sampleRate", "sample rate")),
 		queryAtom("$where", failLoud("$where", "javascript runtime")),
-		queryAtom("$text"),
+		queryAtom("$text", failLoud("$text", "text search")),
 		queryAtom("$jsonSchema", failLoud("$jsonSchema", "schema query")),
-		queryAtom("$db"),
-		queryAtom("$id"),
-		queryAtom("$ref"),
-		queryAtom("$_internalBucketGeoWithin"),
-		queryAtom("$_internalPath"),
-		queryAtom("$_internalSchemaAllowedProperties"),
-		queryAtom("$_internalSchemaCond"),
-		queryAtom("$_internalSchemaMaxProperties"),
-		queryAtom("$_internalSchemaMinProperties"),
-		queryAtom("$_internalSchemaRootDocEq"),
-		queryAtom("$_internalSchemaXor"),
+		queryAtom("$db", failLoud("$db", "dbref operator")),
+		queryAtom("$id", failLoud("$id", "dbref operator")),
+		queryAtom("$ref", failLoud("$ref", "dbref operator")),
+		queryAtom("$_internalBucketGeoWithin", failLoud("$_internalBucketGeoWithin", "internal operator")),
+		queryAtom("$_internalPath", bothReject("$_internalPath", "internal operator")),
+		queryAtom("$_internalSchemaAllowedProperties", failLoud("$_internalSchemaAllowedProperties", "internal operator")),
+		queryAtom("$_internalSchemaCond", failLoud("$_internalSchemaCond", "internal operator")),
+		queryAtom("$_internalSchemaMaxProperties", failLoud("$_internalSchemaMaxProperties", "internal operator")),
+		queryAtom("$_internalSchemaMinProperties", failLoud("$_internalSchemaMinProperties", "internal operator")),
+		queryAtom("$_internalSchemaRootDocEq", failLoud("$_internalSchemaRootDocEq", "internal operator")),
+		queryAtom("$_internalSchemaXor", failLoud("$_internalSchemaXor", "internal operator")),
 	)
 }()

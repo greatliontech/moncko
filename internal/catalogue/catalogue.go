@@ -19,9 +19,12 @@ func Guarantees() []surface.Guarantee {
 	return rows
 }
 
-// failLoud is a parse-time fail-loud guarantee row for a recognized-but-unimplemented atom whose
-// divergence is an opted-partial — behaviour needing an external engine moncko deliberately does not
-// embed (architecture §0/§6). The oracle accepts the input; moncko returns a loud CommandNotSupported.
+// failLoud is a parse-time fail-loud guarantee row for a recognized-but-unimplemented atom the oracle
+// accepts while moncko returns a loud CommandNotSupported (architecture §0/§6). The oracle's acceptance
+// may be client-facing behaviour needing an external engine moncko deliberately does not embed (e.g.
+// $where javascript, $text search), or an operator mongod itself implements that moncko has simply not
+// built a parser for (e.g. the recognized internal match operators); the contract is the same either way
+// — oracle-OK, moncko-115. (Operators mongod ALSO rejects are bothReject, not failLoud.)
 func failLoud(name, region string) surface.Guarantee {
 	return failLoudAt(name, region, surface.PlacementParseTime, "")
 }

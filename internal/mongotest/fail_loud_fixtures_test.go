@@ -26,6 +26,12 @@ const (
 	failLoudSetupNone       failLoudSetup = "none"
 	failLoudSetupSeed       failLoudSetup = "seed"
 	failLoudSetupFindBounds failLoudSetup = "find-bounds"
+	// failLoudSetupGeoIndex / failLoudSetupTextIndex seed the collection and create the index the oracle
+	// needs to ACCEPT a geo-near / $text query, ORACLE-SIDE ONLY: moncko loud-fails the recognized-but-
+	// unimplemented operator at parse time (before any index lookup), so it needs no index — and may not
+	// support the 2dsphere/text index type at all.
+	failLoudSetupGeoIndex  failLoudSetup = "geo-index"
+	failLoudSetupTextIndex failLoudSetup = "text-index"
 )
 
 type failLoudPayload struct {
@@ -229,11 +235,102 @@ var bothRejectExprFixtures = []failLoudCommandFixture{
 	{name: "expr-internalSortKey", cmd: failLoudExprCmd(bD(bE("$_internalSortKey", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalSortKey", "internal operator"}}},
 }
 
+// --- query-operator fail-loud / both-reject fixtures (docs/issues/catalogue-surface-totality.md) ---
+//
+// Each recognized-but-unimplemented query operator is evidenced by a find whose filter is the operator.
+// The oracle posture was probed: client-facing / mongod-implemented operators carry failLoud (the oracle
+// runs the match while moncko loud-fails 115 at parse); the internal-only operators mongod itself rejects
+// carry bothReject. geo-near ($geoNear/$near/$nearSphere) and $text need a 2dsphere/text index the fixture
+// creates oracle-side; the rest run by collection scan over the seeded corpus.
+
+func geoNearPoint() bson.D {
+	return bD(bE("$geometry", bD(bE("type", "Point"), bE("coordinates", bson.A{float64(0), float64(0)}))))
+}
+
+func geoPolygon() bson.D {
+	return bD(bE("$geometry", bD(bE("type", "Polygon"), bE("coordinates", bson.A{
+		bson.A{bson.A{float64(-1), float64(-1)}, bson.A{float64(-1), float64(3)}, bson.A{float64(3), float64(3)}, bson.A{float64(3), float64(-1)}, bson.A{float64(-1), float64(-1)}},
+	}))))
+}
+
+func flQueryPath(op, field, region string, arg any) failLoudCommandFixture {
+	return failLoudCommandFixture{
+		name:     "query-" + op[1:],
+		cmd:      func(coll string) bson.D { return bD(bE("find", coll), bE("filter", bD(bE(field, bD(bE(op, arg)))))) },
+		evidence: []surfaceRef{{surface.FamilyQueryPath, op, region}},
+	}
+}
+
+func flQueryPathless(op, region string, arg any) failLoudCommandFixture {
+	return failLoudCommandFixture{
+		name:     "query-" + op[1:],
+		cmd:      func(coll string) bson.D { return bD(bE("find", coll), bE("filter", bD(bE(op, arg)))) },
+		evidence: []surfaceRef{{surface.FamilyQueryPathless, op, region}},
+	}
+}
+
+// failLoudQuerySeedFixtures: operators mongod accepts directly (collection scan over the seeded corpus).
+var failLoudQuerySeedFixtures = []failLoudCommandFixture{
+	flQueryPath("$geoIntersects", "loc", "geo query", geoNearPoint()),
+	flQueryPath("$within", "loc", "geo query", bD(bE("$box", bson.A{bson.A{float64(-1), float64(-1)}, bson.A{float64(3), float64(3)}}))),
+	flQueryPath("$_internalExprEq", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalExprGt", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalExprGte", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalExprLt", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalExprLte", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalSchemaAllElemMatchFromIndex", "f", "internal operator", bson.A{int32(0), bD(bE("f", int32(1)))}),
+	flQueryPath("$_internalSchemaBinDataSubType", "f", "internal operator", int32(0)),
+	flQueryPath("$_internalSchemaEq", "f", "internal operator", int32(1)),
+	flQueryPath("$_internalSchemaFmod", "f", "internal operator", bson.A{int32(3), int32(0)}),
+	flQueryPath("$_internalSchemaMatchArrayIndex", "f", "internal operator", bD(bE("index", int32(0)), bE("namePlaceholder", "i"), bE("expression", bD()))),
+	flQueryPath("$_internalSchemaMaxItems", "f", "internal operator", int32(1)),
+	flQueryPath("$_internalSchemaMaxLength", "f", "internal operator", int32(1)),
+	flQueryPath("$_internalSchemaMinItems", "f", "internal operator", int32(1)),
+	flQueryPath("$_internalSchemaMinLength", "f", "internal operator", int32(1)),
+	flQueryPath("$_internalSchemaObjectMatch", "f", "internal operator", bD()),
+	flQueryPath("$_internalSchemaType", "f", "internal operator", int32(2)),
+	flQueryPath("$_internalSchemaUniqueItems", "f", "internal operator", true),
+	flQueryPathless("$alwaysFalse", "constant predicate", int32(1)),
+	flQueryPathless("$alwaysTrue", "constant predicate", int32(1)),
+	flQueryPathless("$sampleRate", "sample rate", 0.5),
+	flQueryPathless("$db", "dbref operator", "x"),
+	flQueryPathless("$id", "dbref operator", int32(1)),
+	flQueryPathless("$ref", "dbref operator", "c"),
+	flQueryPathless("$_internalBucketGeoWithin", "internal operator", bD(bE("withinRegion", geoPolygon()), bE("field", "loc"))),
+	flQueryPathless("$_internalSchemaAllowedProperties", "internal operator", bD(bE("properties", bson.A{}), bE("namePlaceholder", "i"), bE("patternProperties", bson.A{}), bE("otherwise", bD()))),
+	flQueryPathless("$_internalSchemaCond", "internal operator", bson.A{bD(), bD(), bD()}),
+	flQueryPathless("$_internalSchemaMaxProperties", "internal operator", int32(1)),
+	flQueryPathless("$_internalSchemaMinProperties", "internal operator", int32(1)),
+	flQueryPathless("$_internalSchemaRootDocEq", "internal operator", bD()),
+	flQueryPathless("$_internalSchemaXor", "internal operator", bson.A{bD()}),
+}
+
+// failLoudQueryGeoIndexFixtures: geo-near operators mongod accepts only with a 2dsphere index.
+var failLoudQueryGeoIndexFixtures = []failLoudCommandFixture{
+	flQueryPath("$geoNear", "loc", "geo query", geoNearPoint()),
+	flQueryPath("$near", "loc", "geo query", geoNearPoint()),
+	flQueryPath("$nearSphere", "loc", "geo query", geoNearPoint()),
+}
+
+// failLoudQueryTextFixtures: $text needs a text index.
+var failLoudQueryTextFixtures = []failLoudCommandFixture{
+	flQueryPathless("$text", "text search", bD(bE("$search", "alpha"))),
+}
+
+// bothRejectQueryFixtures: internal-only query operators mongod itself rejects (BadValue / 10065) — both
+// backends reject, moncko's loud code pinned, the oracle's not matched.
+var bothRejectQueryFixtures = []failLoudCommandFixture{
+	flQueryPath("$_internalEqHash", "f", "internal operator", int32(5)),
+	flQueryPath("$_internalSchemaBinDataEncryptedType", "f", "internal operator", int32(0)),
+	flQueryPathless("$_internalPath", "internal operator", "f"),
+}
+
 // bothRejectPayloadsBySurface maps each EvidenceBothReject row to its invocation payload (shared by the
 // hermetic checker and the conformance executor, like failLoudPayloadsBySurface).
 func bothRejectPayloadsBySurface() map[string][]failLoudPayload {
 	m := map[string][]failLoudPayload{}
 	addCommandPayloads(m, bothRejectExprFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, bothRejectQueryFixtures, failLoudSetupSeed)
 	return m
 }
 
@@ -302,6 +399,9 @@ func failLoudPayloadsBySurface() map[string][]failLoudPayload {
 	addCommandPayloads(m, failLoudExternalEngineFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, failLoudOperatorStageFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, failLoudUnimplementedExprFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudQuerySeedFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudQueryGeoIndexFixtures, failLoudSetupGeoIndex)
+	addCommandPayloads(m, failLoudQueryTextFixtures, failLoudSetupTextIndex)
 	addExprPayloads(m, failLoudDecimalMathFixtures)
 	return m
 }

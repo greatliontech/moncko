@@ -68,3 +68,23 @@ func TestQueryTreeAtomsAreGenFilterEmitted(t *testing.T) {
 		}
 	}
 }
+
+// TestQuerySurfaceIsTotal pins §3.1 totality for the query families: every declared path and pathless
+// operator carries at least one guarantee row — a matcher-tree row (implemented), a failLoud row
+// (client-facing unimplemented), or a bothReject row (internal-only unimplemented mongod rejects). A bare
+// declared atom (dispatched but unattributed) has zero rows and fails here. This is the converse of
+// surface.Bind's binding⊆declaration panic; the global TestSurfaceFamiliesAreTotal lands when all families
+// are total (docs/issues/catalogue-surface-totality.md).
+func TestQuerySurfaceIsTotal(t *testing.T) {
+	for _, fc := range []surface.FamilyCatalogue{catalogue.PathOps(), catalogue.PathlessOps()} {
+		withRows := map[string]bool{}
+		for _, row := range fc.Guarantees() {
+			withRows[row.Atom.Name] = true
+		}
+		for _, name := range fc.Names() {
+			if !withRows[name] {
+				t.Errorf("%s atom %q is declared but carries no guarantee row (bare) — every dispatched atom must declare an attributed guarantee (docs/design/surface.md §3.1)", fc.Family(), name)
+			}
+		}
+	}
+}
