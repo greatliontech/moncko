@@ -18,19 +18,31 @@ const (
 )
 
 // Region is one layer of an atom's input-space partition (docs/design/surface.md §3.1): a guarantee of a
-// definite strength, the input kinds it claims, and the runner contract that shapes its derived row. The
-// guarantee is realized in internal/mongotest by a per-region generator + compare, joined by the region
-// Name. A region is built into a Guarantee row through its runner contract (Partition.Rows), so a region
-// cannot drift from its runner.
+// definite strength, the characterization of the inputs it claims, and the runner contract that shapes its
+// derived row. The guarantee is realized in internal/mongotest by a per-region generator + compare, joined
+// by the region Name. A region is built into a Guarantee row through its runner contract (Partition.Rows),
+// so a region cannot drift from its runner.
+//
+// The input characterization is the §3.1 classifier in its three forms — and exactly one applies:
+//   - Kinds set, Classifier empty: TYPE-BASED — a generic OperandKind evaluator routes (decimal vs double …).
+//   - Classifier set, Kinds empty: VALUE/STRUCTURAL — a token bound to a predicate function in mongotest
+//     (a negative operand, a divergent double, an out-of-bounds $merge spec). The spine stays data-only: the
+//     predicate lives in the test layer, joined by the token, exactly as Exec and runners are.
+//   - both empty: WILDCARD — claims the whole input space; the weakest layer of a concern (§3.1), the region
+//     a stronger nested region refines.
 type Region struct {
-	Name      string
-	Kinds     []OperandKind // the input kinds this region claims
-	Runner    EvidenceRunner
-	Compare   Compare // within the runner's permitted set (exprParity varies compare by region)
-	Placement Placement
-	Cases     []EvidenceCase
-	Issue     string
+	Name       string
+	Kinds      []OperandKind // type-based characterization; set ⟺ Classifier == ""
+	Classifier string        // value/structural classifier token (bound in mongotest); set ⟺ len(Kinds) == 0
+	Runner     EvidenceRunner
+	Compare    Compare // within the runner's permitted set (exprParity varies compare by region)
+	Placement  Placement
+	Cases      []EvidenceCase
+	Issue      string
 }
+
+// Wildcard reports whether the region claims the whole input space (no type or token characterization).
+func (r Region) Wildcard() bool { return len(r.Kinds) == 0 && r.Classifier == "" }
 
 // Partition is an atom's input-space partition: a strength-ordered, possibly-overlapping **layered cover**
 // of its domain (docs/design/surface.md §3.1), not a flat no-overlap tiling. Each region claims as much of
@@ -47,6 +59,9 @@ type Partition struct {
 func (p Partition) Rows(atom Atom) []Guarantee {
 	rows := make([]Guarantee, 0, len(p.Regions))
 	for _, r := range p.Regions {
+		if len(r.Kinds) > 0 && r.Classifier != "" {
+			panic("surface: region " + r.Name + " has both Kinds and Classifier; a region's characterization is one or the other")
+		}
 		g := RowAt(r.Runner, atom, r.Name, r.Compare, r.Placement, r.Cases...)
 		g.Issue = r.Issue
 		rows = append(rows, g)
@@ -98,15 +113,17 @@ func regionImplies(a, b Region) bool {
 }
 
 // Consistent reports whether the partition's overlapping regions are strength-consistent (docs/design/
-// surface.md §3.1, §8): any two regions that claim a common OperandKind must be strength-comparable — one
-// guarantee implies the other — so no input carries contradictory claims. Disjoint partitions (no shared
-// kind) are trivially consistent. It does not check coverage (no gaps), which needs a generator over the
-// domain (the §8 coverage meta-test). Returns the first inconsistency, or nil.
+// surface.md §3.1, §8): any two regions that could claim a common input must be strength-comparable — one
+// guarantee implies the other — so no input carries contradictory claims. Overlap is judged conservatively
+// by mightOverlap (type-based regions overlap iff they share a kind; wildcard and token regions are treated
+// as possibly-overlapping). It does not check coverage (no gaps), which needs a generator over the domain
+// (the §8 coverage meta-test); for token regions, true overlap is value-dependent and is confirmed
+// dynamically in mongotest. Returns the first inconsistency, or nil.
 func (p Partition) Consistent() error {
 	for i := range p.Regions {
 		for j := i + 1; j < len(p.Regions); j++ {
 			a, b := p.Regions[i], p.Regions[j]
-			if !sharesKind(a, b) {
+			if !mightOverlap(a, b) {
 				continue
 			}
 			if !regionImplies(a, b) && !regionImplies(b, a) {
@@ -115,6 +132,21 @@ func (p Partition) Consistent() error {
 		}
 	}
 	return nil
+}
+
+// mightOverlap reports, conservatively, whether two regions could claim a common input. Type-based regions
+// overlap iff they share a kind; a wildcard claims everything; a value/structural Classifier region's
+// membership is opaque to the spine, so it is treated as possibly-overlapping. The conservative direction is
+// safe for Consistent — it never misses a real inconsistency. Same-compare regions always imply each other,
+// so this only constrains genuinely different-strength regions, which should be strength-comparable anyway.
+func mightOverlap(a, b Region) bool {
+	if a.Wildcard() || b.Wildcard() {
+		return true
+	}
+	if a.Classifier != "" || b.Classifier != "" {
+		return true
+	}
+	return sharesKind(a, b)
 }
 
 func sharesKind(a, b Region) bool {

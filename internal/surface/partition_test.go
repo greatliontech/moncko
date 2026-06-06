@@ -34,6 +34,31 @@ func TestPartitionRowsDerivation(t *testing.T) {
 	}
 }
 
+func TestRegionWildcard(t *testing.T) {
+	if !(Region{Name: "w"}).Wildcard() {
+		t.Fatal("a region with neither Kinds nor Classifier should be a wildcard")
+	}
+	if (Region{Kinds: []OperandKind{OperandInt}}).Wildcard() {
+		t.Fatal("a type-based region is not a wildcard")
+	}
+	if (Region{Classifier: "tok"}).Wildcard() {
+		t.Fatal("a token region is not a wildcard")
+	}
+}
+
+func TestPartitionRowsRejectsBothCharacterizations(t *testing.T) {
+	p := Partition{Regions: []Region{
+		{Name: "bad", Kinds: []OperandKind{OperandInt}, Classifier: "tok",
+			Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
+	}}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Rows did not panic on a region with both Kinds and Classifier")
+		}
+	}()
+	p.Rows(Atom{Name: "$x"})
+}
+
 func TestPartitionKinds(t *testing.T) {
 	p := Partition{Regions: []Region{
 		{Name: "a", Kinds: []OperandKind{OperandInt, OperandLong}},
@@ -79,6 +104,31 @@ func TestPartitionConsistent(t *testing.T) {
 					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
 			}},
 			ok: false,
+		},
+		{
+			name: "wildcard weakest layer with a stronger nested region is consistent",
+			p: Partition{Regions: []Region{
+				{Name: "all approx", Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime}, // wildcard
+				exprP("decimal byte-exact subset", []OperandKind{OperandDecimal}, CompareByteExact),
+			}},
+			ok: true,
+		},
+		{
+			name: "wildcard overlapping a non-comparable token region is inconsistent",
+			p: Partition{Regions: []Region{
+				{Name: "all approx", Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime}, // wildcard
+				{Name: "structural fail-loud", Classifier: "someStructuralShape", Runner: EvidenceFailLoud,
+					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
+			}},
+			ok: false,
+		},
+		{
+			name: "token regions are possibly-overlapping; same strength is consistent",
+			p: Partition{Regions: []Region{
+				{Name: "structural a", Classifier: "shapeA", Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
+				{Name: "structural b", Classifier: "shapeB", Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
+			}},
+			ok: true,
 		},
 	}
 	for _, c := range cases {
