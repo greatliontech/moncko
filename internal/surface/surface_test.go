@@ -3,7 +3,7 @@ package surface
 import "testing"
 
 func TestRegistryDispatchAndMetadata(t *testing.T) {
-	reg := NewRegistry[string](FamilyExpr, func(name string) error { return errString(name) }, []Entry[string]{
+	reg := NewRegistry(FamilyExpr, func(name string) error { return errString(name) }, []Entry[string]{
 		{Name: "$b", Exec: "bee"},
 		{Name: "$a", Exec: "aye", Guarantees: []Guarantee{{Region: "all", Expectation: ExpectationParity, Compare: CompareByteExact, Oracle: OracleStandaloneOK, Placement: PlacementEvalTime, Evidence: Evidence{Runner: EvidenceExprParity}}}},
 	})
@@ -31,7 +31,7 @@ func TestRegistryRejectsDuplicateNames(t *testing.T) {
 			t.Fatal("NewRegistry accepted duplicate names")
 		}
 	}()
-	_ = NewRegistry[int](FamilyCommand, func(name string) error { return errString(name) }, []Entry[int]{
+	_ = NewRegistry(FamilyCommand, func(name string) error { return errString(name) }, []Entry[int]{
 		{Name: "x", Exec: 1},
 		{Name: "x", Exec: 2},
 	})

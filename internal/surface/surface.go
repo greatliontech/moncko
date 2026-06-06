@@ -403,16 +403,83 @@ type Catalogue interface {
 	Guarantees() []Guarantee
 }
 
-// Registry is a static, typed dispatch table for one family-owned production surface. It intentionally
-// has no global registration side effect; callers aggregate registries explicitly.
-type Registry[T any] struct {
-	family  Family
-	unknown func(string) error
-	entries map[string]Entry[T]
+// AtomDecl is one atom's data-only declaration on the spine: its identity and its guarantee rows. It
+// carries no executable payload — Exec attaches in the owning family package (Bind) and evidence
+// attaches in internal/mongotest. Definition-metadata fields grow per family as the catalogue
+// migration proceeds (docs/design/surface.md §12.1).
+type AtomDecl struct {
+	Atom       Atom
+	Guarantees []Guarantee
 }
 
-// NewRegistry builds a typed registry. It panics on malformed entries because registries are package-level
-// production declarations and duplicate names would make dispatch ambiguous.
+// FamilyCatalogue is the data-only spine for one family: every in-scope atom plus the family's
+// unknown-name and unimplemented routing rules. It owns "what exists" and "what is promised"; a family
+// package binds typed Exec against it with Bind (docs/design/surface.md §4–§6). It holds no executable
+// payload and has no global registration side effect — callers construct and bind it explicitly.
+type FamilyCatalogue struct {
+	family        Family
+	unknown       func(string) error
+	unimplemented func(string) error
+	decls         map[string]AtomDecl
+}
+
+// NewFamilyCatalogue builds a family catalogue. It panics on malformed declarations because the
+// catalogue is a package-level production declaration and a duplicate atom name would make the surface
+// ambiguous. unknown routes a name absent from the spine; unimplemented routes a declared atom with no
+// bound Exec (docs/design/surface.md §6).
+func NewFamilyCatalogue(family Family, unknown, unimplemented func(string) error, decls []AtomDecl) FamilyCatalogue {
+	if family == "" {
+		panic("surface: empty catalogue family")
+	}
+	if unknown == nil {
+		panic("surface: nil catalogue unknown function")
+	}
+	if unimplemented == nil {
+		panic("surface: nil catalogue unimplemented function")
+	}
+	m := make(map[string]AtomDecl, len(decls))
+	for _, decl := range decls {
+		if decl.Atom.Name == "" {
+			panic("surface: empty atom name in catalogue " + string(family))
+		}
+		if decl.Atom.Family == "" {
+			decl.Atom.Family = family
+		}
+		if decl.Atom.Family != family {
+			panic("surface: atom family mismatch for " + decl.Atom.Name)
+		}
+		if _, ok := m[decl.Atom.Name]; ok {
+			panic("surface: duplicate atom name " + decl.Atom.Name)
+		}
+		m[decl.Atom.Name] = decl
+	}
+	return FamilyCatalogue{family: family, unknown: unknown, unimplemented: unimplemented, decls: m}
+}
+
+// Family returns the catalogue family.
+func (c FamilyCatalogue) Family() Family { return c.family }
+
+// Names returns the declared atom names in deterministic order.
+func (c FamilyCatalogue) Names() []string { return sortedAtomNames(c.decls) }
+
+// Guarantees returns all guarantee rows declared across the catalogue's atoms.
+func (c FamilyCatalogue) Guarantees() []Guarantee { return declGuarantees(c.decls, c.Names()) }
+
+// Registry is a static, typed dispatch table for one family-owned production surface. It is produced
+// either by NewRegistry (legacy: every declared atom is bound) or by Bind against a FamilyCatalogue
+// (the spine model: a declared atom may be unbound, dispatching to the family's loud unimplemented
+// error). It has no global registration side effect; callers aggregate registries explicitly.
+type Registry[T any] struct {
+	family        Family
+	unknown       func(string) error
+	unimplemented func(string) error // nil for NewRegistry, where every declared atom is bound
+	decls         map[string]AtomDecl
+	execs         map[string]T
+}
+
+// NewRegistry builds a typed registry in which every declared atom is bound. It panics on malformed
+// entries because registries are package-level production declarations and duplicate names would make
+// dispatch ambiguous.
 func NewRegistry[T any](family Family, unknown func(string) error, entries []Entry[T]) Registry[T] {
 	if family == "" {
 		panic("surface: empty registry family")
@@ -420,7 +487,8 @@ func NewRegistry[T any](family Family, unknown func(string) error, entries []Ent
 	if unknown == nil {
 		panic("surface: nil registry unknown function")
 	}
-	m := make(map[string]Entry[T], len(entries))
+	decls := make(map[string]AtomDecl, len(entries))
+	execs := make(map[string]T, len(entries))
 	for _, entry := range entries {
 		if entry.Name == "" {
 			panic("surface: empty entry name")
@@ -434,62 +502,120 @@ func NewRegistry[T any](family Family, unknown func(string) error, entries []Ent
 		if entry.Atom.Name == "" {
 			entry.Atom.Name = entry.Name
 		}
-		if _, ok := m[entry.Name]; ok {
+		if _, ok := decls[entry.Name]; ok {
 			panic("surface: duplicate entry name " + entry.Name)
 		}
-		m[entry.Name] = entry
+		decls[entry.Name] = AtomDecl{Atom: entry.Atom, Guarantees: entry.Guarantees}
+		execs[entry.Name] = entry.Exec
 	}
-	return Registry[T]{family: family, unknown: unknown, entries: m}
+	return Registry[T]{family: family, unknown: unknown, decls: decls, execs: execs}
 }
 
-// Dispatch returns the typed executable payload for name, or the registry's family-specific unknown error.
+// Bind attaches typed Exec to the atoms a FamilyCatalogue declares, producing a dispatch Registry. It
+// panics if execs name an atom the catalogue does not declare — binding ⊆ definition
+// (docs/design/surface.md §5): a family cannot invent an atom outside the spine. A declared atom with
+// no Exec dispatches to the catalogue's loud unimplemented error (§6).
+func Bind[T any](c FamilyCatalogue, execs map[string]T) Registry[T] {
+	bound := make(map[string]T, len(execs))
+	for name, exec := range execs {
+		if _, ok := c.decls[name]; !ok {
+			panic("surface: bound exec for undeclared atom " + name + " in family " + string(c.family))
+		}
+		bound[name] = exec
+	}
+	return Registry[T]{
+		family:        c.family,
+		unknown:       c.unknown,
+		unimplemented: c.unimplemented,
+		decls:         c.decls,
+		execs:         bound,
+	}
+}
+
+// Dispatch resolves name three ways (docs/design/surface.md §6): a bound Exec is returned; a declared
+// atom with no bound Exec returns the family's loud unimplemented error; a name absent from the spine
+// returns the family's unknown-name error. For a NewRegistry every declared atom is bound, so the
+// middle branch is never reached.
 func (r Registry[T]) Dispatch(name string) (T, error) {
-	if entry, ok := r.entries[name]; ok {
-		return entry.Exec, nil
+	if exec, ok := r.execs[name]; ok {
+		return exec, nil
 	}
 	var zero T
+	if _, declared := r.decls[name]; declared && r.unimplemented != nil {
+		return zero, r.unimplemented(name)
+	}
 	return zero, r.unknown(name)
 }
 
-// Entry returns the full entry for name.
+// Entry returns the full entry for a declared name. Exec is the zero value when the atom is declared but
+// unbound; use Bound or Dispatch to distinguish.
 func (r Registry[T]) Entry(name string) (Entry[T], bool) {
-	entry, ok := r.entries[name]
-	return entry, ok
+	decl, ok := r.decls[name]
+	if !ok {
+		return Entry[T]{}, false
+	}
+	return Entry[T]{Name: name, Atom: decl.Atom, Exec: r.execs[name], Guarantees: decl.Guarantees}, true
 }
 
-// Has reports whether name belongs to this surface.
+// Has reports whether name is a declared atom of this surface (bound or not).
 func (r Registry[T]) Has(name string) bool {
-	_, ok := r.entries[name]
+	_, ok := r.decls[name]
 	return ok
+}
+
+// Bound reports whether name has a bound Exec — an implemented atom (docs/design/surface.md §3).
+func (r Registry[T]) Bound(name string) bool {
+	_, ok := r.execs[name]
+	return ok
+}
+
+// Unbound returns the declared atoms with no bound Exec, in deterministic order — the live, countable
+// "unimplemented" backlog (docs/design/surface.md §3, §8). It is always empty for a NewRegistry.
+func (r Registry[T]) Unbound() []string {
+	var out []string
+	for name := range r.decls {
+		if _, ok := r.execs[name]; !ok {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Family returns the registry family.
 func (r Registry[T]) Family() Family { return r.family }
 
-// Names returns the registered names in deterministic order.
-func (r Registry[T]) Names() []string {
-	out := make([]string, 0, len(r.entries))
-	for name := range r.entries {
+// Names returns the declared atom names in deterministic order.
+func (r Registry[T]) Names() []string { return sortedAtomNames(r.decls) }
+
+// Guarantees returns all guarantee rows declared on the registry's atoms.
+func (r Registry[T]) Guarantees() []Guarantee { return declGuarantees(r.decls, r.Names()) }
+
+// sortedAtomNames returns the keys of an atom-keyed map in deterministic order.
+func sortedAtomNames[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for name := range m {
 		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// Guarantees returns all guarantee rows declared on the registry entries.
-func (r Registry[T]) Guarantees() []Guarantee {
+// declGuarantees collects the guarantee rows of the named declarations, defaulting each row's atom
+// identity from its owning declaration.
+func declGuarantees(decls map[string]AtomDecl, names []string) []Guarantee {
 	var rows []Guarantee
-	for _, name := range r.Names() {
-		entry := r.entries[name]
-		for _, row := range entry.Guarantees {
+	for _, name := range names {
+		decl := decls[name]
+		for _, row := range decl.Guarantees {
 			if row.Atom.Family == "" {
-				row.Atom.Family = entry.Atom.Family
+				row.Atom.Family = decl.Atom.Family
 			}
 			if row.Atom.Name == "" {
-				row.Atom.Name = entry.Atom.Name
+				row.Atom.Name = decl.Atom.Name
 			}
 			if row.Atom.Owner == "" {
-				row.Atom.Owner = entry.Atom.Owner
+				row.Atom.Owner = decl.Atom.Owner
 			}
 			rows = append(rows, row)
 		}
