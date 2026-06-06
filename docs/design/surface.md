@@ -456,54 +456,63 @@ with no single source.**
 > all **derive** from that single declaration.
 
 ```go
-// internal/surface — vocabulary
-type CommandMeta struct {
-    Strict  bool          // strict commands reject unknown top-level fields (IDLUnknownField)
-    Options []OptionDecl
-    Errors  []OptionError // command-level contracts not keyed to an option (e.g. "missing collection")
-}
+// internal/surface — vocabulary (internal/surface/options.go)
+type CommandMeta struct{ Options []OptionDecl }
 type OptionDecl struct {
-    Name   string             // the field name (e.g. "collation")
-    Disp   OptionDisposition  // implemented | unimplementedLoud
-    Region string             // failLoud region when unimplementedLoud (e.g. "simple collation")
-    Errors []OptionError      // input-region errorCode contracts (e.g. {"negative"}, {"non-numeric"})
-    Group  *OptionGroup       // sub-options for a nested array/doc (updates[], indexes[])
+    Name      string           // the field name (e.g. "collation")
+    Loud      string           // != "" → unimplemented-loud own field; this is the fail-loud region
+    Generic   bool             // a generic arg (shared set): carries Contracts but is NOT a field-set entry
+    Contracts []OptionContract // errorCode / cursor-parity rows on this option
+    Group     *OptionGroup     // nested sub-options (updates[], indexes[], aggregate.cursor)
+}
+type OptionContract struct {
+    Kind   OptionContractKind  // OptionErrorCode | OptionCursorParity
+    Region string
+    Family Family              // row-family override for an irregular row (index "key" empty-pattern → IndexKey)
 }
 type OptionGroup struct {
-    Family  surface.Family    // FamilyNestedOption | FamilyIndexOption (the family of the sub-options)
-    Path    string            // path segment, e.g. "updates[]", "indexes[]"
-    Options []OptionDecl      // and an option here may itself carry Family override (index "key")
+    Family  Family             // the row family the sub-options take (FamilyNestedOption | FamilyIndexOption | …)
+    Path    string             // "[]" for an array element, "" for a sub-document
+    Options []OptionDecl
 }
-type OptionError struct{ Region string } // an errorCode contract region; the value-check is bound code
 ```
 
-Instances live in `internal/catalogue` (each command's `CommandMeta` rides its command `AtomDecl`).
+`CommandMeta` carries only the **option** surface. The command-atom guarantees (reply-parity rows, the
+lenient fail-loud rows, and the command-level `errorCode` rows — strict "unknown top-level field" and
+"missing collection") are declared **directly on the command `AtomDecl`** (like every other family's atom
+guarantees), not in `CommandMeta`; whether a command is strict stays a `command`-side wrapper choice. Two
+genuinely irregular rows that key to no single option — `find.min+max` (a min∧max *combination*) and the
+standalone `text` index-key row — are **direct catalogue rows**, not derived. Instances live in
+`internal/catalogue` (each command's `CommandMeta` rides its command `AtomDecl`).
 
 ### 13.3 What derives from the one declaration
 
 From a command's `CommandMeta`, `internal/command` derives — no second hand-list:
 
-- **the field set** (`validateFields`) — the top-level `Options` names (∪ the shared generic args, §13.5);
-- **the unsupported-option list** (`rejectUnsupportedCommandOptions`) — the `Options` with
-  `Disp == unimplementedLoud`;
-- **the guarantee rows** — `failLoud(FamilyOption, "cmd.opt", Region)` for each `unimplementedLoud`
-  option; `errorCode(FamilyOption, "cmd.opt", region)` for each option `Error`; the strict
-  "unknown top-level field" `errorCode(FamilyCommand, cmd, …)` when `Strict`; nested rows for each
-  `Group` (with its `Family` and `Path`); and the command-level `Errors`.
+- **the field set** (`validateFields`, `CommandMeta.FieldNames`) — the own (non-`Generic`) `Options`
+  names (∪ the shared generic args, §13.5);
+- **the unsupported-option list** (`rejectUnsupportedCommandOptions`, `CommandMeta.Unsupported`) — the
+  `Options` with `Loud != ""`;
+- **the guarantee rows** (`CommandMeta.Rows`) — a `failLoud(FamilyOption, "cmd.opt", Loud)` for each
+  `Loud` option; an `errorCode`/`cursorParity` row for each option `Contract` (family from the enclosing
+  group, or the contract's `Family` override); and nested rows for each `Group` (with its `Family` and
+  `Path`). The command-atom `errorCode` rows (strict "unknown top-level field", "missing collection")
+  are declared on the command `AtomDecl`, not derived here (§13.2).
 
 The `find.collation` example collapses to a single line:
-`{Name:"collation", Disp:unimplementedLoud, Region:"simple collation"}` — and the field set, the
-loud-fail, and the row all fall out of it.
+`{Name:"collation", Loud:"simple collation"}` — and the field set, the loud-fail, and the row all fall
+out of it.
 
 ### 13.4 What stays in `command` — the Exec analog
 
 The **value-validation logic** (is `maxTimeMS ≥ 0`? is `singleBatch` a bool?) is *behaviour*, not data —
-it stays in `command`, the same way the typed `Exec` does (§5). `OptionDecl.Errors` declares the
+it stays in `command`, the same way the typed `Exec` does (§5). An option's `Contracts` declare the
 *contract* (which error regions exist and are proven); the handler implements the *check*. So an
-`errorCode` option is the contract→implementation split applied to a value rule: spine owns "there is a
+`errorCode` contract is the contract→implementation split applied to a value rule: spine owns "there is a
 `negative` error for `find.maxTimeMS`," `command` owns the comparison, mongotest owns the proof. The two
 pieces of validation that are **purely structural** — unknown-field rejection and unimplemented-option
-loud-fail — *do* collapse into derived code (they are `Disp`/field-set functions of the declaration).
+loud-fail — *do* collapse into derived code (they are `FieldNames`/`Unsupported` functions of the
+declaration).
 
 ### 13.5 Family/path assignment and generic args
 
@@ -514,8 +523,8 @@ loud-fail — *do* collapse into derived code (they are `Disp`/field-set functio
   row name path is computed from the command + group paths (`update.updates[].collation`).
 - **Generic args** (`apiVersion`, `$db`, `maxTimeMS`, …) stay a **single shared set** (they apply to
   every command — not duplicated per command). A command may still attach per-command `errorCode`
-  contracts to a generic arg it value-checks (`find.maxTimeMS` negative) via an `OptionDecl` whose
-  `Disp == implemented` and `Errors` non-empty — declaring the contract without re-declaring the field.
+  contracts to a generic arg it value-checks (`find.maxTimeMS` negative) via an `OptionDecl` with
+  `Generic: true` and non-empty `Contracts` — declaring the contract without adding a field-set entry.
 
 ### 13.6 Collapse-check & what it fulfills
 
@@ -531,8 +540,9 @@ copies into one. The guarantee-only families need no separate dispatch mechanism
 
 Replaces the command step of §11.3:
 
-1. Add `surface.CommandMeta`/`OptionDecl`/`OptionGroup`/`OptionError` (vocabulary) + the derivation
-   helpers (field set, unsupported set, rows) in `internal/catalogue`.
+1. Add `surface.CommandMeta`/`OptionDecl`/`OptionContract`/`OptionGroup` (vocabulary) + the derivation
+   methods (`FieldNames`, `Unsupported`, `Rows(prefix)`) on `CommandMeta` in `internal/surface`. **Done**
+   (`internal/surface/options.go`, unit-tested).
 2. Author each command's `CommandMeta` in `internal/catalogue/command.go` (the single source). Verify the
    derived field set == today's `fieldSet`, the derived unsupported set == `unsupportedCommandOptions`,
    and the derived rows == today's `SurfaceGuarantees()` command/option/index rows (exact, both ways).
