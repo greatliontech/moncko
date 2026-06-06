@@ -152,6 +152,7 @@ const (
 	EvidenceExprParity            EvidenceRunner = "exprParity"
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
+	EvidenceQueryTree             EvidenceRunner = "queryTree"
 	EvidenceBothReject            EvidenceRunner = "bothReject"
 )
 
@@ -467,6 +468,19 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareNonDeterministic},
 		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceQueryTree attributes the implemented query operators (path: $eq/$gt/…/$bits*/$regex; pathless:
+	// $and/$or/$nor/$comment/$expr) — matcher nodes whose guarantee is that moncko selects the same
+	// documents as the oracle, with no operand-kind partition (the matcher analogue of EvidenceExprTree). It
+	// is evidenced by the compositional matcher-tree differential (genFilter in mongotest, run by
+	// TestDiffFindRapid), which exercises each as a filter node and byte-exactly compares the selected
+	// documents (ordered by _id) in the find cursor reply.
+	EvidenceQueryTree: {
+		Name:        EvidenceQueryTree,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareByteExact},
+		Placement:   []Placement{PlacementCursorReply},
 	},
 	// EvidenceBothReject attributes recognized-but-unimplemented operators that a client cannot meaningfully
 	// invoke (internal-only, e.g. $_internalSortKey): the oracle rejects them with its own code and moncko

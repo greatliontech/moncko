@@ -209,6 +209,20 @@ func genFilter(t *rapid.T, depth int) bson.D {
 	return bD(bE(field, genFieldPredicate(t)))
 }
 
+// genTopFilter wraps genFilter for the top-level find matcher differential, occasionally attaching a
+// top-level $comment — a no-op metadata operator (matchAll on both backends, accepted beside any other
+// clause) — so TestDiffFindRapid exercises the $comment query-tree atom (catalogue.QueryPathlessTreeAtoms),
+// keeping its EvidenceQueryTree evidence non-vacuous (the genFilterOps mirror in query_tree_regions_test.go
+// lists $comment). It is emitted only here at the top level, never inside $and/$or/$nor where its
+// acceptance beside other clauses is not guaranteed.
+func genTopFilter(t *rapid.T, depth int) bson.D {
+	f := genFilter(t, depth)
+	if rapid.IntRange(0, 4).Draw(t, "topcomment") == 0 {
+		f = append(f, bE("$comment", rapid.SampledFrom([]string{"c", "note", "trace"}).Draw(t, "topcommentv")))
+	}
+	return f
+}
+
 // TestDiffFindRapid: random match filters over random corpora must select identical documents on
 // moncko and the oracle — the property-based differential for the matcher (M.1/M.2). The generator
 // spans the operator surface and occasionally emits an invalid operator, so byte-exact result parity
@@ -224,7 +238,7 @@ func TestDiffFindRapid(t *testing.T) {
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)
 		}
-		seedAndCompareIn(t, b, coll, docs, genFilter(t, 3), byID)
+		seedAndCompareIn(t, b, coll, docs, genTopFilter(t, 3), byID)
 	})
 }
 
