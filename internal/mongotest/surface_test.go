@@ -289,6 +289,7 @@ func surfaceEvidence() map[string][]string {
 	addStringByteExactRegionEvidence(m)
 	addRegexRegionEvidence(m)
 	addGetSetFieldRegionEvidence(m)
+	addArrayLogicalRegionEvidence(m)
 	return m
 }
 

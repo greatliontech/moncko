@@ -46,14 +46,6 @@ func exprDecls() []surface.AtomDecl {
 			metaParseError("project score feature flag", surface.EvidenceCaseMetaScoreFeatureFlag),
 			metaParseError("project scoreDetails feature flag", surface.EvidenceCaseMetaScoreDetailsFeatureFlag),
 		),
-		exprAtom("$size"),
-		exprAtom("$arrayElemAt"),
-		exprAtom("$first"),
-		exprAtom("$last"),
-		exprAtom("$concatArrays"),
-		exprAtom("$in"),
-		exprAtom("$anyElementTrue"),
-		exprAtom("$allElementsTrue"),
 		exprAtom("$mergeObjects"),
 		exprAtom("$objectToArray"),
 		exprAtom("$arrayToObject"),
@@ -145,6 +137,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 	for _, name := range getSetFieldAtoms {
 		decls = append(decls, exprAtom(name, GetSetFieldPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range arrayLogicalAtoms {
+		decls = append(decls, exprAtom(name, ArrayLogicalPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -613,6 +608,29 @@ func GetSetFieldPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(getSetFieldAtoms))
 	for _, n := range getSetFieldAtoms {
 		m[n] = getSetFieldPartition()
+	}
+	return m
+}
+
+// arrayLogicalAtoms are the array-input operators compared with the logical compare: the accessors
+// ($size/$arrayElemAt/$first/$last — an accessed element may be a document, so root field order is relaxed)
+// and the concat/membership/truthiness operators ($concatArrays/$in/$anyElementTrue/$allElementsTrue). Each
+// is a single logicalOrdered "array" region (the shared mapFilterPartition, {int,nullish,other}): an array
+// input yields the result, a non-array rejects (per-op codes) and a nullish input yields null/missing, all
+// riding free through the outcome-aware compareResults. They share the {_id, arr|a|b} array corpus
+// (array/null/missing/non-array-int) with $map/$filter, so they reuse the same region. The corpus emits only
+// int among the numerics (no long/double/decimal) — claim what is proven.
+var arrayLogicalAtoms = []string{
+	"$size", "$arrayElemAt", "$first", "$last",
+	"$concatArrays", "$in", "$anyElementTrue", "$allElementsTrue",
+}
+
+// ArrayLogicalPartitions maps each array-input logical operator to the shared logicalOrdered "array"
+// partition (mapFilterPartition; §3.1, §11.5).
+func ArrayLogicalPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(arrayLogicalAtoms))
+	for _, n := range arrayLogicalAtoms {
+		m[n] = mapFilterPartition()
 	}
 	return m
 }

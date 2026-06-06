@@ -296,31 +296,10 @@ func genArrayAccessorSpec(t *rapid.T) bson.D {
 	}
 }
 
-// TestDiffArrayAccessorRapid: a random $project applying $size/$arrayElemAt/$first/$last to a random
-// array-or-not field must agree with the oracle on the result documents (null/missing propagation,
-// negative indexing, out-of-range → missing) or, when a doc's value triggers an argument error, on the
-// command-error code (17124/28689/28690/28691). A leading $sort by _id fixes the stream so the first
-// erroring doc's code is deterministic.
-func TestDiffArrayAccessorRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genArrayAccessorDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genArrayAccessorSpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// The array-accessor operators ($size/$arrayElemAt/$first/$last) are driven per region from the spine by
+// TestDiffArrayAccessorRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region.
+// genArrayAccessorDoc / genArrayAccessorSpec above are its bound corpus + spec generators (genArrayAccessorDoc
+// is also the shared corpus for $map/$filter).
 
 // --- $map / $filter differential (the loop-variable binding) ---
 
@@ -447,30 +426,9 @@ func genSetArraySpec(t *rapid.T) bson.D {
 	}
 }
 
-// TestDiffSetArrayRapid: a random $concatArrays/$in/$anyElementTrue/$allElementsTrue over random
-// array-or-not fields must agree with the oracle on the result (concatenation order, exact-equality
-// membership, element truthiness, null/short-circuit propagation) or on the argument-error code
-// (28664/40081/17040/17041/16020). A leading $sort fixes the stream for deterministic error codes.
-func TestDiffSetArrayRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-		docs := make([]bson.Raw, n)
-		for i := range docs {
-			docs[i] = genSetArrayDoc(t, i)
-		}
-		insertBoth(t, b, coll, docs)
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", genSetArraySpec(t))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
-	})
-}
+// $concatArrays/$in/$anyElementTrue/$allElementsTrue are driven per region from the spine by
+// TestDiffSetArrayRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region (shared
+// with the array accessors). genSetArrayDoc / genSetArraySpec above are its bound corpus + spec generators.
 
 // --- $mergeObjects / $objectToArray / $arrayToObject differential ---
 
