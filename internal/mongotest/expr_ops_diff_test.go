@@ -1282,40 +1282,9 @@ func genSortBy(t *rapid.T) any {
 	}
 }
 
-// TestDiffSortArrayRapid: $sortArray must agree with the oracle byte-for-byte on the sorted array, or on
-// the same error/null. Arrays stay small (<=6) so mongod's std::sort runs as a stable insertion sort,
-// matching moncko's stable sort even for value-equal cross-type elements.
-func TestDiffSortArrayRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			if v := genSortArrayFieldV(t); !value.IsMissing(v) {
-				d.Set("a", v)
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		expr := bD(bE("$sortArray", bD(bE("input", "$a"), bE("sortBy", genSortBy(t)))))
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $sortArray is driven per region from the spine by TestDiffSortArrayRegions (docs/design/surface.md §11.5):
+// the byteExact "array" region. genSortArrayFieldV / genSortBy are its bound corpus + sortBy generators
+// (genSortArrayDoc / genSortArraySpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec).
 
 // --- $zip differential ---
 
@@ -1332,59 +1301,9 @@ func genZipInput(t *rapid.T) any {
 	}
 }
 
-// TestDiffZipRapid: $zip must agree with the oracle byte-for-byte on the transposed array, or on the same
-// error/null — exercising useLongestLength, defaults (incl. the 34466/34467 misuse paths), and the
-// nullish-input (null) / non-array-input (34468) runtime paths.
-func TestDiffZipRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			for _, f := range []string{"a", "b", "c"} {
-				if v := genSetFieldV(t); !value.IsMissing(v) {
-					d.Set(f, v)
-				}
-			}
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		inputs := bson.A(rapid.SliceOfN(rapid.Custom(genZipInput), 1, 3).Draw(t, "ninputs"))
-		ninputs := len(inputs)
-		spec := bson.D{bE("inputs", inputs)}
-		if rapid.Bool().Draw(t, "zHaveLongest") {
-			spec = append(spec, bE("useLongestLength", rapid.Bool().Draw(t, "zLongest")))
-		}
-		// defaults: matching length, wrong length (34467 / 34466), or none.
-		switch rapid.IntRange(0, 4).Draw(t, "zdef") {
-		case 0:
-			defs := bson.A(rapid.SliceOfN(rapid.SampledFrom([]any{int32(0), nil, "d", int64(7)}), ninputs, ninputs).Draw(t, "zd"))
-			spec = append(spec, bE("defaults", defs))
-		case 1:
-			defs := make(bson.A, ninputs+1) // wrong length
-			for i := range defs {
-				defs[i] = int32(0)
-			}
-			spec = append(spec, bE("defaults", defs))
-		}
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", bD(bE("$zip", spec)))))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $zip is driven per region from the spine by TestDiffZipRegions (docs/design/surface.md §11.5): the
+// byteExact "array" region. genSetFieldV / genZipInput are its bound corpus + input generators (genZipDoc /
+// genZipSpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec from them).
 
 // --- find/sort over a multikey (array) sort field differential ---
 

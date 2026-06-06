@@ -282,6 +282,8 @@ func surfaceEvidence() map[string][]string {
 	addReduceRegionEvidence(m)
 	addMapFilterRegionEvidence(m)
 	addRangeRegionEvidence(m)
+	addSortArrayRegionEvidence(m)
+	addZipRegionEvidence(m)
 	return m
 }
 

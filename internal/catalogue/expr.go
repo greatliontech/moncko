@@ -57,8 +57,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$setDifference"),
 		exprAtom("$setEquals"),
 		exprAtom("$setIsSubset"),
-		exprAtom("$sortArray"),
-		exprAtom("$zip"),
 		exprAtom("$anyElementTrue"),
 		exprAtom("$allElementsTrue"),
 		exprAtom("$mergeObjects"),
@@ -149,6 +147,13 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range rangeAtoms {
 		decls = append(decls, exprAtom(name, RangePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range sortArrayAtoms {
+		decls = append(decls, exprAtom(name, SortArrayPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+	for _, name := range zipAtoms {
+		decls = append(decls, exprAtom(name, ZipPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -495,6 +500,21 @@ func RangePartitions() map[string]surface.Partition {
 		m[n] = rangePartition()
 	}
 	return m
+}
+
+// sortArrayAtoms ($sortArray) and zipAtoms ($zip) are array-valued operators sharing the byteExact "array"
+// region (arrayOpPartition, numericKinds): an array input produces the byteExact result, a non-array rejects
+// (2942505… / 34468) and a nullish input yields null, riding free through compareResults.
+var sortArrayAtoms = []string{"$sortArray"}
+var zipAtoms = []string{"$zip"}
+
+// SortArrayPartitions / ZipPartitions map their atom to the shared byteExact "array" partition
+// (docs/design/surface.md §3.1, §11.5).
+func SortArrayPartitions() map[string]surface.Partition {
+	return map[string]surface.Partition{"$sortArray": arrayOpPartition()}
+}
+func ZipPartitions() map[string]surface.Partition {
+	return map[string]surface.Partition{"$zip": arrayOpPartition()}
 }
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {

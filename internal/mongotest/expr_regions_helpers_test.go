@@ -20,6 +20,26 @@ type regionBinding struct {
 	region string // the spine region name within the family's partition
 }
 
+// genNumericKindsOperand roams the numericKinds domain — int/long/double (success or ride-free per family),
+// null (nullish), and a non-numeric string ("other") — one value of each kind drawn uniformly, for the §8
+// coverage proof of any single-region family whose operand domain is numericKinds (no decimal). A family
+// whose "other" success is specifically an array (e.g. $sortArray/$zip) still coverages here via the string
+// "other" — coverage is kind-level, and array also maps to OperandOther.
+func genNumericKindsOperand(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "nko") {
+	case 0:
+		return value.Int32(rapid.Int32().Draw(t, "nki"))
+	case 1:
+		return value.Int64(rapid.Int64().Draw(t, "nkl"))
+	case 2:
+		return value.Double(genFloat(t))
+	case 3:
+		return value.Null{}
+	default:
+		return value.Str("x")
+	}
+}
+
 // addRegionEvidence binds each (op, region) the bindings name to its region differential's evidence label
 // (driver + "/" + binding label), for surfaceEvidence().
 func addRegionEvidence(m map[string][]string, bindings []regionBinding, driver string) {
