@@ -52,7 +52,6 @@ func exprDecls() []surface.AtomDecl {
 		exprAtom("$last"),
 		exprAtom("$map"),
 		exprAtom("$filter"),
-		exprAtom("$reduce"),
 		exprAtom("$concatArrays"),
 		exprAtom("$in"),
 		exprAtom("$setUnion"),
@@ -141,6 +140,10 @@ func exprDecls() []surface.AtomDecl {
 
 	for _, name := range stringCaseAtoms {
 		decls = append(decls, exprAtom(name, StringCasePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range reduceAtoms {
+		decls = append(decls, exprAtom(name, ReducePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
 	for _, name := range unimplementedExprNames {
@@ -413,6 +416,30 @@ func DateExtractPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(dateExtractExprNames))
 	for _, n := range dateExtractExprNames {
 		m[n] = dateExtractPartition()
+	}
+	return m
+}
+
+// reduceAtoms is the $reduce fold operator — a single byteExact "array" region over its input operand: an
+// array folds to the byteExact result, a non-array rejects (40080) and a nullish input yields null, both
+// riding free through the outcome-aware compareResults. The input domain is numericKinds (an array lands in
+// OperandOther; no decimal).
+var reduceAtoms = []string{"$reduce"}
+
+// reducePartition is the input-space partition for $reduce: one byteExact "array" region.
+func reducePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("array", numericKinds, surface.CompareByteExact),
+	}}
+}
+
+// ReducePartitions maps $reduce to its input-space partition — the spine source from which exprDecls derives
+// the row and which internal/mongotest reads to drive TestDiffReduceRegions and the partition meta-tests
+// (docs/design/surface.md §3.1, §11.5).
+func ReducePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(reduceAtoms))
+	for _, n := range reduceAtoms {
+		m[n] = reducePartition()
 	}
 	return m
 }

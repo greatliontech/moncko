@@ -1244,51 +1244,10 @@ func genReduceIn(t *rapid.T) any {
 	}
 }
 
-// TestDiffReduceRapid: $reduce must agree with the oracle byte-for-byte on the fold result, or on the
-// same error/null — exercising $$this/$$value binding, the empty-input (returns initialValue) and
-// nullish-input (null) / non-array (40080) paths.
-func TestDiffReduceRapid(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			if v := genReduceField(t); !value.IsMissing(v) {
-				d.Set("a", v)
-			}
-			d.Set("b", genReduceElem(t))
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		// input operand: usually the array field, sometimes an inline constant array / non-array.
-		var input any = "$a"
-		switch rapid.IntRange(0, 4).Draw(t, "rinput") {
-		case 0:
-			input = genSetScalarB(t) // constant non-array / null
-		case 1:
-			input = genSetScalarArrayB(t, "ricn")
-		}
-		// initialValue: 0, 1, [], a small scalar, or the $b field.
-		initial := rapid.SampledFrom([]any{int32(0), int32(1), bson.A{}, "$b"}).Draw(t, "rinit")
-		expr := bD(bE("$reduce", bD(bE("input", input), bE("initialValue", initial), bE("in", genReduceIn(t)))))
-		pipeline := bson.A{
-			bD(bE("$sort", bD(bE("_id", 1)))),
-			bD(bE("$project", bD(bE("r", expr)))),
-		}
-		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
-	})
-}
+// $reduce is driven per region from the spine by TestDiffReduceRegions (docs/design/surface.md §11.5): the
+// single byteExact "array" region. genReduceField / genReduceElem / genReduceIn / genSetScalarB /
+// genSetScalarArrayB are its bound corpus + input/fold generators (genReduceDoc / genReduceSpec in
+// expr_reduce_regions_diff_test.go build the doc + $project spec from them).
 
 // --- $sortArray differential ---
 
