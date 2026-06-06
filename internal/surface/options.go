@@ -157,7 +157,8 @@ func appendOptionRows(rows *[]Guarantee, base string, family Family, opts []Opti
 	for _, o := range opts {
 		name := base + "." + o.Name
 		if o.Loud != "" {
-			*rows = append(*rows, optGuarantee(family, name, o.Loud, ExpectationFailLoud, CompareOracleOKMonckoUnsupported, OracleStandaloneOK, PlacementCommandError, EvidenceFailLoud))
+			// An opted-partial option loud-fails at command-error placement; failLoud is multi-placement, so RowAt.
+			*rows = append(*rows, RowAt(EvidenceFailLoud, Atom{Family: family, Name: name}, o.Loud, CompareOracleOKMonckoUnsupported, PlacementCommandError))
 		}
 		for _, c := range o.Contracts {
 			fam := family
@@ -173,22 +174,11 @@ func appendOptionRows(rows *[]Guarantee, base string, family Family, opts []Opti
 }
 
 func optContractRow(family Family, name string, c OptionContract) Guarantee {
+	atom := Atom{Family: family, Name: name}
 	switch c.Kind {
 	case OptionCursorParity:
-		return optGuarantee(family, name, c.Region, ExpectationParity, CompareByteExact, OracleStandaloneOK, PlacementCursorReply, EvidenceCursorBatch)
+		return Row(EvidenceCursorBatch, atom, c.Region)
 	default: // OptionErrorCode
-		return optGuarantee(family, name, c.Region, ExpectationError, CompareErrorCode, OracleStandaloneRejects, PlacementCommandError, EvidenceCommandError)
-	}
-}
-
-func optGuarantee(family Family, name, region string, exp Expectation, cmp Compare, oracle Oracle, placement Placement, runner EvidenceRunner) Guarantee {
-	return Guarantee{
-		Atom:        Atom{Family: family, Name: name},
-		Region:      region,
-		Expectation: exp,
-		Compare:     cmp,
-		Oracle:      oracle,
-		Placement:   placement,
-		Evidence:    Evidence{Runner: runner},
+		return Row(EvidenceCommandError, atom, c.Region)
 	}
 }

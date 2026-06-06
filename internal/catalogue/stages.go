@@ -196,13 +196,5 @@ var stageDecls = []stage{
 }
 
 func stageParseError(name, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: surface.FamilyStage, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationError,
-		Compare:     surface.CompareErrorCode,
-		Oracle:      surface.OracleStandaloneRejects,
-		Placement:   surface.PlacementParseTime,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceStageParseError, Cases: []surface.EvidenceCase{evidenceCase}},
-	}
+	return surface.Row(surface.EvidenceStageParseError, surface.Atom{Family: surface.FamilyStage, Name: name}, region, evidenceCase)
 }

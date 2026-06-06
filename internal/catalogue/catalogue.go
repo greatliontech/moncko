@@ -13,14 +13,7 @@ func failLoud(name, region string) surface.Guarantee {
 // and an optional issue-doc note explaining why the row is weaker than parity. The atom's family is
 // left empty and defaulted from the owning declaration when guarantees are collected.
 func failLoudAt(name, region string, placement surface.Placement, issue string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationFailLoud,
-		Compare:     surface.CompareOracleOKMonckoUnsupported,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   placement,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
-		Issue:       issue,
-	}
+	g := surface.RowAt(surface.EvidenceFailLoud, surface.Atom{Name: name}, region, surface.CompareOracleOKMonckoUnsupported, placement)
+	g.Issue = issue
+	return g
 }

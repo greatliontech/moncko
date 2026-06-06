@@ -261,6 +261,50 @@ func TestRunnersWellFormed(t *testing.T) {
 	}
 }
 
+func TestRowConstructors(t *testing.T) {
+	// Row derives all four shape fields from a single-shape runner's contract.
+	g := Row(EvidenceCommandError, Atom{Family: FamilyOption, Name: "x.y"}, "negative")
+	if g.Expectation != ExpectationError || g.Compare != CompareErrorCode || g.Oracle != OracleStandaloneRejects || g.Placement != PlacementCommandError {
+		t.Fatalf("Row shape = %+v", g)
+	}
+	if !g.RunnerConsistent() {
+		t.Fatal("Row produced a non-RunnerConsistent row")
+	}
+	// RowAt picks a permitted compare/placement; expectation/oracle still come from the contract.
+	g = RowAt(EvidenceFailLoud, Atom{Name: "$x"}, "decimal", CompareOracleOKMonckoUnsupported, PlacementEvalTime)
+	if g.Expectation != ExpectationFailLoud || g.Oracle != OracleStandaloneOK || g.Placement != PlacementEvalTime {
+		t.Fatalf("RowAt shape = %+v", g)
+	}
+	if !g.RunnerConsistent() {
+		t.Fatal("RowAt produced a non-RunnerConsistent row")
+	}
+
+	for name, fn := range map[string]func(){
+		"Row on multi-shape runner":  func() { Row(EvidenceFailLoud, Atom{Name: "$x"}, "r") },
+		"RowAt unknown runner":       func() { RowAt(EvidenceRunner("bogus"), Atom{Name: "x"}, "r", CompareByteExact, PlacementCommandReply) },
+		"RowAt out-of-set compare":   func() { RowAt(EvidenceCommandError, Atom{Name: "x"}, "r", CompareByteExact, PlacementCommandError) },
+		"RowAt out-of-set placement": func() { RowAt(EvidenceCommandError, Atom{Name: "x"}, "r", CompareErrorCode, PlacementCursorReply) },
+		"RowAt cases on a caseless runner": func() {
+			RowAt(EvidenceCommandError, Atom{Name: "x"}, "r", CompareErrorCode, PlacementCommandError, EvidenceCaseAbsent)
+		},
+		"RowAt incomplete required case set": func() {
+			RowAt(EvidenceCreateCommandReply, Atom{}, "r", CompareByteExact, PlacementCommandReply, EvidenceCaseAbsent)
+		},
+	} {
+		assertRowPanic(t, name, fn)
+	}
+}
+
+func assertRowPanic(t *testing.T, name string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Errorf("%s: expected panic, got none", name)
+		}
+	}()
+	fn()
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }

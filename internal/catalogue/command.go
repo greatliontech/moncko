@@ -121,68 +121,52 @@ func CommandOptionGuarantees() []surface.Guarantee {
 }
 
 // --- command-atom guarantee constructors (FamilyCommand rows on the AtomDecl) ---
-
-// commandReplyParity is a command-reply parity row with an empty Atom (its name/family default to the
-// owning command AtomDecl). cases is nil for a runner that consumes none.
-func commandReplyParity(region string, cmp surface.Compare, placement surface.Placement, runner surface.EvidenceRunner, cases ...surface.EvidenceCase) surface.Guarantee {
-	return surface.Guarantee{
-		Region:      region,
-		Expectation: surface.ExpectationParity,
-		Compare:     cmp,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   placement,
-		Evidence:    surface.Evidence{Runner: runner, Cases: cases},
-	}
-}
+//
+// These build from the runner contracts (surface.Row/RowAt): expectation/oracle (and the single-shape
+// runners' compare/placement) come from surface.Runners, so a command-atom row cannot drift from its
+// runner. The reply/errorCode rows use an empty Atom — their name/family default to the owning command
+// AtomDecl (the lower-cased wire name) when declGuarantees collects them.
 
 func lenientOutcome() surface.Guarantee {
-	return commandReplyParity("unknown top-level field tolerated", surface.CompareCommandOutcome, surface.PlacementCommandReply, surface.EvidenceLenientCommandOutcome)
+	return surface.Row(surface.EvidenceLenientCommandOutcome, surface.Atom{}, "unknown top-level field tolerated")
 }
 
 func createReply() surface.Guarantee {
-	return commandReplyParity("target states byte-exact ok reply", surface.CompareByteExact, surface.PlacementCommandReply, surface.EvidenceCreateCommandReply,
+	return surface.Row(surface.EvidenceCreateCommandReply, surface.Atom{}, "target states byte-exact ok reply",
 		surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs)
 }
 
 func dropReply() surface.Guarantee {
-	return commandReplyParity("target states ns/nIndexesWas reply and empty post-state", surface.CompareByteExact, surface.PlacementCommandReply, surface.EvidenceDropCommandReply,
+	return surface.Row(surface.EvidenceDropCommandReply, surface.Atom{}, "target states ns/nIndexesWas reply and empty post-state",
 		surface.EvidenceCaseAbsent, surface.EvidenceCaseEmpty, surface.EvidenceCaseWithDocs)
 }
 
 func dropDatabaseOutcome() surface.Guarantee {
-	return commandReplyParity("database states command outcome and empty seeded collections", surface.CompareCommandOutcome, surface.PlacementCommandReply, surface.EvidenceDropDatabaseOutcome,
+	return surface.Row(surface.EvidenceDropDatabaseOutcome, surface.Atom{}, "database states command outcome and empty seeded collections",
 		surface.EvidenceCaseDropDatabaseSingleCollection, surface.EvidenceCaseDropDatabaseMultipleCollections,
 		surface.EvidenceCaseDropDatabaseAbsent, surface.EvidenceCaseDropDatabaseRedrop)
 }
 
 func listCollectionsReply() surface.Guarantee {
-	return commandReplyParity("full/nameOnly/filter collection name set", surface.CompareLogicalSet, surface.PlacementCursorReply, surface.EvidenceListCollectionsReply,
+	return surface.Row(surface.EvidenceListCollectionsReply, surface.Atom{}, "full/nameOnly/filter collection name set",
 		surface.EvidenceCaseListCollectionsFull, surface.EvidenceCaseListCollectionsNameOnly,
 		surface.EvidenceCaseListCollectionsNameFilter, surface.EvidenceCaseListCollectionsNameFilterNoMatch)
 }
 
 func listDatabasesOutcome() surface.Guarantee {
-	return commandReplyParity("nameOnly/full command outcome and required/absent name membership", surface.CompareCommandOutcome, surface.PlacementCommandReply, surface.EvidenceListDatabasesOutcome,
+	return surface.Row(surface.EvidenceListDatabasesOutcome, surface.Atom{}, "nameOnly/full command outcome and required/absent name membership",
 		surface.EvidenceCaseListDatabasesNameOnly, surface.EvidenceCaseListDatabasesFull)
 }
 
 func renameReply() surface.Guarantee {
-	return commandReplyParity("state matrix ok/code reply and byte-exact post-state", surface.CompareByteExact, surface.PlacementCommandReply, surface.EvidenceRenameCommandReply,
+	return surface.Row(surface.EvidenceRenameCommandReply, surface.Atom{}, "state matrix ok/code reply and byte-exact post-state",
 		surface.EvidenceCaseRenameStateMatrix)
 }
 
 // commandErrorCode is a command-level errorCode row (strict "unknown top-level field" / "missing
-// collection") with an empty Atom — its name/family default to the owning command AtomDecl (the
-// lower-cased wire name).
+// collection") with an empty Atom — its name/family default to the owning command AtomDecl.
 func commandErrorCode(region string) surface.Guarantee {
-	return surface.Guarantee{
-		Region:      region,
-		Expectation: surface.ExpectationError,
-		Compare:     surface.CompareErrorCode,
-		Oracle:      surface.OracleStandaloneRejects,
-		Placement:   surface.PlacementCommandError,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceCommandError},
-	}
+	return surface.Row(surface.EvidenceCommandError, surface.Atom{}, region)
 }
 
 // commandFailLoud is a lenient command's command-error fail-loud row, keyed by the command's DISPLAY name
@@ -192,18 +176,10 @@ func commandFailLoud(display, region string) surface.Guarantee {
 }
 
 // failLoudRow is a command-error fail-loud guarantee (the oracle accepts; moncko returns a loud
-// CommandNotSupported). It is the command-side fail-loud shape (PlacementCommandError) — distinct from the
-// parse-time failLoud in catalogue.go.
+// CommandNotSupported). failLoud is multi-placement, so it pins the command-error placement via RowAt —
+// distinct from the parse-time/eval-time failLoud rows in catalogue.go / expr.go.
 func failLoudRow(family surface.Family, name, region string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: family, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationFailLoud,
-		Compare:     surface.CompareOracleOKMonckoUnsupported,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementCommandError,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
-	}
+	return surface.RowAt(surface.EvidenceFailLoud, surface.Atom{Family: family, Name: name}, region, surface.CompareOracleOKMonckoUnsupported, surface.PlacementCommandError)
 }
 
 // --- option declarations (the single source the field set, unsupported list, and option rows derive from) ---

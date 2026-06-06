@@ -173,15 +173,7 @@ func exprDecls() []surface.AtomDecl {
 }
 
 func parity(name, region string, cmp surface.Compare) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationParity,
-		Compare:     cmp,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementEvalTime,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceExprParity},
-	}
+	return surface.RowAt(surface.EvidenceExprParity, surface.Atom{Name: name}, region, cmp, surface.PlacementEvalTime)
 }
 
 func exactMathGuarantees(name string) []surface.Guarantee {
@@ -201,15 +193,7 @@ func transcendentalGuarantees(name string) []surface.Guarantee {
 func trigGuarantees(name string) []surface.Guarantee { return transcendentalGuarantees(name) }
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Name: "$meta"},
-		Region:      region,
-		Expectation: surface.ExpectationError,
-		Compare:     surface.CompareErrorCode,
-		Oracle:      surface.OracleStandaloneRejects,
-		Placement:   surface.PlacementParseTime,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceMetaParseError, Cases: []surface.EvidenceCase{evidenceCase}},
-	}
+	return surface.Row(surface.EvidenceMetaParseError, surface.Atom{Name: "$meta"}, region, evidenceCase)
 }
 
 func unimplementedGuarantees(name string) []surface.Guarantee {

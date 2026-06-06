@@ -515,6 +515,54 @@ func (g Guarantee) RunnerConsistent() bool {
 		g.Evidence.Valid()
 }
 
+func mustRunner(runner EvidenceRunner) RunnerDef {
+	def, ok := Runners[runner]
+	if !ok {
+		panic("surface: unknown evidence runner " + string(runner))
+	}
+	return def
+}
+
+// Row builds a guarantee row for a single-shape runner from its contract (docs/design/surface.md §8.1):
+// expectation, oracle, compare, and placement all come from Runners[runner], which must declare exactly
+// one compare and one placement. cases are the row's evidence cases. Production builds rows through Row /
+// RowAt so a row cannot drift from its runner contract; a malformed declaration panics at construction (a
+// static-declaration programmer error), and the resulting Guarantee is RunnerConsistent by construction.
+func Row(runner EvidenceRunner, atom Atom, region string, cases ...EvidenceCase) Guarantee {
+	def := mustRunner(runner)
+	if len(def.Compare) != 1 || len(def.Placement) != 1 {
+		panic("surface: Row requires a single-shape runner; use RowAt for " + string(runner))
+	}
+	return RowAt(runner, atom, region, def.Compare[0], def.Placement[0], cases...)
+}
+
+// RowAt builds a guarantee row for a runner whose compare or placement is one of several permitted values
+// (exprParity spans compares by region; failLoud spans placements by where the loud-fail surfaces).
+// compare and placement must be within the runner's permitted sets; expectation and oracle come from the
+// contract. It panics on an unknown runner, an out-of-set compare/placement, or invalid evidence.
+func RowAt(runner EvidenceRunner, atom Atom, region string, compare Compare, placement Placement, cases ...EvidenceCase) Guarantee {
+	def := mustRunner(runner)
+	if !slices.Contains(def.Compare, compare) {
+		panic("surface: compare " + string(compare) + " not permitted for runner " + string(runner))
+	}
+	if !slices.Contains(def.Placement, placement) {
+		panic("surface: placement " + string(placement) + " not permitted for runner " + string(runner))
+	}
+	g := Guarantee{
+		Atom:        atom,
+		Region:      region,
+		Expectation: def.Expectation,
+		Compare:     compare,
+		Oracle:      def.Oracle,
+		Placement:   placement,
+		Evidence:    Evidence{Runner: runner, Cases: cases},
+	}
+	if !g.Evidence.Valid() {
+		panic("surface: invalid evidence for runner " + string(runner) + " region " + region)
+	}
+	return g
+}
+
 // Entry is one named production surface entry with its family-typed executable payload. Exec is opaque to
 // this package; owning family packages dispatch and call it with their own concrete type.
 type Entry[T any] struct {
