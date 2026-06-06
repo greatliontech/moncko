@@ -258,13 +258,27 @@ type RunnerDef struct {
     Name          EvidenceRunner
     Expectation   Expectation
     Oracle        Oracle
-    Placement     Placement
     Compare       []Compare      // PERMITTED set — one element for most runners (see wrinkle)
-    AllowedCases  []EvidenceCase // subsumes allowsCase()
-    RequiredCases []EvidenceCase // empty for caseless runners
+    Placement     []Placement    // PERMITTED set — one element for most runners; failLoud spans three
+    AllowedCases  []EvidenceCase // subsumes allowsCase(); empty ⟺ the runner is caseless
+    RequiredCases []EvidenceCase // the cases every row of this runner must include; empty for caseless and per-row runners
 }
 var Runners = map[EvidenceRunner]RunnerDef{ /* one record per runner token */ }
 ```
+
+`Placement` is a permitted **set** for the same reason `Compare` is: the `failLoud` runner spans three
+placements (`parseTime` for query/stage/expr loud-fails, `evalTime` for decimal transcendentals,
+`commandError` for command/option loud-fails) — the test treats them identically (oracle-OK + moncko-`115`),
+so it is one runner permitting a placement set, not three runners. A runner is **caseless iff
+`AllowedCases` is empty**: that single rule replaces the per-runner "requires cases?" switch —
+`Evidence.Valid` requires `len(Cases) > 0` exactly when `AllowedCases` is non-empty, every case ∈
+`AllowedCases`, and every `RequiredCase` is present. **Fixed-set** runners (createCommandReply,
+dropCommandReply, dropDatabaseOutcome, listDatabases/listCollections, renameCommandReply) set
+`RequiredCases = AllowedCases` (a row must declare the whole set — this collapses the per-runner
+`expectedCases` predicates mongotest used to hold); **per-row** runners (stageParseError, metaParseError)
+leave `RequiredCases` empty (each row declares its own non-empty subset). The row-shape half is checked by
+`Guarantee.RunnerConsistent` (expectation/oracle equal, compare/placement ∈ the permitted sets), which
+replaces the per-runner `isXSurface` predicates.
 
 The triplication then collapses to one source:
 

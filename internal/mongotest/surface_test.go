@@ -38,6 +38,9 @@ func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
 		if !row.Evidence.Valid() {
 			t.Fatalf("%s: invalid evidence binding %#v", describeSurface(row), row.Evidence)
 		}
+		if !row.RunnerConsistent() {
+			t.Fatalf("%s: row shape inconsistent with runner %q contract", describeSurface(row), row.Evidence.Runner)
+		}
 		seenCases := map[surface.EvidenceCase]bool{}
 		for _, evidenceCase := range row.Evidence.Cases {
 			if seenCases[evidenceCase] {

@@ -142,18 +142,9 @@ const (
 	EvidenceExprParity            EvidenceRunner = "exprParity"
 )
 
-// Valid reports whether r is one of the declared evidence runner enum values.
-func (r EvidenceRunner) Valid() bool {
-	switch r {
-	case EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch,
-		EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome,
-		EvidenceLenientCommandOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply,
-		EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity:
-		return true
-	default:
-		return false
-	}
-}
+// The set of valid evidence-runner tokens is the key set of Runners (below); a runner's validity is its
+// membership there, checked via Evidence.Valid. There is deliberately no separate EvidenceRunner.Valid
+// switch — that would be a second copy of the runner set.
 
 // EvidenceCase names a semantic case a runner must cover for a row. Cases are intentionally data-only;
 // mongotest owns the concrete setup that realizes them.
@@ -277,31 +268,51 @@ type Evidence struct {
 	Cases  []EvidenceCase
 }
 
-// Valid reports whether e names a declared runner and runner-compatible cases.
-func (e Evidence) Valid() bool {
-	if !e.Runner.Valid() {
-		return false
-	}
-	seen := map[EvidenceCase]bool{}
-	for _, c := range e.Cases {
-		if !c.Valid() || seen[c] || !e.Runner.allowsCase(c) {
-			return false
-		}
-		seen[c] = true
-	}
-	switch e.Runner {
-	case EvidenceStageParseError, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply:
-		return len(e.Cases) > 0
-	default:
-		return len(e.Cases) == 0
-	}
+// RunnerDef is the data-only contract for one evidence-runner token (docs/design/surface.md §8.1): the
+// row-shape every guarantee using that runner must have, plus its case domain. It is the single source the
+// production row helpers build from and the meta-tests validate against — collapsing the triplication where
+// production set the shape, a mongotest predicate re-checked it, and allowsCase owned the case half.
+//
+// Expectation and Oracle are scalar. Compare and Placement are PERMITTED SETS (one element for most
+// runners): exprParity varies Compare by region (byteExact/logicalOrdered/boundedDoubleApprox); failLoud
+// varies Placement by where the loud-fail surfaces (parseTime / evalTime / commandError). A runner is
+// caseless iff AllowedCases is empty; a case-aware runner's row carries a non-empty subset of AllowedCases
+// that includes every RequiredCase.
+type RunnerDef struct {
+	Name          EvidenceRunner
+	Expectation   Expectation
+	Oracle        Oracle
+	Compare       []Compare
+	Placement     []Placement
+	AllowedCases  []EvidenceCase
+	RequiredCases []EvidenceCase
 }
 
-func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
-	switch r {
-	case EvidenceStageParseError:
-		switch c {
-		case EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
+// Runners is the registry of runner contracts, one record per EvidenceRunner token. Treat it as
+// read-only; TestRunnersWellFormed guards its in-tree shape.
+var Runners = map[EvidenceRunner]RunnerDef{
+	EvidenceFailLoud: {
+		Name:        EvidenceFailLoud,
+		Expectation: ExpectationFailLoud,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareOracleOKMonckoUnsupported},
+		Placement:   []Placement{PlacementParseTime, PlacementEvalTime, PlacementCommandError},
+	},
+	EvidenceCommandError: {
+		Name:        EvidenceCommandError,
+		Expectation: ExpectationError,
+		Oracle:      OracleStandaloneRejects,
+		Compare:     []Compare{CompareErrorCode},
+		Placement:   []Placement{PlacementCommandError},
+	},
+	EvidenceStageParseError: {
+		Name:        EvidenceStageParseError,
+		Expectation: ExpectationError,
+		Oracle:      OracleStandaloneRejects,
+		Compare:     []Compare{CompareErrorCode},
+		Placement:   []Placement{PlacementParseTime},
+		AllowedCases: []EvidenceCase{
+			EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection,
 			EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType, EvidenceCaseOutObjectMissingDB,
 			EvidenceCaseOutObjectUnknownField, EvidenceCaseMergeNonFinalPosition, EvidenceCaseMergeObjectUnknownField,
 			EvidenceCaseMergeSpecType, EvidenceCaseMergeEmptyStringTarget, EvidenceCaseMergeIntoCollEmpty,
@@ -322,54 +333,138 @@ func (r EvidenceRunner) allowsCase(c EvidenceCase) bool {
 			EvidenceCaseMergeWhenMatchedMergeEmptyTarget, EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget,
 			EvidenceCaseMergeWhenMatchedMergeOnType, EvidenceCaseMergeWhenMatchedMergeLetType,
 			EvidenceCaseMergeWhenMatchedMergeVersionEmpty, EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement,
-			EvidenceCaseMergeWhenMatchedPipelineBeforeOn, EvidenceCaseMergeFailDiscardCombo:
-			return true
-		default:
-			return false
-		}
-	case EvidenceCreateCommandReply, EvidenceDropCommandReply:
-		switch c {
-		case EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs:
-			return true
-		default:
-			return false
-		}
-	case EvidenceDropDatabaseOutcome:
-		switch c {
-		case EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
-			EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop:
-			return true
-		default:
-			return false
-		}
-	case EvidenceListDatabasesOutcome:
-		switch c {
-		case EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull:
-			return true
-		default:
-			return false
-		}
-	case EvidenceListCollectionsReply:
-		switch c {
-		case EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
-			EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch:
-			return true
-		default:
-			return false
-		}
-	case EvidenceMetaParseError:
-		switch c {
-		case EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
-			EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag:
-			return true
-		default:
-			return false
-		}
-	case EvidenceRenameCommandReply:
-		return c == EvidenceCaseRenameStateMatrix
-	default:
+			EvidenceCaseMergeWhenMatchedPipelineBeforeOn, EvidenceCaseMergeFailDiscardCombo,
+		},
+	},
+	EvidenceCursorBatch: {
+		Name:        EvidenceCursorBatch,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareByteExact},
+		Placement:   []Placement{PlacementCursorReply},
+	},
+	EvidenceCreateCommandReply: {
+		Name:          EvidenceCreateCommandReply,
+		Expectation:   ExpectationParity,
+		Oracle:        OracleStandaloneOK,
+		Compare:       []Compare{CompareByteExact},
+		Placement:     []Placement{PlacementCommandReply},
+		AllowedCases:  []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs},
+		RequiredCases: []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs},
+	},
+	EvidenceDropCommandReply: {
+		Name:          EvidenceDropCommandReply,
+		Expectation:   ExpectationParity,
+		Oracle:        OracleStandaloneOK,
+		Compare:       []Compare{CompareByteExact},
+		Placement:     []Placement{PlacementCommandReply},
+		AllowedCases:  []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs},
+		RequiredCases: []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs},
+	},
+	EvidenceDropDatabaseOutcome: {
+		Name:        EvidenceDropDatabaseOutcome,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareCommandOutcome},
+		Placement:   []Placement{PlacementCommandReply},
+		AllowedCases: []EvidenceCase{
+			EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
+			EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop,
+		},
+		RequiredCases: []EvidenceCase{
+			EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections,
+			EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop,
+		},
+	},
+	EvidenceLenientCommandOutcome: {
+		Name:        EvidenceLenientCommandOutcome,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareCommandOutcome},
+		Placement:   []Placement{PlacementCommandReply},
+	},
+	EvidenceListDatabasesOutcome: {
+		Name:          EvidenceListDatabasesOutcome,
+		Expectation:   ExpectationParity,
+		Oracle:        OracleStandaloneOK,
+		Compare:       []Compare{CompareCommandOutcome},
+		Placement:     []Placement{PlacementCommandReply},
+		AllowedCases:  []EvidenceCase{EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull},
+		RequiredCases: []EvidenceCase{EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull},
+	},
+	EvidenceListCollectionsReply: {
+		Name:        EvidenceListCollectionsReply,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareLogicalSet},
+		Placement:   []Placement{PlacementCursorReply},
+		AllowedCases: []EvidenceCase{
+			EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
+			EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
+		},
+		RequiredCases: []EvidenceCase{
+			EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly,
+			EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch,
+		},
+	},
+	EvidenceMetaParseError: {
+		Name:        EvidenceMetaParseError,
+		Expectation: ExpectationError,
+		Oracle:      OracleStandaloneRejects,
+		Compare:     []Compare{CompareErrorCode},
+		Placement:   []Placement{PlacementParseTime},
+		AllowedCases: []EvidenceCase{
+			EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
+			EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag,
+		},
+	},
+	EvidenceRenameCommandReply: {
+		Name:          EvidenceRenameCommandReply,
+		Expectation:   ExpectationParity,
+		Oracle:        OracleStandaloneOK,
+		Compare:       []Compare{CompareByteExact},
+		Placement:     []Placement{PlacementCommandReply},
+		AllowedCases:  []EvidenceCase{EvidenceCaseRenameStateMatrix},
+		RequiredCases: []EvidenceCase{EvidenceCaseRenameStateMatrix},
+	},
+	EvidenceExprParity: {
+		Name:        EvidenceExprParity,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered, CompareBoundedDoubleApprox},
+		Placement:   []Placement{PlacementEvalTime},
+	},
+}
+
+// Valid reports whether e names a declared runner and carries a runner-compatible case set: every case is
+// in the runner's AllowedCases, the case set is non-empty iff the runner is case-aware (AllowedCases
+// non-empty), and every RequiredCase is present.
+func (e Evidence) Valid() bool {
+	def, ok := Runners[e.Runner]
+	if !ok {
 		return false
 	}
+	allowed := make(map[EvidenceCase]bool, len(def.AllowedCases))
+	for _, c := range def.AllowedCases {
+		allowed[c] = true
+	}
+	seen := map[EvidenceCase]bool{}
+	for _, c := range e.Cases {
+		if !c.Valid() || seen[c] || !allowed[c] {
+			return false
+		}
+		seen[c] = true
+	}
+	// Caseless ⟺ no allowed cases; a case-aware runner requires at least one case.
+	if (len(def.AllowedCases) == 0) != (len(e.Cases) == 0) {
+		return false
+	}
+	for _, c := range def.RequiredCases {
+		if !seen[c] {
+			return false
+		}
+	}
+	return true
 }
 
 // Guarantee is one executable guarantee for a named input/context region of a surface atom. Issue is an
@@ -402,6 +497,22 @@ func (g Guarantee) Equal(o Guarantee) bool {
 		g.Issue == o.Issue &&
 		g.Evidence.Runner == o.Evidence.Runner &&
 		slices.Equal(g.Evidence.Cases, o.Evidence.Cases)
+}
+
+// RunnerConsistent reports whether the row's shape matches its evidence runner's contract (RunnerDef):
+// expectation and oracle equal, compare and placement within the runner's permitted sets, and the
+// evidence (runner + cases) valid. It is the single row-shape check the meta-tests use, replacing the
+// per-runner isXSurface predicates (docs/design/surface.md §8.1).
+func (g Guarantee) RunnerConsistent() bool {
+	def, ok := Runners[g.Evidence.Runner]
+	if !ok {
+		return false
+	}
+	return g.Expectation == def.Expectation &&
+		g.Oracle == def.Oracle &&
+		slices.Contains(def.Compare, g.Compare) &&
+		slices.Contains(def.Placement, g.Placement) &&
+		g.Evidence.Valid()
 }
 
 // Entry is one named production surface entry with its family-typed executable payload. Exec is opaque to

@@ -74,13 +74,14 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus placement reported valid")
 	}
 
+	// The runner set is owned by Runners; each declared token must have a contract, and a bogus token none.
 	for _, v := range []EvidenceRunner{EvidenceFailLoud, EvidenceCommandError, EvidenceStageParseError, EvidenceCursorBatch, EvidenceCreateCommandReply, EvidenceDropCommandReply, EvidenceDropDatabaseOutcome, EvidenceLenientCommandOutcome, EvidenceListDatabasesOutcome, EvidenceListCollectionsReply, EvidenceMetaParseError, EvidenceRenameCommandReply, EvidenceExprParity} {
-		if !v.Valid() {
-			t.Fatalf("EvidenceRunner(%q).Valid() = false", v)
+		if _, ok := Runners[v]; !ok {
+			t.Fatalf("EvidenceRunner(%q) missing from Runners", v)
 		}
 	}
-	if EvidenceRunner("bogus").Valid() {
-		t.Fatal("bogus evidence runner reported valid")
+	if _, ok := Runners[EvidenceRunner("bogus")]; ok {
+		t.Fatal("bogus evidence runner present in Runners")
 	}
 
 	for _, v := range []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs, EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop, EvidenceCaseSortEmptySpec, EvidenceCaseSortDuplicateKey, EvidenceCaseProjectExpressionLookingSubprojection, EvidenceCaseOutNonFinalPosition, EvidenceCaseOutSpecType, EvidenceCaseOutObjectMissingDB, EvidenceCaseOutObjectUnknownField, EvidenceCaseMergeNonFinalPosition, EvidenceCaseMergeObjectUnknownField, EvidenceCaseMergeSpecType, EvidenceCaseMergeEmptyStringTarget, EvidenceCaseMergeIntoCollEmpty, EvidenceCaseMergeObjectMissingInto, EvidenceCaseMergeOnType, EvidenceCaseMergeOnElementType, EvidenceCaseMergeOnEmptyArray, EvidenceCaseMergeOnDuplicateField, EvidenceCaseMergeOnEmptyFieldPath, EvidenceCaseMergeOnTrailingDotFieldPath, EvidenceCaseMergeWhenMatchedType, EvidenceCaseMergeWhenMatchedInvalidMode, EvidenceCaseMergeWhenNotMatchedInvalidMode, EvidenceCaseMergeLetWithoutPipeline, EvidenceCaseMergeLetReservedNew, EvidenceCaseMergeOnFieldPathTooDeep, EvidenceCaseMergeOnAllowedDollarMissingIndex, EvidenceCaseMergeWhenMatchedPipelineElementType, EvidenceCaseMergeWhenMatchedPipelineEmptyStage, EvidenceCaseMergeWhenMatchedPipelineMultiField, EvidenceCaseMergeWhenMatchedPipelineUnknownStage, EvidenceCaseMergeWhenMatchedLookupSpecType, EvidenceCaseMergeWhenMatchedLookupCollectionless, EvidenceCaseMergeWhenMatchedLookupEmptyFrom, EvidenceCaseMergeWhenMatchedLookupObjectFrom, EvidenceCaseMergeWhenMatchedUnionWithSpecType, EvidenceCaseMergeWhenMatchedUnionWithCollectionless, EvidenceCaseMergeWhenMatchedFacetNestedLookup, EvidenceCaseMergeWhenMatchedGraphLookupFromType, EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom, EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom, EvidenceCaseMergeWhenMatchedOutEmptyTarget, EvidenceCaseMergeWhenMatchedOutObjectEmptyColl, EvidenceCaseMergeWhenMatchedMergeEmptyTarget, EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget, EvidenceCaseMergeWhenMatchedMergeOnType, EvidenceCaseMergeWhenMatchedMergeLetType, EvidenceCaseMergeWhenMatchedMergeVersionEmpty, EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement, EvidenceCaseMergeWhenMatchedPipelineBeforeOn, EvidenceCaseMergeFailDiscardCombo, EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch, EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull, EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName, EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag, EvidenceCaseRenameStateMatrix} {
@@ -92,11 +93,25 @@ func TestEnumValidity(t *testing.T) {
 		t.Fatal("bogus evidence case reported valid")
 	}
 
-	if !(Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+	// A fixed-set runner requires its full RequiredCases set; a complete set is valid, an incomplete one is not.
+	if !(Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs}}).Valid() {
 		t.Fatal("valid evidence reported invalid")
+	}
+	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
+		t.Fatal("required-case runner accepted an incomplete case set")
 	}
 	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{"bogus"}}).Valid() {
 		t.Fatal("invalid evidence case reported valid")
+	}
+	// A per-row case runner (no RequiredCases) accepts any non-empty subset of its allowed cases.
+	if !(Evidence{Runner: EvidenceStageParseError, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
+		t.Fatal("per-row case runner rejected a single allowed case")
+	}
+	if (Evidence{Runner: EvidenceStageParseError}).Valid() {
+		t.Fatal("case-aware runner accepted empty evidence cases")
+	}
+	if (Evidence{Runner: EvidenceRunner("bogus")}).Valid() {
+		t.Fatal("unknown runner reported valid")
 	}
 	if (Evidence{Runner: EvidenceFailLoud, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
 		t.Fatal("case-insensitive runner accepted evidence case")
@@ -110,8 +125,8 @@ func TestEnumValidity(t *testing.T) {
 	if (Evidence{Runner: EvidenceDropCommandReply}).Valid() {
 		t.Fatal("case-required runner accepted empty evidence cases")
 	}
-	if !(Evidence{Runner: EvidenceCreateCommandReply, Cases: []EvidenceCase{EvidenceCaseWithDocs}}).Valid() {
-		t.Fatal("create command reply rejected target-state evidence case")
+	if !(Evidence{Runner: EvidenceCreateCommandReply, Cases: []EvidenceCase{EvidenceCaseAbsent, EvidenceCaseEmpty, EvidenceCaseWithDocs}}).Valid() {
+		t.Fatal("create command reply rejected its target-state evidence cases")
 	}
 	if (Evidence{Runner: EvidenceCreateCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("create command reply accepted stage parse evidence case")
@@ -119,20 +134,20 @@ func TestEnumValidity(t *testing.T) {
 	if (Evidence{Runner: EvidenceDropCommandReply, Cases: []EvidenceCase{EvidenceCaseSortEmptySpec}}).Valid() {
 		t.Fatal("drop command reply accepted stage parse evidence case")
 	}
-	if !(Evidence{Runner: EvidenceDropDatabaseOutcome, Cases: []EvidenceCase{EvidenceCaseDropDatabaseRedrop}}).Valid() {
-		t.Fatal("dropDatabase outcome rejected dropDatabase evidence case")
+	if !(Evidence{Runner: EvidenceDropDatabaseOutcome, Cases: []EvidenceCase{EvidenceCaseDropDatabaseSingleCollection, EvidenceCaseDropDatabaseMultipleCollections, EvidenceCaseDropDatabaseAbsent, EvidenceCaseDropDatabaseRedrop}}).Valid() {
+		t.Fatal("dropDatabase outcome rejected its dropDatabase evidence cases")
 	}
 	if (Evidence{Runner: EvidenceDropDatabaseOutcome, Cases: []EvidenceCase{EvidenceCaseWithDocs}}).Valid() {
 		t.Fatal("dropDatabase outcome accepted collection target-state evidence case")
 	}
-	if !(Evidence{Runner: EvidenceListDatabasesOutcome, Cases: []EvidenceCase{EvidenceCaseListDatabasesNameOnly}}).Valid() {
-		t.Fatal("listDatabases outcome rejected listDatabases evidence case")
+	if !(Evidence{Runner: EvidenceListDatabasesOutcome, Cases: []EvidenceCase{EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull}}).Valid() {
+		t.Fatal("listDatabases outcome rejected its listDatabases evidence cases")
 	}
 	if (Evidence{Runner: EvidenceListDatabasesOutcome, Cases: []EvidenceCase{EvidenceCaseDropDatabaseAbsent}}).Valid() {
 		t.Fatal("listDatabases outcome accepted dropDatabase evidence case")
 	}
-	if !(Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseListCollectionsNameFilter}}).Valid() {
-		t.Fatal("listCollections reply rejected listCollections evidence case")
+	if !(Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseListCollectionsFull, EvidenceCaseListCollectionsNameOnly, EvidenceCaseListCollectionsNameFilter, EvidenceCaseListCollectionsNameFilterNoMatch}}).Valid() {
+		t.Fatal("listCollections reply rejected its listCollections evidence cases")
 	}
 	if (Evidence{Runner: EvidenceListCollectionsReply, Cases: []EvidenceCase{EvidenceCaseAbsent}}).Valid() {
 		t.Fatal("listCollections reply accepted target-state evidence case")
@@ -197,6 +212,51 @@ func TestGuaranteeEqual(t *testing.T) {
 	} {
 		if base.Equal(mutate(base)) {
 			t.Errorf("%s difference not detected by Equal", name)
+		}
+	}
+}
+
+func TestRunnersWellFormed(t *testing.T) {
+	for token, def := range Runners {
+		if def.Name != token {
+			t.Errorf("runner %q: Name=%q does not match its key", token, def.Name)
+		}
+		if !def.Expectation.Valid() {
+			t.Errorf("runner %q: invalid expectation %q", token, def.Expectation)
+		}
+		if !def.Oracle.Valid() {
+			t.Errorf("runner %q: invalid oracle %q", token, def.Oracle)
+		}
+		if len(def.Compare) == 0 {
+			t.Errorf("runner %q: no permitted compare modes", token)
+		}
+		for _, c := range def.Compare {
+			if !c.Valid() {
+				t.Errorf("runner %q: invalid compare %q", token, c)
+			}
+		}
+		if len(def.Placement) == 0 {
+			t.Errorf("runner %q: no permitted placements", token)
+		}
+		for _, p := range def.Placement {
+			if !p.Valid() {
+				t.Errorf("runner %q: invalid placement %q", token, p)
+			}
+		}
+		allowed := map[EvidenceCase]bool{}
+		for _, c := range def.AllowedCases {
+			if !c.Valid() {
+				t.Errorf("runner %q: invalid allowed case %q", token, c)
+			}
+			if allowed[c] {
+				t.Errorf("runner %q: duplicate allowed case %q", token, c)
+			}
+			allowed[c] = true
+		}
+		for _, c := range def.RequiredCases {
+			if !allowed[c] {
+				t.Errorf("runner %q: required case %q is not in AllowedCases", token, c)
+			}
 		}
 	}
 }
