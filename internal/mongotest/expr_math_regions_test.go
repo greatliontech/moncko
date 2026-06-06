@@ -30,19 +30,26 @@ func operandKind(v value.Value) surface.OperandKind {
 	}
 }
 
-// genNumericOperand roams the numeric type-domain the math parity regions claim: int32 / int64 / double /
-// decimal. The §3.1 coverage meta-test asserts every sample is claimed by some region — widening it to a
-// non-numeric or nullish value would (correctly) fail until those regions are declared (the widening pass).
-func genNumericOperand(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 3).Draw(t, "nk") {
+// genMathOperand roams the WHOLE math input domain (the §11.5 widening pass): int32 / int64 / double /
+// decimal / null / non-numeric. The §3.1 coverage meta-test asserts every sample is claimed by some region;
+// the math partition's two regions cover it (decimal → the decimal region; everything else → the
+// "int/long/double" region, whose claimed kinds widen to include nullish/other since its generator roams
+// them and compareResults realizes the per-outcome guarantee). Widening this to a kind no region claims
+// would (correctly) fail coverage — the model demanding the next region be declared.
+func genMathOperand(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 5).Draw(t, "mk") {
 	case 0:
 		return value.Int32(int32(rapid.IntRange(-1000, 1000).Draw(t, "i")))
 	case 1:
 		return value.Int64(int64(rapid.IntRange(-1000, 1000).Draw(t, "l")))
 	case 2:
 		return value.Double(genFloat(t))
-	default:
+	case 3:
 		return rapid.SampledFrom(decimalSamples).Draw(t, "d")
+	case 4:
+		return value.Null{}
+	default:
+		return value.Str(rapid.SampledFrom([]string{"x", "5", "nope"}).Draw(t, "s"))
 	}
 }
 
@@ -120,9 +127,9 @@ func TestExprPartitionConsistency(t *testing.T) {
 }
 
 // TestExprPartitionCoverage is the §8 coverage proof for the math families: a broad generator roams the
-// numeric type-domain and every sampled input's operand kind is claimed by at least one region of the atom's
-// partition (no gaps over the kinds the regions claim). Widening genNumericOperand to nullish/non-numeric
-// would fail here until those regions are declared — that is the model demanding the widening pass.
+// WHOLE math input domain (int/long/double/decimal/null/non-numeric) and every sampled input's operand kind
+// is claimed by at least one region of the atom's partition — no gaps. Widening genMathOperand to a kind no
+// region claims would (correctly) fail here, the model demanding the next region be declared.
 func TestExprPartitionCoverage(t *testing.T) {
 	for name, p := range catalogue.ExprPartitions() {
 		claimed := map[surface.OperandKind]bool{}
@@ -133,7 +140,7 @@ func TestExprPartitionCoverage(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			rapid.Check(t, func(t *rapid.T) {
-				v := genNumericOperand(t)
+				v := genMathOperand(t)
 				if k := operandKind(v); !claimed[k] {
 					t.Fatalf("%s: operand kind %q (value %#v) is claimed by no region; partition does not cover it", name, k, v)
 				}

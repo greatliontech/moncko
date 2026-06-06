@@ -153,8 +153,17 @@ func parity(name, region string, cmp surface.Compare) surface.Guarantee {
 	return surface.RowAt(surface.EvidenceExprParity, surface.Atom{Name: name}, region, cmp, surface.PlacementEvalTime)
 }
 
-// numericKinds and decimalKinds are the operand kinds the math regions claim (docs/design/surface.md §3.1).
-var numericKinds = []surface.OperandKind{surface.OperandInt, surface.OperandLong, surface.OperandDouble}
+// numericKinds are the kinds the math "int/long/double" region claims (docs/design/surface.md §3.1). It
+// includes nullish and other (non-numeric) because that region's generator roams them and the differential's
+// compareResults realizes the per-outcome guarantee under the region's success compare — null/missing → a
+// null result, non-numeric → a matching eval error code. The region NAME reflects its parity-success kinds;
+// the decimal region is the byte-exact strong layer alongside it. (A finer split into distinct null-result
+// and error regions — the latter on an exprEvalError runner — is a possible refinement; see the §11.5 notes
+// in docs/issues/surface-registry-transition.md.)
+var numericKinds = []surface.OperandKind{
+	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
+	surface.OperandNullish, surface.OperandOther,
+}
 var decimalKinds = []surface.OperandKind{surface.OperandDecimal}
 
 func exprParityRegion(name string, kinds []surface.OperandKind, cmp surface.Compare) surface.Region {
