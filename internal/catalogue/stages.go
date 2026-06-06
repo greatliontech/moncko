@@ -195,18 +195,6 @@ var stageDecls = []stage{
 	{name: "$setVariableFromSubPipeline", meta: surface.StageMeta{FacetDisallowed: true}},
 }
 
-func failLoud(name, region string) surface.Guarantee {
-	return surface.Guarantee{
-		Atom:        surface.Atom{Family: surface.FamilyStage, Name: name},
-		Region:      region,
-		Expectation: surface.ExpectationFailLoud,
-		Compare:     surface.CompareOracleOKMonckoUnsupported,
-		Oracle:      surface.OracleStandaloneOK,
-		Placement:   surface.PlacementParseTime,
-		Evidence:    surface.Evidence{Runner: surface.EvidenceFailLoud},
-	}
-}
-
 func stageParseError(name, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Guarantee{
 		Atom:        surface.Atom{Family: surface.FamilyStage, Name: name},
