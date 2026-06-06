@@ -1,6 +1,8 @@
 # Surface registry implementation and testing transition
 
-Lands: when conformance coverage is selected from surface guarantee rows instead of test-local surface lists
+Lands: when the surface-definition spine (`internal/catalogue`) is the single source of truth — every
+family binds `Exec`/evidence against it and the per-family bundled declarations are gone (the migration
+in `docs/design/surface.md` §11 is complete)
 
 ## Context
 
@@ -18,6 +20,25 @@ surface atom + input region -> expectation + compare mode + oracle posture + err
 A row is an executable guarantee claim, not a recognized-name status bit. The row key is `(atom, region)`.
 `deferred` is not a compare mode or expectation; implementation gaps are tracked by issue docs and may be
 referenced as notes from rows that describe the current executable behavior.
+
+## Re-plan — the spine inverts ownership (canonical: `docs/design/surface.md`)
+
+The seam question above is settled; the full ownership model is now designed canonically in
+[`docs/design/surface.md`](../design/surface.md). This issue is **retargeted** to track the migration
+to that model (`surface.md` §11), not the original package-owned-declaration shape.
+
+**The amendment** (`surface.md` §9): the single source of truth is the **definition spine**
+(`internal/catalogue`), *not* the owning production package. Atom names, guarantee rows, and
+definition-metadata move **onto** the spine; the production package keeps exactly one thing — the typed
+`Exec` binding (and reading spine metadata for runtime behaviour). `internal/mongotest` still owns
+executable evidence; the one evidence-related thing that also joins the spine is the runner *contract*
+(`surface.RunnerDef`, data — `surface.md` §8.1). The trichotomy becomes structural: bound `Exec` =
+implemented; declared-but-unbound = unimplemented (loud `115`); undeclared = unknown-name.
+
+The sections below (Landed shape … Remaining evidence-shape decisions) are the **pre-amendment record**
+— accurate for the row schema and the evidence-binding mechanics, which carry forward; their *ownership*
+claims ("production packages own atom names / guarantee rows") are superseded by the amendment above.
+Git holds the prior wording.
 
 ## Landed shape
 
@@ -223,6 +244,8 @@ evidence one-to-one instead.
 
 ## Open transition checks
 
+Landed before the re-plan (package-owned-declaration shape — still in the tree, migrated by the steps below):
+
 - [x] Create `internal/surface` and typed package-local registries.
 - [x] Move command, query, expression, and pipeline production seams to package-owned surface
   declarations where this is the smallest correct shape.
@@ -234,10 +257,21 @@ evidence one-to-one instead.
   have run together and no longer need the duplicate regression net.
 - [x] Derive or validate the math/trig/decimal parity rapid operator sets from the declared surface rows
   they cite as evidence.
-- [ ] Extend the same declaration-driven evidence pattern to the remaining parity/error-code conformance
-  families whose current tests enumerate their own command, stage, operator, or option sets.
-- [ ] Promote the lasting rationale into kept-current design docs, then delete this issue doc and its
-  index entry.
+
+Spine migration (`docs/design/surface.md` §11) — the remaining work:
+
+- [ ] `internal/catalogue` skeleton + the bind-against-catalogue registry (binding ⊆ definition panic,
+  three-way `Dispatch`); keep the old `NewRegistry` path compiling beside it during the move. (§11.1)
+- [ ] Migrate **stages**: `stageSpecs` names/constraints/guarantee rows → catalogue; pipeline keeps only
+  the parser bindings; retire `implemented bool` / `knownStage` / `implementedStage` / `stageMap`. (§11.2)
+- [ ] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3)
+- [ ] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
+  the ~12 `*PayloadsMatchDeclaredSurfaceRows` clones into one generic `runner[P]` driver; add the
+  completeness meta-test surfacing the declared-but-unbound backlog. (§11.4)
+- [ ] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5)
+- [ ] Resolve the `surface.md` §12 open questions as their steps land.
+- [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
+  this issue doc and its index entry.
 
 ## Constraints
 

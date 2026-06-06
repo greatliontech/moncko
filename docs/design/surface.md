@@ -1,0 +1,419 @@
+# surface — the scope ledger as a first-class spine (design)
+
+> **Status: design, for discussion → guides the surface-registry transition.** Companion to
+> [`architecture.md`](architecture.md) §0 (the trichotomy), §1 (mongo owns the spec), §4 (package
+> graph), §6 (scope ledger) and to [`testing.md`](testing.md) (evidence). This doc formalizes the
+> ownership model for moncko's surface declarations: a single **definition spine** that owns *what
+> exists* and *what is promised*, with implementation and tests as **attachments**. It supersedes the
+> ownership decision recorded in [`docs/issues/surface-registry-transition.md`](../issues/surface-registry-transition.md)
+> — §9 states the delta.
+
+## 1. What this is — the ledger §6 already specified
+
+`architecture.md` §6 already named this artifact and gave it its job:
+
+> One scope ledger (the catalogue's real job): every command/operator/type/option is
+> verified-parity | opted-partial | unimplemented, each row citing its differential test or its
+> loud-fail. A meta-test binds the ledger to the parser dispatch tables (no drift) and to the tests.
+
+The current implementation **dissolved that ledger into the family packages** — each of
+`internal/{command,query,expr,pipeline}` declares its own atoms, its own dispatch, and its own
+guarantee rows, bundled into one `surface.Entry[T]`. There is therefore no standalone artifact that
+*is* "the whole MongoDB 8.0 surface"; the surface is **emergent**, reconstructed by unioning whatever
+each implementation package happened to declare.
+
+That emergence is a latent breach of §6's *"Define the whole surface up front; implement incrementally
+— never narrow the definition to a subset."* When the definition lives inside the implementation, the
+definition can silently narrow to "what we built," because the two are the same list. The
+`implemented bool` / `knownStage`-vs-`implementedStage` split in `internal/pipeline` is the workaround
+papering over the missing separation.
+
+This doc re-centralizes the ledger as the first-class **spine** §6 always intended. It is also the
+single-declaration source [D4] sanctions (§3.4/§5.3): *declare an atom once → drives parser + generator
++ catalogue*. There is no separate "operator-declaration facility" and catalogue; they are one thing.
+
+## 2. The four concerns, and the inversion
+
+Four concerns are fused today. Each family package's `surface.Entry[T]` welds three of them; the
+fourth lives in `internal/mongotest`:
+
+| Concern | What it is | Owner today | Owner in this model |
+|---|---|---|---|
+| **Definition** | *which atoms exist* — the family enumeration, every in-scope atom | family package | **the spine** |
+| **Contract** | the `Guarantee` rows — expectation / compare / oracle / placement | family package | **the spine** |
+| **Dispatch** | the routing: name → typed `Exec`, plus the unknown-name rule | family package | **split** — name-set + unknown-name rule on the spine; the typed `Exec` is *attached* (§5) |
+| **Evidence** | executable proof the contract holds | `internal/mongotest` | **split** — the runner *contract* on the spine; the *proof* (payloads + differential) in `internal/mongotest` (§8.1) |
+
+**The inversion:** the spine is the single source of truth for Definition + Contract + the dispatch
+*contract*. Implementation and tests become **attachment layers** hung off it:
+
+1. **Definition + Contract (the spine)** — one data-only artifact enumerates the *entire in-scope*
+   surface, each atom a declared **slot** carrying its contract. An atom's name and its promise are
+   spelled **once, here**.
+2. **Implementation attaches `Exec`** to a slot, and must satisfy that slot's contract. A slot with no
+   `Exec` bound is **unimplemented — structurally**, not via a flag.
+3. **Evidence attaches** to a contract row (unchanged in spirit; the row now lives on the spine).
+
+## 3. The trichotomy becomes structure
+
+architecture.md §0's trichotomy stops being a property packages must remember to encode and becomes a
+**structural consequence** of how Exec and contract sit on a slot (this is the structural-enforcement
+move — make the illegal state unrepresentable rather than checked):
+
+| Observable state (§0) | Structural condition on the slot |
+|---|---|
+| **verified-parity** | `Exec` bound + contract `expectation=parity` + evidence attached |
+| **opted-partial** | `Exec` bound (or deliberately absent) + contract `expectation=fail-loud` + evidence attached |
+| **unimplemented** | slot declared, **no `Exec` bound** → dispatch returns loud `Unimplemented` (115) |
+| *(not a state)* **unknown name** | name **absent from the spine** → family's unknown-name error |
+
+The `implemented bool` and the `knownStage` / `implementedStage` duality **dissolve**: "implemented"
+*is* "an `Exec` is bound to this slot." The unknown-vs-unimplemented distinction the family packages
+encode by hand becomes the structural distinction *declared-but-unbound* vs *undeclared* (§6).
+
+Opted-partial and unimplemented both present as a **loud failure on contact**; what *discriminates*
+them is the slot's **contract**, not its `Exec`. An opted-partial carries a `fail-loud` row with
+`oracleOKMonckoUnsupported` evidence — deliberate, and *proven* against the oracle. A bare
+unimplemented slot carries no such row — structurally loud (the §6 branch-2 `115`), en route to parity.
+So "deliberately absent `Exec`" above is opted-partial only by virtue of that contract row; the finer
+per-input-region form of all this is §3.1.
+
+### 3.1 The guarantee is a total function over the input space
+
+The trichotomy is finer than per-atom: it is per-**`(atom, input-region)`**. An atom's input space is
+**partitioned into regions**, and each region declares its own guarantee — `$add` is byte-exact parity
+on decimal/int/long operands, **bounded-approx** parity on double operands (`1 ≈ 1.0000001` — a tiny
+ULP/decimal difference that is *correct*, a documented non-contract, not a divergence), an **error** on
+a non-numeric operand, and (for some atoms) **fail-loud** on a sub-region needing an external engine.
+`Region` therefore graduates from a free-text *label* to a *characterization of a sub-space of inputs*,
+and the regions for an atom **tile** its input space — cover it with **no gaps** and **no overlaps**.
+
+This exposes a smell in the current tests: a rapid generator is **hand-narrowed** so it only emits
+inputs matching one compare mode (the byte-exact generator never emits a double), which hides the
+input→compare mapping *inside the generator* and deliberately avoids the rest of the space. The
+inversion — the same one as the spine itself, one level deeper — is: **the surface declares the full
+input-space partition**; one **broad generator roams the whole domain**; each input is routed to its
+region; the differential applies *that region's* compare mode. "Narrow the generator to fit byteExact"
+becomes "declare double→approx and let the generator roam."
+
+**The classifier is the third instance of the same pattern.** `region : classifier :: row : runner ::
+atom : Exec`. The spine declares the named region as **definition**, with a data predicate where the
+split is type/structure-based (`operand types ∈ {decimal, int, long}`). The **classifier** — routing a
+concrete input to its region — is the typed attachment: **spine-data** when type-based (a generic
+evaluator reads the predicate), a **function in the test layer** when value-dependent (`a double whose
+low bits diverge`). Same production↔test boundary as `Exec` and runners, same join-by-name.
+
+**"Prove the full input space"** cannot mean enumerating all BSON; it means two meta-properties over
+the broad generator (§8): **no-fallthrough** — every sampled input matches **exactly one** region
+(gaps *and* overlaps fail, rapid-shrunk to a minimal repro) — and **region-coverage** — every declared
+region is hit. Together they pin *generator-range = partition = domain*: the achievable proof that the
+declared regions are a **total** tiling, so no input carries an undeclared guarantee.
+
+This subsumes the per-slot trichotomy of §3: verified-parity / opted-partial / unimplemented are
+properties of a **region**, and "unsupported" is simply a region whose guarantee is fail-loud or error,
+proven by tiling like any other. The surface is a **total guarantee function over the input space**, and
+tests prove all of it. The only exemption is regions the oracle itself cannot exercise (internal stages
+it rejects) — structural-only + the §8 backlog.
+
+## 4. The spine is data-only
+
+The spine holds only data — no behaviour, no functions — so it can be a single central artifact
+without dragging every family's types into one package (§5, §7):
+
+- **Atoms** — `surface.Atom` (family + name + owner), every in-scope element of every family
+  (`command`, `option`, `nested-option`, `index-option`, `index-key`, `query-path`, `query-pathless`,
+  `expr`, `stage`).
+- **Contract** — the `surface.Guarantee` rows per atom+region (already a pure-data struct).
+- **Definition-metadata** — the data-only properties of an atom *as mongo defines it*: stage
+  constraints (`facetDisallowed`, `writeStage`, `collectionlessSource`, `updateAllowed`), expression
+  arity/operand-shape, command option sets. This is the metadata §5.3 / `testing.md` §6 require the
+  generator to read so generator and parser cannot drift — so it rides the spine, not a parallel
+  facility. It is **family-typed but data-only** (`surface.StageMeta`, `surface.ExprMeta`, …).
+- **The unknown-name rule** — per family, the data-only routing for a name absent from the spine (the
+  `mongoerr` code + message template, e.g. `CodeUnknownStage` "Unrecognized pipeline stage name").
+- **Evidence-runner contracts** — one `surface.RunnerDef` per runner token: the row-shape + case
+  domain a row using that runner must satisfy (§8.1). Data-only; it joins the
+  `EvidenceRunner.allowsCase` domain the spine already owns. The runner's *execution* (payloads, the
+  differential) is mongotest's, not the spine's.
+
+What the spine does **not** hold is the typed `Exec` (the parser/handler function), nor any runner
+*execution*. Those are the things it structurally cannot hold (§5, §8.1).
+
+## 5. The hard constraint, and the faithful collapse of "the definition owns dispatching"
+
+The typed `Exec` — `stageParser`, `exprParser`, `pathParser`, … — is **family-specific** and must
+live where its type lives. A central, data-only spine cannot hold a typed function without importing
+every family, which would cycle the §4 acyclic graph. So *"the definition owns the dispatching"*
+collapses precisely to:
+
+- **The spine owns the dispatch *contract*** — the authoritative set of valid names and the
+  unknown-name routing rule (data-only).
+- **The family owns the typed *binding* to it** — it attaches `Exec` to a named slot, and the binding
+  **fails loudly if the name is not a declared slot** (a programmer error: panic at construction, and
+  a meta-test makes it visible, §8).
+
+The spine owns *what dispatches and to what contract*; the family owns *the typed function that
+satisfies it*. This is the faithful collapse — not finer (the spine gains no behaviour), not coarser
+(the family gains no authority over what exists), not foreclosing (the graph and the typed registry
+are unchanged in shape).
+
+## 6. Dispatch semantics
+
+`Dispatch(name)` is a three-way decision, and each branch is structural:
+
+1. `name` has a **bound `Exec`** → return it (implemented).
+2. `name` is a **declared slot with no `Exec`** → loud `Unimplemented` (115) — recognized, not built.
+3. `name` is **undeclared** → the family's unknown-name error (not part of the declared surface).
+
+Branches 2 and 3 are different errors for different facts, and the spine makes the fact structural:
+*recognized-but-unbuilt* is "a slot exists" and *unrecognized* is "no slot exists." Today
+`internal/pipeline` carries this as `implemented`/`known`/absent; the spine carries it as
+bound/declared/undeclared.
+
+## 7. Package shape & graph (§4 preserved)
+
+```
+internal/surface    — the VOCABULARY: Atom, Guarantee, Expectation, Compare, Oracle, Placement,
+                      Evidence*, Registry[T], and the data-only family metadata types (StageMeta, …).
+   │
+internal/catalogue  — the SPINE / CONTENT: the single enumeration of every atom in every family,
+   │                  each with its contract + definition-metadata + the family unknown-name rule.
+   │                  Data-only. Depends on internal/surface and internal/mongoerr.
+   │
+internal/{command,query,expr,pipeline}
+                    — bind typed Exec to catalogue slots → produce the dispatch Registry[T];
+   │                  read catalogue definition-metadata for runtime behaviour (e.g. $facet rejects
+   │                  facetDisallowed stages). Depend on internal/catalogue.
+   │
+internal/mongotest  — attach Evidence to catalogue contract rows; read the spine to select coverage.
+                      Test-only.
+```
+
+`surface` (vocabulary) ← `catalogue` (content) ← families (bind `Exec`) ← `mongotest` (evidence).
+Acyclic, and `command` remains the only package that knows wire shapes (architecture §4). The
+catalogue is a shared **dependency hub**, which the families already nearly are with respect to
+`internal/surface`.
+
+## 8. The bridge — meta-tests that bind the three layers
+
+The spine is only single-source-of-truth if drift is impossible. The meta-tests (hermetic, in
+`internal/mongotest` and `internal/catalogue`) enforce:
+
+- **Binding ⊆ definition** — every `Exec` a family binds names a declared catalogue slot; binding an
+  undeclared name fails at construction. (No family can invent an atom outside the spine.)
+- **Contract ⇒ evidence** — every contract row on the spine has executable evidence attached; every
+  evidence key names a declared row. (The current `TestSurfaceGuaranteesHaveEvidence` /
+  `*PayloadsMatchDeclaredSurfaceRows` tests move to selecting from the spine.)
+- **Completeness (atoms)** — the catalogue *is* the surface: the meta-test that today reconstructs the
+  surface from the union of family declarations instead asserts each family's bound names are a subset
+  of the spine's declared names for that family, and surfaces the *declared-but-unbound* set as the
+  live, countable "unimplemented" backlog (§3).
+- **Completeness (input space)** — for each atom the declared regions *tile* its domain: a property
+  test over the broad generator asserts every sampled input matches **exactly one** region (gaps and
+  overlaps both fail, rapid-shrunk — *no-fallthrough*) and every declared region is hit
+  (*region-coverage*). Together these pin generator-range = partition = domain — the achievable form of
+  "prove the full input space" (§3.1).
+
+### 8.1 Evidence runners — the test-side twin of `Exec`
+
+A slot has **three** typed attachments, not two, and the third needs the same care as `Exec`.
+
+**The asymmetry.** `Exec` is *production* behaviour: it lives in the family package, bound to the slot
+by the atom **name** (a string). An **evidence runner** is *test* behaviour: it needs the two
+backends, the driver, BSON payloads — so it lives in `internal/mongotest`, which is test-only and
+*above* production in the §7 graph. The spine therefore **cannot** hold a runner the way a family
+holds `Exec`; the runner binds to the row by a **runner token** (`surface.EvidenceRunner`, a string).
+That token is not a wart — it is the test-side twin of the atom name: the data-only join key between a
+slot and a typed attachment whose type the spine is forbidden to import.
+
+**The line — what is a definition vs an implementation here.**
+
+> A type belongs on the spine **iff ≥2 layers must agree on it** — it is a *contract*. A type used by
+> **one** layer is that layer's *implementation of* the contract, even if it is "just a struct."
+> Anything referencing the harness (`*backends`, `*testing.T`, the driver) **cannot** live on the
+> spine at all (§7 leaf rule).
+
+By that line, today's `internal/mongotest` mixes two kinds of private struct:
+
+- **A contract, leaked.** Each runner's *row-shape* — the `(expectation, compare, oracle, placement)`
+  a row using it must have — is asserted in *three* places: the production helper *sets* it
+  (`internal/pipeline/surface.go` `stageParseError`), a private mongotest predicate *re-checks* it
+  (`isStageParseErrorSurface`), and `surface.EvidenceRunner.allowsCase` already owns the *case half* of
+  the same contract. One contract, three sources that must agree — a structural-enforcement violation.
+- **Provider machinery, correctly private.** The payload schema (`{label, cmd, expectedCode}`), the
+  typed driver, `*backends`, the setup enums, the rename state matrix, the `run` closures.
+  Single-party, harness-touching; these are mongotest's *implementation* of the contract and stay
+  private. Hoisting them to the spine would make `surface` accrete every provider's internals — the
+  mirror-image failure of the emergent surface (§1).
+
+**The fix: promote the runner *contract* to the spine; keep the runner *implementation* in mongotest.**
+Join the row-shape to the case domain `allowsCase` already holds, as one data-only definition (it
+lives in `surface`, the evidence vocabulary, beside the `EvidenceRunner` enum):
+
+```go
+// internal/surface — the runner DEFINITION (data-only). One record per runner token.
+type RunnerDef struct {
+    Name          EvidenceRunner
+    Expectation   Expectation
+    Oracle        Oracle
+    Placement     Placement
+    Compare       []Compare      // PERMITTED set — one element for most runners (see wrinkle)
+    AllowedCases  []EvidenceCase // subsumes allowsCase()
+    RequiredCases []EvidenceCase // empty for caseless runners
+}
+var Runners = map[EvidenceRunner]RunnerDef{ /* one record per runner token */ }
+```
+
+The triplication then collapses to one source:
+
+- **Production** builds rows *from* the def — the `stageParseError` / `failLoud` / `parity` helpers
+  stop hand-setting the four fields and read them from `Runners[…]`, so they cannot drift.
+- **mongotest** validates a row by comparing it to `Runners[row.Evidence.Runner]`;
+  `isStageParseErrorSurface` and its siblings **delete**. `Evidence.Valid()` reads `AllowedCases` from
+  the same record.
+
+**The runner implementation stays in mongotest — typed, behind one driver.** Mirror the per-atom-`Exec`
+move on the test side: each runner is a typed payload `P` behind a `P`-erasing interface, so one
+registry and one generic meta-test replace the ~12 hand-rolled `TestX…PayloadsMatch…` clones:
+
+```go
+// internal/mongotest — the runner IMPLEMENTATION. P is the payload type; the generic logic lives once.
+type runner[P any] struct {
+    def      surface.RunnerDef                // the contract, read from the spine
+    payloads map[string][]P                   // rowKey -> payloads
+    caseOf   func(P) surface.EvidenceCase     // nil for caseless runners
+    valid    func(*testing.T, surface.Guarantee, P)
+    run      func(*testing.T, *backends, surface.Guarantee, P)
+}
+type evidenceRunner interface { // erases P so a heterogeneous registry + one meta-test drive them all
+    name() surface.EvidenceRunner
+    checkRows(t *testing.T, rows []surface.Guarantee) // shape (vs def) + payloads + case coverage, ONCE
+    execute(t *testing.T, b *backends, byKey map[string]surface.Guarantee)
+}
+var evidenceRunners = []evidenceRunner{failLoudRunner, commandErrorRunner, stageParseRunner /* … */}
+```
+
+`(runner[P]).checkRows` is written once; the per-runner differences are now *data* (`def`, `valid`,
+`run`). The completeness meta-test (§8) gains a clause: every `RunnerDef` has exactly one registered
+`runner`, and every row's token names a known `RunnerDef`.
+
+**The set-valued wrinkle — do not over-simplify.** The contract is not always a single shape.
+`exprParity` rows are all `parity / standaloneOK / evalTime`, but their `Compare` varies by region
+(`byteExact` for decimal, `boundedDoubleApprox` for trig). That is why `RunnerDef.Compare` is a
+permitted **set**, not a scalar: most runners pin all four fields; a few permit a set on one. It stays
+pure data — a `RunnerDef` is "the permitted projection(s)," not always a singleton. This is the §3.1
+input-space partition seen from the runner side: one atom's regions carry different compares, so the
+runner that serves them permits a set.
+
+**What this does *not* move.** The expected error **code** for a parse-error case stays a payload
+field, probed against the oracle — never a spine table. Restating mongo's codes hermetically is
+exactly the prose-copy-of-the-spec anti-pattern architecture §1 forbids ("the differential *is* the
+spec"); the live oracle owns the code, the payload carries the probed value (§12.5).
+
+## 9. What this revises (the ownership amendment)
+
+This model **changes a landed decision** and does so explicitly rather than by drift.
+`surface-registry-transition.md` currently records:
+
+> Production packages own declarations for the surfaces they implement: atom names, regions, guarantee
+> rows, parser/dispatch metadata, and any data-only semantic boundaries needed to describe a row.
+
+The delta: **atom names + guarantee rows + definition-metadata move off the production package onto
+the spine.** The production package is left owning exactly one thing — the **typed `Exec` binding**
+(and reading spine metadata for runtime behaviour). The transition issue's other decisions stand
+unchanged:
+
+- `internal/surface` still owns the row schema and `Registry[T]` mechanics.
+- `internal/mongotest` still owns executable evidence (BSON payloads, generators, oracle setup); test
+  mechanics never move into production packages. The one evidence-related thing that joins the spine is
+  the runner *contract* (`RunnerDef`, data) — the *execution* stays in mongotest (§8.1).
+- No global mutable registration / no `init()` aggregation; the catalogue is a static value, families
+  bind against it explicitly.
+
+## 10. Spec-first collapse-check
+
+`canonical = architecture.md §0 (trichotomy: three states, never silent-wrong), §1 (mongo owns the
+spec / the differential is the spec), §4 (acyclic package graph; command the only wire-aware package),
+§6 (one scope ledger binding ledger ↔ dispatch ↔ tests, whole surface defined up front); contract =
+one ledger is the single source of truth for what exists and what is promised, the whole surface is
+defined up front, every behaviour is exactly one of {verified-parity, opted-partial, unimplemented};
+mechanism = a central data-only definition spine (internal/catalogue) owning atom enumeration +
+contract + definition-metadata + unknown-name routing, with the typed Exec bound by family packages
+and test evidence attached by mongotest, the trichotomy made structural (bound/declared-unbound/
+undeclared); collapse-check = the spine is exactly the §6 ledger made first-class — not finer (it
+gains no behaviour; typed Exec stays in family packages, graph unchanged), not coarser (families gain
+no authority over what exists), not foreclosing (it is the artifact §6 already specified, and [D4]'s
+single-declaration source).`
+
+## 11. Transition / build order — define all, migrate incrementally
+
+The spine is defined whole up front (every in-scope atom in every family) and the *migration off the
+old bundled shape* is incremental and behind the existing meta-tests, family by family, so each step
+is independently reviewable (one commit per family or tighter):
+
+1. **`internal/catalogue` skeleton** — the data-only spine types/holders, depending only on `surface`
+   + `mongoerr`. Move the `surface.Registry[T]` builder to a **bind-against-catalogue** form
+   (`catalogue.Family().Bind(name→Exec, unimplementedHandler)`), with the *binding ⊆ definition* panic
+   and the three-way `Dispatch` (§6). Keep the old `NewRegistry` path compiling beside it during the
+   move.
+2. **Stages first** — migrate `internal/pipeline`: move `stageSpecs` (names + constraints + guarantee
+   rows, now as **input-space regions** with their data-predicates or classifier tokens, §3.1) into the
+   catalogue; the package keeps only the parser bindings. This retires `implemented bool`,
+   `knownStage`/`implementedStage`, and the `stageMap` flag-derivations in favour of spine metadata +
+   bound/unbound, and is where the flat-rows-vs-explicit-`Partition` authoring shape (§12.3) is decided
+   against real examples. (Stages are the clearest win — they already enumerate the full set via
+   `knownStage`.)
+3. **Expr, query, command** — same move per family: enumeration + contract → catalogue; `Exec` binding
+   stays. Command carries the most definition-metadata (option sets); migrate its option/nested-option
+   families with it.
+4. **`mongotest` selects from the spine; runner contracts hoist to it** — promote each runner's
+   row-shape to `surface.RunnerDef`, beside the `allowsCase` case domain the spine already owns (§8.1);
+   the production helpers build rows from it and the per-runner `isXSurface` predicates delete. Collapse
+   the ~12 `*PayloadsMatchDeclaredSurfaceRows` clones into one generic `runner[P]` driver over a typed
+   registry. Repoint `allSurfaceGuarantees()` at `internal/catalogue`; add the **completeness**
+   meta-test (§8) that surfaces the declared-but-unbound backlog. Remove the per-family
+   `SurfaceGuarantees()` union once the spine is the selector and the meta-test proves equal coverage.
+5. **Generators roam + route per region** — the `genExpr`/`genFilter`/`genPipeline` operator sets derive
+   from spine definition-metadata (§4, [D4]); generators **roam the full input domain** and the
+   differential applies each region's compare mode via the classifier, replacing the hand-narrowed
+   per-mode generators (§3.1). The **no-fallthrough / region-coverage** meta-test (§8) proves the tiling.
+   This closes the last drift between generator and parser *and* between generator and the declared
+   input-space partition.
+
+Each step lands with the adversarial review loop per chunk; the suite (incl. the
+`surface-registry-transition` meta-tests, retargeted) stays green at every commit.
+
+## 12. Resolved decisions
+
+1. **Definition-metadata** — typed per-family structs (`surface.StageMeta` / `ExprMeta` / `CommandMeta`)
+   in `surface` (vocabulary; the §8.1 ≥2-party rule), instances in `catalogue` — **not** a generic bag.
+   Fields start from today's flags and **grow per-migration** as dispatch/generators consume them; no
+   modeling of fields nothing reads. [§4, §7]
+2. **Input-space guarantee** (was "unimplemented evidence policy") — subsumed by §3.1: the guarantee is
+   a **total function over the input space**; regions tile it; tests prove the whole space (roam +
+   no-fallthrough). "Unsupported" is a region whose guarantee is loud. Only oracle-unexercisable regions
+   (internal stages it rejects) are structural-only + the §8 backlog.
+3. **Catalogue authoring** — per-family files under `internal/catalogue`, **data-only** builders that
+   preserve today's `implementedStage("$x", withGuarantees(...))` ergonomics, value-dependent
+   classifiers referenced **by token** (bound in `mongotest`). The flat-rows-vs-explicit-`Partition`
+   structure is **deferred to stage migration** (§11.2), decided against real examples; the §8
+   no-fallthrough meta-test enforces tiling either way.
+4. **Issue retarget** — done: `surface-registry-transition.md` is retargeted to the §11 steps and
+   `architecture.md` §6 points here. Close-out (per Issue triage) promotes the lasting rationale here
+   and deletes the issue when the migration lands.
+5. **Hermetic case→code switch** — **dropped.** The payload owns `expectedCode`, the live oracle proves
+   it, and the recorded corpus (testing.md §8) is the proper hermetic pin when it lands. Removing the
+   curated `stageParseErrorExpectedCode` switch deletes ~110 lines and the §1 spec-copy; code-
+   correctness rides the live suite until the corpus subsumes it.
+
+**Pinned at migration, not here:** the exact metadata fields per family (1) and the partition authoring
+structure (3) — both finalized when stages migrate (§11.2) against real examples, per "design
+holistically, build incrementally."
+
+## References
+- [`architecture.md`](architecture.md) §0 (trichotomy), §1 (spec ownership), §3.4/§5.3 ([D4]
+  single-declaration facility), §4 (package graph), §6 (scope ledger).
+- [`testing.md`](testing.md) §6 (generators read operator-declaration metadata), §9 (coverage ↔
+  ledger ↔ dispatch binding).
+- [`docs/issues/surface-registry-transition.md`](../issues/surface-registry-transition.md) — the
+  transition this doc re-plans; its ownership decision is amended by §9.

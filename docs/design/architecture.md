@@ -300,7 +300,9 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
 - **One scope ledger** (the catalogue's real job): every command/operator/type/option is
   verified-parity | opted-partial | unimplemented, each row citing its differential test or its
   loud-fail. A meta-test binds the ledger to the parser dispatch tables (no drift) and to the tests
-  (every parity row has a test).
+  (every parity row has a test). Its ownership model — the ledger as a first-class **definition spine**
+  (`internal/catalogue`), with implementation (`Exec`) and test evidence as *attachments* — is designed
+  in [`surface.md`](surface.md).
 - **One error catalogue** (`mongoerr`): mongo's codes named once (the `named-error-codes` debt, paid
   by construction this time), context-aware where mongo is (the `regex-error-code-parity` lesson —
   the codec returns a typed compile failure, callers map it to 51091/51111/2). No bare literals
