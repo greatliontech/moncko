@@ -399,13 +399,15 @@ migrate: the comparison/boolean/control ops + `$expr` are covered by the genExpr
 (`TestDiffExprRapid`/`TestDiffExprErrorsRapid`), and `$rand` is non-deterministic (its tests pin the
 parse-contract + `[0,1)` range, not value parity — no `EvidenceExprParity` row).
 
-Two **§11.5 end-state** items remain, each tracked by its own issue (this issue stays open until both land):
-the **single generic spine-driven driver** (collapse the ~20 per-family drivers + meta-tests — the deliberate
-intermediate — into one driver + a `region→generator` registry; `generic-region-driver.md`), and the
-**per-outcome region tightening** (success/error/null as distinct regions via a new `exprEvalError` runner,
-the §3.1-faithful encoding the thin migration deferred; `region-outcome-split.md`). Decision recorded:
-per-family drivers were built first (mirror `TestDiffMathRegions`); the generalization is now ready as its own
-chunk.
+Three **§11.5 end-state** items remain, each its own issue and **ordered** (this issue stays open until all
+land): (1) **author the last bare expr ops** — comparison (`$eq`…`$cmp`) + boolean (`$and/$or/$not`) as
+single-region parity families (`comparison-boolean-control-regions.md`; control/`$expr` stay tree-covered);
+(2) the **single generic spine-driven driver** collapsing the now-complete per-family set into one driver + a
+`region→generator` registry (`generic-region-driver.md`); (3) the **per-outcome region tightening**
+(success/error/null as distinct regions via a new `exprEvalError` runner — the §3.1-faithful encoding the thin
+migration deferred; `region-outcome-split.md`), built additively on top of the generic driver. Decision
+recorded: per-family drivers were built first (mirror `TestDiffMathRegions`); comparison/boolean are the final
+per-family additions, then generalize, then tighten.
 
 ### The model (canonical: `docs/design/surface.md` §3.1, §8, §12.3)
 

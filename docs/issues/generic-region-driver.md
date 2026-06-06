@@ -1,9 +1,10 @@
 # Generic spine-driven differential driver — collapse the per-family drivers
 
-Lands: as its own chunk now that the §11.5 per-family region migration is complete — collapse the
-~20 per-family `TestDiffXRegions` drivers + their hermetic meta-tests into one generic spine-driven
-driver over every atom's partition + a `region → generator` (and `classifier-token → predicate`)
-registry
+Lands: after the remaining per-family region authoring (comparison/boolean,
+`comparison-boolean-control-regions.md`) — so the generic driver collapses the **complete** family set in
+one pass: the ~20+ per-family `TestDiffXRegions` drivers + their hermetic meta-tests into one generic
+spine-driven driver over every atom's partition + a `region → generator` (and `classifier-token →
+predicate`) registry
 
 ## State
 
