@@ -397,6 +397,12 @@ is independently reviewable (one commit per family or tighter):
    registry. Repoint `allSurfaceGuarantees()` at `internal/catalogue`; add the **completeness**
    meta-test (§8) that surfaces the declared-but-unbound backlog. Remove the per-family
    `SurfaceGuarantees()` union once the spine is the selector and the meta-test proves equal coverage.
+   *(Landed §11.4a–d. The runner[P] collapse is **two** registries — a hermetic `payloadChecker[P]` and a
+   conformance `payloadExecutor[P]` sharing the payload builders — because `run` touches `*backends`
+   (`//go:build conformance`); a single run-bearing registry would force payload-shape validation under the
+   conformance tag. `catalogue.Guarantees()` is the selector; the declared-but-unbound backlog stays
+   surfaced per family in-package (the family registries own the binding; the spine holds no `Exec`); the
+   RunnerDef↔runner bijection is the completeness net. Full rationale promotes to §8.1 at the §11 close-out.)*
 5. **Generators roam + route per region** — the `genExpr`/`genFilter`/`genPipeline` operator sets derive
    from spine definition-metadata (§4, [D4]); generators **roam the full input domain** and the
    differential applies each region's compare mode via the classifier, replacing the hand-narrowed
@@ -589,7 +595,8 @@ Replaces the command step of §11.3:
    command handlers via `surface.Bind(catalogue.Commands(), …)` with the §6 three-way dispatch `Bound`
    guard (a recognized-but-unbound command returns a loud `CommandNotSupported` echoing the original-case
    name, never a nil-handler panic).
-4. `SurfaceGuarantees()` returns the derived rows; mongotest selection is unchanged (same keys).
+4. `SurfaceGuarantees()` returns the derived rows; mongotest selection is unchanged (same keys). *(§11.4d
+   later folded this into the spine selector `catalogue.Guarantees()` and dropped the per-package wrapper.)*
 
 Build the model + derivation first behind the existing meta-tests; migrate commands against the
 exact-equality checks of step 2 so the collapse is provably behaviour-preserving.

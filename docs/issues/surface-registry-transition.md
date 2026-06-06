@@ -266,11 +266,12 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
   the parser bindings; retire `implemented bool` / `knownStage` / `implementedStage` / `stageMap`. (§11.2)
 - [x] Migrate **expr, query, command** (incl. the option/nested-option families). (§11.3) — command
   landed via the §13 full collapse; see "Command migration — landed" below.
-- [~] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
+- [x] mongotest selects from the spine; hoist each runner's row-shape to `surface.RunnerDef`; collapse
   the ~12 `*PayloadsMatchDeclaredSurfaceRows` clones into one generic `runner[P]` driver; add the
-  completeness meta-test surfacing the declared-but-unbound backlog. (§11.4) — **11.4a + 11.4b landed**
-  (`RunnerDef`/`Runners` + `Evidence.Valid`/`Guarantee.RunnerConsistent`; production builds rows via
-  `surface.Row`/`RowAt`). **11.4c/11.4d remain** — see "Runner-contract migration — working notes (handoff)".
+  completeness meta-test surfacing the declared-but-unbound backlog. (§11.4) — **all of §11.4 landed**:
+  11.4a/b (`RunnerDef`/`Runners` + `Evidence.Valid`/`Guarantee.RunnerConsistent`; production builds rows via
+  `surface.Row`/`RowAt`), 11.4c (the `runner[P]` collapse, two registries), 11.4d (spine selector +
+  bijection). See "Runner-contract migration — landed" below.
 - [ ] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5)
 - [ ] Resolve the `surface.md` §12 open questions as their steps land.
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
@@ -284,8 +285,10 @@ command.go` is now the single source: each command's `AtomDecl` carries its comm
 rows), and its `CommandMeta` carries the option tree. `internal/command` derives `validateFields` /
 `rejectUnsupportedCommandOptions` from it, binds handlers via `surface.Bind(catalogue.Commands(), …)`, and
 dispatches through the §6 three-way `Bound` guard; the per-command `fieldSet`s, `unsupportedCommandOptions`,
-`createOptions`, and the option/command guarantee helpers are gone. `SurfaceGuarantees()` is
-`Commands().Guarantees()` ∪ `CommandOptionGuarantees()`.
+`createOptions`, and the option/command guarantee helpers are gone. The command-atom and option/nested/index
+rows are enumerated straight from the spine — `catalogue.Commands().Guarantees()` ∪
+`catalogue.CommandOptionGuarantees()`, folded into `catalogue.Guarantees()`, the single surface selector
+(§11.4d) — not via a per-package `SurfaceGuarantees()` wrapper.
 
 Two design points settled here (now recorded in `surface.md` §13.2/§13.3, where the rationale lives):
 
@@ -310,19 +313,22 @@ them; it retired once the hand-lists were gone. The surviving kept-current pins 
 (derived field sets vs the authoritative MongoDB IDL), `TestCommandsFullyBound` (every spine command is
 bound), and the mongotest evidence meta-tests (every derived row has executable evidence).
 
-## Runner-contract migration — working notes (handoff)
+## Runner-contract migration — landed
 
-State: §11.4a + §11.4b landed (commits `refactor(surface): hoist evidence-runner contracts to RunnerDef`
-and `refactor(surface): build guarantee rows from the runner contracts`). `surface.RunnerDef` + `Runners`
+All of §11.4 has landed. §11.4a/b (commits `refactor(surface): hoist evidence-runner contracts to RunnerDef`
+and `refactor(surface): build guarantee rows from the runner contracts`): `surface.RunnerDef` + `Runners`
 own each runner's row-shape (expectation/oracle scalar; compare/placement permitted **sets**) and case
 domain (allowed/required); `Evidence.Valid` + `Guarantee.RunnerConsistent` read it; production builds every
-row via `surface.Row`/`RowAt`. `surface.md` §8.1 updated (Placement-as-set; caseless ⟺ `AllowedCases` empty).
+row via `surface.Row`/`RowAt`. §11.4c (commits `refactor(surface): collapse the hermetic payload-checker
+clones onto one driver` and `… the conformance executor clones …`): the per-runner test machinery collapsed
+onto the two registries below. §11.4d (commit `refactor(surface): make the spine the guarantee selector +
+runner bijection`): `allSurfaceGuarantees()` reads `catalogue.Guarantees()`, the per-family
+`SurfaceGuarantees()` wrappers are gone, and the RunnerDef↔runner bijection pins both registries.
 
-Remaining: **§11.4c** (collapse the per-runner test machinery) and **§11.4d** (`allSurfaceGuarantees` →
-catalogue; drop the per-family `SurfaceGuarantees()` union; completeness meta-test for the
-declared-but-unbound backlog).
+The as-built shape and the load-bearing decisions are recorded below; their lasting rationale promotes to
+`surface.md` §8.1 at the §11 close-out (when §11.5 lands and this issue is deleted).
 
-### §11.4c — the runner[P] collapse (mapped + designed; not yet implemented)
+### §11.4c — the runner[P] collapse (landed)
 
 Goal: replace the ~13 `isXSurface` predicates and the ~12 `*PayloadsMatch` + ~12 `TestDiffX...SurfaceGuarantees`
 clones with generic drivers over a runner registry. The ~12 runners (failLoud, commandError, stageParseError,
@@ -358,12 +364,18 @@ test (e.g. cursorBatch: `setup==initial ⟺ cmd!=nil,getMoreCmd==nil,want.batchF
 Suggested two commits: hermetic checker collapse (fully verifiable by `go test ./...`), then conformance
 executor collapse (verify by `go build -tags conformance`; the user runs the differential against the oracle).
 
-### §11.4d
+### §11.4d (landed)
 
-Repoint `allSurfaceGuarantees()` at `internal/catalogue` (the spine is the selector), drop the per-family
-`SurfaceGuarantees()` union once the meta-test proves equal coverage, and add the completeness meta-test
-that surfaces the declared-but-unbound backlog (`Registry.Unbound()` per family + the RunnerDef↔runner
-bijection from §11.4c).
+`allSurfaceGuarantees()` now reads `catalogue.Guarantees()` (the spine is the selector); the per-family
+`SurfaceGuarantees()` wrappers are deleted, completing the §9 ownership inversion (production owns only the
+typed `Exec` binding). Equal coverage is pinned by the bidirectional `TestSurfaceGuaranteesHaveEvidence` over
+the unchanged evidence fixtures (any row added or dropped breaks evidence binding). The declared-but-unbound
+backlog stays surfaced per family, in-package, by the registries that own the binding (`command`
+`TestCommandsFullyBound`; pipeline/query/expr `TestRecognizedUnimplemented…`) — `internal/catalogue` holds
+no `Exec`, so a unified mongotest view would re-bind every family's parsers and violate the §7 graph. The
+RunnerDef↔runner **bijection** (`TestSurfaceCheckerRunnerBijection` hermetic +
+`TestSurfaceExecutorRunnerBijection` conformance) pins that every payload runner has exactly one checker and
+one executor — restoring the per-runner deletion signal the collapse would otherwise lose.
 
 ## Constraints
 
