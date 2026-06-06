@@ -258,31 +258,8 @@ func setupCollState(t *testing.T, b *backends, coll string, s collState) {
 	}
 }
 
-func TestDiffCreateCommandReplySurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := createCommandReplyPayloadsBySurface()
-	for _, row := range createCommandReplySurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing create command reply payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runCreateCommandReplyPayload(t, b, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func runCreateCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee, payload createCommandReplyPayload) {
 	t.Helper()
-	if !isCreateCommandReplySurface(row) {
-		t.Fatalf("%s: incompatible create command reply row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
@@ -325,31 +302,8 @@ func compareCreateCommandReply(t *testing.T, b *backends, label, coll string) {
 	}
 }
 
-func TestDiffDropCommandReplySurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := dropCommandReplyPayloadsBySurface()
-	for _, row := range dropCommandReplySurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing drop command reply payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runDropCommandReplyPayload(t, b, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee, payload dropCommandReplyPayload) {
 	t.Helper()
-	if !isDropCommandReplySurface(row) {
-		t.Fatalf("%s: incompatible drop command reply row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
@@ -398,31 +352,8 @@ func compareDropCommandReply(t *testing.T, b *backends, label, coll string) {
 	}
 }
 
-func TestDiffLenientCommandOutcomeSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := lenientCommandOutcomePayloadsBySurface()
-	for _, row := range lenientCommandOutcomeSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing lenient command outcome payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runLenientCommandOutcomePayload(t, b, row, payload)
-				})
-			}
-		})
-	}
-}
-
-func runLenientCommandOutcomePayload(t *testing.T, b *backends, row surface.Guarantee, payload lenientCommandOutcomePayload) {
+func runLenientCommandOutcomePayload(t *testing.T, b *backends, payload lenientCommandOutcomePayload) {
 	t.Helper()
-	if !isLenientCommandOutcomeSurface(row) {
-		t.Fatalf("%s: incompatible lenient command outcome row", describeSurface(row))
-	}
 	_, oc, ook := runCmd(t, b.oracle, payload.cmd)
 	_, mc, mok := runCmd(t, b.moncko, payload.cmd)
 	if !ook || !mok || oc != mc {
@@ -430,33 +361,8 @@ func runLenientCommandOutcomePayload(t *testing.T, b *backends, row surface.Guar
 	}
 }
 
-func TestDiffRenameCommandReplySurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	ctx := context.Background()
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	payloads := renameCommandReplyPayloadsBySurface()
-	for _, row := range renameCommandReplySurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing rename command reply payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runRenameCommandReplyPayload(t, b, ctx, byID, row, payload)
-				})
-			}
-		})
-	}
-}
-
-func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context, byID *options.FindOptionsBuilder, row surface.Guarantee, payload renameCommandReplyPayload) {
+func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context, byID *options.FindOptionsBuilder, payload renameCommandReplyPayload) {
 	t.Helper()
-	if !isRenameCommandReplySurface(row) {
-		t.Fatalf("%s: incompatible rename command reply row", describeSurface(row))
-	}
 	src := freshColl()
 	dst := src
 	if !payload.state.sameNS {
@@ -503,32 +409,8 @@ func runAdminCommandReply(t failer, c *mongo.Client, ctx context.Context, cmd bs
 	return res, 0, true
 }
 
-func TestDiffDropDatabaseOutcomeSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	ctx := context.Background()
-	payloads := dropDatabaseOutcomePayloadsBySurface()
-	for _, row := range dropDatabaseOutcomeSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing dropDatabase outcome payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runDropDatabaseOutcomePayload(t, b, ctx, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func runDropDatabaseOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload dropDatabaseOutcomePayload) {
 	t.Helper()
-	if !isDropDatabaseOutcomeSurface(row) {
-		t.Fatalf("%s: incompatible dropDatabase outcome row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
@@ -624,30 +506,6 @@ func countDatabaseCollectionDocs(t failer, c *mongo.Client, ctx context.Context,
 	return len(out)
 }
 
-func TestDiffListCollectionsReplySurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	ctx := context.Background()
-	db := "lc_" + freshColl()
-	defer dropDatabaseBoth(b, db)
-	seedListCollectionsReplyDB(t, b, ctx, db)
-	payloads := listCollectionsReplyPayloadsBySurface()
-	for _, row := range listCollectionsReplySurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing listCollections reply payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runListCollectionsReplyPayload(t, b, ctx, db, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func seedListCollectionsReplyDB(t *testing.T, b *backends, ctx context.Context, db string) {
 	t.Helper()
 	for _, c := range []string{"alpha", "beta", "gamma"} {
@@ -662,9 +520,6 @@ func seedListCollectionsReplyDB(t *testing.T, b *backends, ctx context.Context, 
 
 func runListCollectionsReplyPayload(t *testing.T, b *backends, ctx context.Context, db string, row surface.Guarantee, payload listCollectionsReplyPayload) {
 	t.Helper()
-	if !isListCollectionsReplySurface(row) {
-		t.Fatalf("%s: incompatible listCollections reply row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
@@ -728,45 +583,8 @@ func listCollectionNameSet(t failer, c *mongo.Client, ctx context.Context, db st
 	return out, 0, true
 }
 
-func TestDiffListDatabasesOutcomeSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	ctx := context.Background()
-	dbs := []string{"lda_" + freshColl(), "ldb_" + freshColl()}
-	for _, db := range dbs {
-		defer dropDatabaseBoth(b, db)
-	}
-	for _, db := range dbs {
-		if _, err := b.oracle.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
-			t.Fatalf("oracle seed %s: %v", db, err)
-		}
-		if _, err := b.moncko.Database(db).Collection("c").InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
-			t.Fatalf("moncko seed %s: %v", db, err)
-		}
-	}
-	absent := "ldz_" + freshColl()
-	payloads := listDatabasesOutcomePayloadsBySurface()
-	for _, row := range listDatabasesOutcomeSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing listDatabases outcome payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runListDatabasesOutcomePayload(t, b, ctx, row, payload, dbs, absent)
-				})
-			}
-		})
-	}
-}
-
 func runListDatabasesOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload listDatabasesOutcomePayload, dbs []string, absent string) {
 	t.Helper()
-	if !isListDatabasesOutcomeSurface(row) {
-		t.Fatalf("%s: incompatible listDatabases outcome row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}

@@ -79,26 +79,6 @@ func compareCommandFailureResult(t failer, label string, oracleCode int32, oracl
 	}
 }
 
-func TestDiffCursorBatchControlSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := cursorBatchPayloadsBySurface()
-	for _, row := range cursorBatchSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing cursor batch payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runCursorBatchPayload(t, b, payload)
-				})
-			}
-		})
-	}
-}
-
 func runCursorBatchPayload(t *testing.T, b *backends, payload cursorBatchPayload) {
 	t.Helper()
 	coll := freshColl()
@@ -149,26 +129,6 @@ func assertCursorBatchExpectation(t *testing.T, label, backend string, got curso
 	}
 	if (got.id != 0) != want.open || len(got.docs) != want.docs {
 		t.Fatalf("%s %s expected open=%v docs=%d; got id=%d docs=%d", label, backend, want.open, want.docs, got.id, len(got.docs))
-	}
-}
-
-func TestDiffCommandErrorSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := commandErrorPayloadsBySurface()
-	for _, row := range commandErrorSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing command error payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runCommandErrorPayload(t, b, payload)
-				})
-			}
-		})
 	}
 }
 

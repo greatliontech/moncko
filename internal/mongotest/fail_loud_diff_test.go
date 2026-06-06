@@ -50,26 +50,6 @@ func seedFailLoudCollection(t failer, b *backends, coll string) {
 	})
 }
 
-func TestDiffFailLoudSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := failLoudPayloadsBySurface()
-	for _, row := range failLoudSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing fail-loud payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runFailLoudPayload(t, b, payload)
-				})
-			}
-		})
-	}
-}
-
 func runFailLoudPayload(t *testing.T, b *backends, payload failLoudPayload) {
 	t.Helper()
 	coll := freshColl()

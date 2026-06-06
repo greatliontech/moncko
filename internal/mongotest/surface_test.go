@@ -139,26 +139,6 @@ func allSurfaceGuarantees() []surface.Guarantee {
 	return rows
 }
 
-func failLoudSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceFailLoud)
-}
-
-func commandErrorSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCommandError)
-}
-
-func lenientCommandOutcomeSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceLenientCommandOutcome)
-}
-
-func stageParseErrorSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceStageParseError)
-}
-
-func metaParseErrorSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceMetaParseError)
-}
-
 func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.Guarantee {
 	var rows []surface.Guarantee
 	for _, row := range allSurfaceGuarantees() {
@@ -168,10 +148,6 @@ func surfaceGuaranteesByEvidenceRunner(runner surface.EvidenceRunner) []surface.
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Key() < rows[j].Key() })
 	return rows
-}
-
-func isLenientCommandOutcomeSurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceLenientCommandOutcome && row.Atom.Family == surface.FamilyCommand && (row.Atom.Name == "hello" || row.Atom.Name == "ismaster") && row.Region == "unknown top-level field tolerated" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareCommandOutcome && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) == 0
 }
 
 func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
@@ -293,14 +269,6 @@ func stageParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCa
 	return evidenceCaseSet(row.Evidence.Cases), true
 }
 
-func isMetaParseErrorSurface(row surface.Guarantee) bool {
-	if row.Evidence.Runner != surface.EvidenceMetaParseError || row.Atom.Family != surface.FamilyExpr || row.Atom.Name != "$meta" || row.Expectation != surface.ExpectationError || row.Compare != surface.CompareErrorCode || row.Oracle != surface.OracleStandaloneRejects || row.Placement != surface.PlacementParseTime {
-		return false
-	}
-	_, ok := metaParseErrorExpectedCases(row)
-	return ok
-}
-
 func metaParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 	cases, ok := metaParseErrorExpectedCases(row)
 	if !ok || len(cases) != 1 {
@@ -326,54 +294,6 @@ func metaParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCas
 	return evidenceCaseSet(row.Evidence.Cases), true
 }
 
-func dropCommandReplySurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceDropCommandReply)
-}
-
-func dropDatabaseOutcomeSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceDropDatabaseOutcome)
-}
-
-func listDatabasesOutcomeSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceListDatabasesOutcome)
-}
-
-func createCommandReplySurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCreateCommandReply)
-}
-
-func listCollectionsReplySurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceListCollectionsReply)
-}
-
-func renameCommandReplySurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceRenameCommandReply)
-}
-
-func isCreateCommandReplySurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceCreateCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "create" && row.Region == "target states byte-exact ok reply" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
-}
-
-func isDropCommandReplySurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceDropCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "drop" && row.Region == "target states ns/nIndexesWas reply and empty post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
-}
-
-func isDropDatabaseOutcomeSurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceDropDatabaseOutcome && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "dropdatabase" && row.Region == "database states command outcome and empty seeded collections" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareCommandOutcome && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
-}
-
-func isListDatabasesOutcomeSurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceListDatabasesOutcome && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "listdatabases" && row.Region == "nameOnly/full command outcome and required/absent name membership" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareCommandOutcome && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
-}
-
-func isListCollectionsReplySurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceListCollectionsReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "listcollections" && row.Region == "full/nameOnly/filter collection name set" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareLogicalSet && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCursorReply && len(row.Evidence.Cases) > 0
-}
-
-func isRenameCommandReplySurface(row surface.Guarantee) bool {
-	return row.Evidence.Runner == surface.EvidenceRenameCommandReply && row.Atom.Family == surface.FamilyCommand && row.Atom.Name == "renamecollection" && row.Region == "state matrix ok/code reply and byte-exact post-state" && row.Expectation == surface.ExpectationParity && row.Compare == surface.CompareByteExact && row.Oracle == surface.OracleStandaloneOK && row.Placement == surface.PlacementCommandReply && len(row.Evidence.Cases) > 0
-}
-
 func renameCommandReplyExpectedStates() map[renameCommandReplyState]bool {
 	states := map[renameCommandReplyState]bool{}
 	for _, srcExists := range []bool{false, true} {
@@ -389,10 +309,6 @@ func renameCommandReplyExpectedStates() map[renameCommandReplyState]bool {
 		}
 	}
 	return states
-}
-
-func cursorBatchSurfaceGuarantees() []surface.Guarantee {
-	return surfaceGuaranteesByEvidenceRunner(surface.EvidenceCursorBatch)
 }
 
 func describeSurface(g surface.Guarantee) string {

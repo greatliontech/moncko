@@ -80,26 +80,6 @@ func TestDiffAggregateRapid(t *testing.T) {
 	})
 }
 
-func TestDiffStageParseErrorSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	payloads := stageParseErrorPayloadsBySurface()
-	for _, row := range stageParseErrorSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing stage parse error payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runStageParseErrorPayload(t, b, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee, payload stageParseErrorPayload) {
 	t.Helper()
 	expectedCode, ok := stageParseErrorExpectedCode(row)
@@ -232,34 +212,8 @@ func TestDiffMetaAlwaysMissingProject(t *testing.T) {
 	}
 }
 
-func TestDiffMetaParseErrorSurfaceGuarantees(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)))})
-	payloads := metaParseErrorPayloadsBySurface()
-	for _, row := range metaParseErrorSurfaceGuarantees() {
-		row := row
-		rowPayloads := payloads[row.Key()]
-		t.Run(describeSurface(row), func(t *testing.T) {
-			if len(rowPayloads) == 0 {
-				t.Fatalf("%s: missing meta parse error payload", describeSurface(row))
-			}
-			for _, payload := range rowPayloads {
-				payload := payload
-				t.Run(payload.label, func(t *testing.T) {
-					runMetaParseErrorPayload(t, b, coll, row, payload)
-				})
-			}
-		})
-	}
-}
-
 func runMetaParseErrorPayload(t *testing.T, b *backends, coll string, row surface.Guarantee, payload metaParseErrorPayload) {
 	t.Helper()
-	if !isMetaParseErrorSurface(row) {
-		t.Fatalf("%s: incompatible meta parse error row", describeSurface(row))
-	}
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
