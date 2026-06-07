@@ -58,6 +58,8 @@ func regionRunGens() []regionRunGen {
 		{family: "sortArray", label: "array", ndocs: 5, genDoc: genSortArrayDoc, genSpec: genSortArraySpec},
 		{family: "zip", label: "array", ndocs: 5, genDoc: genZipDoc, genSpec: genZipSpec},
 		{family: "ts", label: "timestamp", ndocs: 6, genDoc: genTsDoc, genSpec: genTsSpec},
+		{family: "comparisonBoolean", label: "comparison", ndocs: 8, genDoc: genComparisonDoc, genSpec: genComparisonSpec},
+		{family: "comparisonBoolean", label: "boolean", ndocs: 8, genDoc: genBooleanDoc, genSpec: genBooleanSpec},
 	}
 }
 

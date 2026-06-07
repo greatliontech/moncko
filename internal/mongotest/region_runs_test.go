@@ -216,6 +216,15 @@ func regionFamilies() []regionFamilySpec {
 				{label: "timestamp", atom: "$tsSecond", region: "timestamp", ops: []string{"$tsSecond", "$tsIncrement"}},
 			},
 		},
+		{
+			name:     "comparisonBoolean",
+			parts:    catalogue.ComparisonBooleanPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "comparison", atom: "$eq", region: "any type", ops: []string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp"}},
+				{label: "boolean", atom: "$and", region: "any type", ops: []string{"$and", "$or", "$not"}},
+			},
+		},
 	}
 }
 

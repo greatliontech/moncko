@@ -4,13 +4,21 @@ package mongotest
 
 import (
 	"math"
-	"testing"
 
-	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
+
+// The comparison + boolean corpus + spec generators that regionRunGens binds to the comparisonBoolean
+// "comparison" / "boolean" runs of TestDiffRegions — the shared byteExact "any type" region. Both are total
+// (never error on operand kind → a byteExact bool / -1,0,1), so the region is permanently single.
+
+// genComparisonDoc builds {_id, a, b} with two cross-type operands (a value of any insertable BSON kind each),
+// the corpus for the comparison run.
+func genComparisonDoc(t *rapid.T, id int) bson.Raw {
+	return abDoc(id, genInsertableValue(t, 2), genInsertableValue(t, 2))
+}
 
 // genCmpOperand draws a comparison operand: a corpus field path ($a/$b — a value of any BSON kind), a
 // missing path ($nope — the "missing" operand), or an inline constant.
@@ -34,33 +42,9 @@ func genComparisonSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE(op, bson.A{genCmpOperand(t, "l"), genCmpOperand(t, "r")}))))
 }
 
-// TestDiffComparisonRegions drives the comparison operators ($eq/$ne/$lt/$lte/$gt/$gte/$cmp) per region from
-// the spine (docs/design/surface.md §11.5): the single byteExact "any type" region. A random comparison over
-// a random cross-type (left,right) corpus must agree with the oracle byte-for-byte on the bool / -1,0,1 — the
-// canonical BSON total order across every type pair (cross-type, NaN, MinKey/MaxKey, arrays/documents).
-func TestDiffComparisonRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.ComparisonBooleanPartitions()["$eq"], "any type")
-	if !ok {
-		t.Fatal("comparison region \"any type\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("any type", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = abDoc(i, genInsertableValue(t, 2), genInsertableValue(t, 2))
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genComparisonSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
+// genBooleanDoc builds {_id, a, b} with two truthiness-edge operands, the corpus for the boolean run.
+func genBooleanDoc(t *rapid.T, id int) bson.Raw {
+	return abDoc(id, genBoolFieldV(t), genBoolFieldV(t))
 }
 
 // genBoolFieldV draws a truthiness-edge corpus value spanning every OperandKind: numeric zeros across int/
@@ -136,33 +120,4 @@ func genBooleanSpec(t *rapid.T) bson.D {
 	default:
 		return bD(bE("r", bD(bE("$or", genBoolOperandList(t)))))
 	}
-}
-
-// TestDiffBooleanRegions drives the boolean operators ($and/$or/$not) per region from the spine (§11.5): the
-// same single byteExact "any type" region as comparison. A random boolean expression over a random
-// truthiness corpus must agree with the oracle byte-for-byte on the bool — the truthiness coercion
-// (false/null/missing/numeric-zero → false, else true) and short-circuit over every operand kind.
-func TestDiffBooleanRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.ComparisonBooleanPartitions()["$and"], "any type")
-	if !ok {
-		t.Fatal("boolean region \"any type\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("any type", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, 8).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = abDoc(i, genBoolFieldV(t), genBoolFieldV(t))
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genBooleanSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
 }
