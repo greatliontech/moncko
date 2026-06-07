@@ -15,12 +15,12 @@ splits the 190 bare declared atoms into the two sub-classes:
 
 | family | total | bound | implemented-bare | unimplemented-bare |
 |---|---|---|---|---|
-| command | 49 | 49 | **30** | 0 |
+| command | 49 | 49 | ~~30~~ **0** (DONE; was really 8, not 30 — the census predated the option-row work) | ~~0~~ **0** (DONE; was really 11 — every command is Bound, so unimplemented = a stub handler, not unbound) |
 | query-path | 46 | 21 | ~~21~~ **0** (DONE) | ~~24~~ **0** (DONE) |
 | query-pathless | 22 | 5 | ~~5~~ **0** (DONE) | ~~15~~ **0** (DONE) |
 | stage | 83 | 28 | **24** | 53 |
 | expr | 160 | 140 | **0** | ~~18~~ **0** (DONE) |
-| **total** | | | **80 → 54 left** | **110 → 53 left** |
+| **total** | | | **stage 24 left** | **stage 53 left** |
 
 **Expr family is TOTAL** (pilot landed): the 12 client-facing unimplemented ops attributed via failLoud
 (oracle-OK/moncko-loud) and the 6 internal-only via the bothReject runner; `TestExprSurfaceIsTotal`
@@ -36,6 +36,20 @@ and — confirming the §3.1 lesson again — most `$_internal*` match ops, whic
 ($geoNear/$near/$nearSphere) and $text ops need an index, created oracle-side by the new
 failLoudSetupGeoIndex/failLoudSetupTextIndex setup modes. `TestQuerySurfaceIsTotal` enforces it. (Also
 tightened EvidenceExprTree's compare to byteExact to match its evidence, unifying the two tree runners.)
+
+**Command family is now TOTAL.** Commands differ structurally: every command is *Bound*, so "unimplemented"
+is a **stub handler returning 115** (command/unimplemented.go), not an unbound slot. Sub-class 2 (the 11
+stubs): probed → 7 failLoud + 4 bothReject (the Atlas search-index commands, which mongod rejects 31082 on a
+standalone); EvidenceBothReject's placement widened to commandError. Sub-class 1 (the 8 real impls): a new
+evidence-mapped **EvidenceCommandDifferential** runner attributes each command atom to the broad differential
+that already exercises its reply — there is **no genXOps generator mirror** for commands (the membership is a
+hand-mapped command→test(s) cite list, thinner than expr/query but non-vacuous because a named command
+differential cannot stop issuing its command). 4 commands cite existing rapid suites (aggregate/update/
+findAndModify/createIndexes); the other 4 (endSessions/buildInfo/killCursors/getMore) get curated reply tests
+(`TestDiffCommandReplies`). moncko's buildInfo now reports the emulated 8.0.23 (the version is a minimal
+subset, so its row is the "version reporting" region, not full byteExact). `TestCommandSurfaceIsTotal`
+enforces it — and must **lower-case** row names (command rows mix wire-named reply/differential rows and
+display-named failLoud rows; wire == ToLower(display)).
 
 So **80 implemented-bare** (sub-class 1: working, differential-tested, unattributed) and **110
 unimplemented-bare** (sub-class 2: recognized-but-unimplemented, no loud row). The implemented expr surface
@@ -110,10 +124,10 @@ over a single sweep.
 
 ## Handoff — how to continue (delete with this issue)
 
-**Recommended next step:** **command** (30 sub-class-1, 0 sub-class-2) or **stage** (24 sub-class-1, 53
-sub-class-2). Query is done; expr is done.
+**Recommended next step:** **stage** (24 sub-class-1, 53 sub-class-2) — the last family. expr, query, and
+command are done.
 
-### DESIGN QUESTION (sub-class 1 — RESOLVED for the inspectable-generator case; OPEN for command/stage)
+### DESIGN QUESTION (sub-class 1 — RESOLVED for inspectable-generator AND no-generator cases; OPEN only for stage's shape)
 `EvidenceExprTree` / `EvidenceQueryTree` work because `genExpr` / `genFilter` have an **inspectable operator
 set** (the `genExprControlOps` / `genFilterOps` mirror), so a membership meta-test pins that the differential
 exercises each declared atom. **Resolution adopted (query):** where a family has a single inspectable broad
@@ -124,12 +138,20 @@ generalization). The decisions (a)/(b)/(c) collapse to: (a) per-family runner; (
 membership test; (c) thin differential-covered row by default (a *proper* region/payload row only where a
 real value surface exists — decided per-atom).
 
-**Still open for command + stage:** command has **no single inspectable generator** (hand-written per-command
-tests + driver-API calls), and stage has **per-stage generators for ~15 stages, incidental coverage for the
-rest** ($match/$limit/$skip/$setWindowFields/$fill/$densify). So the membership proof there cannot reuse the
-mirror pattern as-is — it needs either a hand-maintained atom→covering-test map, or widening the generators
-to expose an inspectable set. This is the genuinely hard part that remains; surface it to the user before
-designing command/stage sub-class 1.
+**Command resolved it without a generator:** commands have no single inspectable generator, so the
+EvidenceCommandDifferential row carries a **hand-mapped command→test(s) cite list** (no membership mirror).
+That is the accepted thin-tier form when no generator exists — non-vacuous because a named command
+differential cannot stop issuing its command, with curated reply tests (`TestDiffCommandReplies`) for the
+commands lacking a broad differential. **The one residual weakness:** the cite is a free STRING checked only
+for non-emptiness, so a future test rename silently orphans the row (a follow-up could resolve cites to
+registered test symbols — surfaced as a spec-amend candidate, repo-wide, not blocking).
+
+**Still open for stage:** stage has **per-stage generators for ~15 stages, incidental coverage for the rest**
+($match/$limit/$skip/$setWindowFields/$fill/$densify). Decide per the command precedent: a curated reply/
+shape test or a differential cite for each implemented stage (sub-class 1), and an oracle probe →
+failLoud/bothReject for the 53 unimplemented stages (sub-class 2) — most are internal `$_internal*`/Atlas
+stages the oracle likely rejects. The §3.1 region machinery already covers the *parity* of the implemented
+stages' output; sub-class 1 here is the **stage-atom** attribution, like the command atoms.
 
 ### Per-family workflow (the established loop)
 1. **Census** the family with a TEMPORARY test in the family pkg (delete after): registries are
@@ -202,6 +224,21 @@ designing command/stage sub-class 1.
   edit could silently vacate a tree atom's evidence (the mirror stays honest only by discipline). A teeth-ful
   generator-emission coverage check is a follow-up that composes with `generic-region-driver.md` (§8
   region-coverage). Today the mirrors are verified honest by inspection.
+- **Commands are structurally different: every command is *Bound*.** Unimplemented commands are STUB handlers
+  returning 115 (command/unimplemented.go), not unbound slots — so `Registry.Bound`/`Unbound` does NOT split
+  implemented from unimplemented for commands. Read the dispatch table + unimplemented.go to census them.
+- **Command rows mix wire and display names.** Reply/errorCode/differential rows key by the WIRE name
+  (empty atom → defaulted from the AtomDecl); failLoud/bothReject rows key by the DISPLAY name (serverStatus).
+  `fc.Names()` is wire (lower-case), so `TestCommandSurfaceIsTotal` must **lower-case** the row name
+  (wire == ToLower(display) for every command). A naive copy of the query/expr totality test false-reds.
+- **Declare the runner Compare to MATCH the evidence (recurring).** EvidenceCommandDifferential first declared
+  byteExact for all 8 — but only aggregate/getMore byte-compare the reply; update/findAndModify/createIndexes/
+  killCursors/endSessions/buildInfo compare projected fields/shape/a subset (logicalOrdered). Same defect class
+  as the exprTree byteExact fix: a runner whose Compare overclaims its evidence. Fixed by making Compare a
+  permitted set and declaring each row's true compare.
+- **buildInfo is a minimal subset reply** (4 of mongod's 14 fields). Matching the version (moncko now reports
+  the emulated 8.0.23) makes version/versionArray byte-match, but the row is the **"version reporting" region**,
+  not full reply parity — the region name scopes the guarantee honestly.
 
 ### Related follow-ups (deferred BELOW totality, per the user)
 - `comparison-boolean-control-regions.md` — buckets 1+2 landed; bucket-3 (control attribution) is now
