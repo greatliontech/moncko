@@ -48,6 +48,13 @@ func regionRunGens() []regionRunGen {
 		{family: "regex", label: "match", ndocs: 8, emptyOK: true, genDoc: genRegexMatchDoc, genSpec: genRegexMatchSpec},
 		{family: "object", label: "object", ndocs: 8, genDoc: genObjectDoc, genSpec: genObjectSpec},
 		{family: "getSetField", label: "object", ndocs: 6, genDoc: genGetSetFieldDoc, genSpec: genGetSetFieldSpec},
+		{family: "string", label: "substr", ndocs: 6, genDoc: genSubstrDoc, genSpec: genSubstrSpec},
+		{family: "string", label: "split", ndocs: 6, genDoc: genStrCorpusDoc, genSpec: genSplitSpec},
+		{family: "string", label: "trim", ndocs: 6, genDoc: genStrCorpusDoc, genSpec: genTrimSpec},
+		{family: "string", label: "indexOf", ndocs: 6, genDoc: genStrCorpusDoc, genSpec: genIndexOfSpec},
+		{family: "string", label: "replace", ndocs: 6, genDoc: genStrCorpusDoc, genSpec: genReplaceSpec},
+		{family: "arrayLogical", label: "accessor", ndocs: 8, genDoc: genArrayAccessorDoc, genSpec: genArrayAccessorSpec},
+		{family: "arrayLogical", label: "setArray", ndocs: 8, genDoc: genSetArrayDoc, genSpec: genSetArraySpec},
 	}
 }
 

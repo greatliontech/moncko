@@ -275,8 +275,6 @@ func surfaceEvidence() map[string][]string {
 	addAllRegionEvidence(m)
 	addSortArrayRegionEvidence(m)
 	addZipRegionEvidence(m)
-	addStringByteExactRegionEvidence(m)
-	addArrayLogicalRegionEvidence(m)
 	addDateRegionEvidence(m)
 	addTsHashedRegionEvidence(m)
 	addConvertRegionEvidence(m)

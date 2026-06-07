@@ -3,44 +3,14 @@
 package mongotest
 
 import (
-	"testing"
-
-	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
 
-// runStringByteExactRegion is the cluster-local run-them-all driver for the byteExact string families: it
-// reads the shared "string" region from the spine and runs one family's corpus+spec generators over both
-// backends. Each family below keeps its own named TestDiffXRegions entry point + its own generators (per the
-// §11.5 per-family-driver decision); this only deduplicates the identical loop body across the 5 byteExact
-// string families.
-func runStringByteExactRegion(t *testing.T, subtest string, genDoc func(*rapid.T, int) bson.Raw, genSpec func(*rapid.T) bson.D, ndocsMax int) {
-	t.Helper()
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.StringByteExactPartitions()["$split"], "string")
-	if !ok {
-		t.Fatal("byteExact string region \"string\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run(subtest, func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, ndocsMax).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = genDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
-}
+// The byteExact string-cluster corpus + spec generators that regionRunGens binds to the "string" family runs
+// (substr/split/trim/indexOf/replace) of TestDiffRegions. genStrCorpusDoc is the shared {_id, a?} corpus; each
+// op has its own spec generator.
 
 func genStrCorpusDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
@@ -65,18 +35,12 @@ func genSubstrSpec(t *rapid.T) bson.D {
 	strOperand := rapid.SampledFrom([]any{"$s", "héllo", "abcdef", int32(123)}).Draw(t, "sstr")
 	return bD(bE("r", bD(bE(op, bson.A{strOperand, genSubstrIdx(t), genSubstrIdx(t)}))))
 }
-func TestDiffSubstrRegions(t *testing.T) {
-	runStringByteExactRegion(t, "string", genSubstrDoc, genSubstrSpec, 6)
-}
 
 // --- $split ---
 func genSplitSpec(t *rapid.T) bson.D {
 	input := rapid.SampledFrom([]any{"$a", "a,b,c", "a,,b", ",x,", "héllo", "noSep", ""}).Draw(t, "spin")
 	sep := rapid.SampledFrom([]any{",", "l", "x", "", "$a", int32(3), nil}).Draw(t, "spsep")
 	return bD(bE("r", bD(bE("$split", bson.A{input, sep}))))
-}
-func TestDiffSplitRegions(t *testing.T) {
-	runStringByteExactRegion(t, "string", genStrCorpusDoc, genSplitSpec, 6)
 }
 
 // --- $trim/$ltrim/$rtrim ---
@@ -98,9 +62,6 @@ func genTrimSpec(t *rapid.T) bson.D {
 	}
 	return bD(bE("r", bD(bE(op, spec))))
 }
-func TestDiffTrimRegions(t *testing.T) {
-	runStringByteExactRegion(t, "string", genStrCorpusDoc, genTrimSpec, 6)
-}
 
 // --- $indexOfBytes/$indexOfCP ---
 func genIndexOfSpec(t *rapid.T) bson.D {
@@ -112,9 +73,6 @@ func genIndexOfSpec(t *rapid.T) bson.D {
 		operands = append(operands, rapid.SampledFrom([]any{int32(0), int32(1), int32(3), int32(10), int32(-1), 2.5}).Draw(t, "iob"))
 	}
 	return bD(bE("r", bD(bE(op, operands))))
-}
-func TestDiffIndexOfRegions(t *testing.T) {
-	runStringByteExactRegion(t, "string", genStrCorpusDoc, genIndexOfSpec, 6)
 }
 
 // --- $replaceOne/$replaceAll ---
@@ -137,7 +95,4 @@ func genReplaceSpec(t *rapid.T) bson.D {
 		spec = bD(bE("input", input), bE("find", find), bE("replacement", repl))
 	}
 	return bD(bE("r", bD(bE(op, spec))))
-}
-func TestDiffReplaceRegions(t *testing.T) {
-	runStringByteExactRegion(t, "string", genStrCorpusDoc, genReplaceSpec, 6)
 }

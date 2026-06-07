@@ -171,6 +171,27 @@ func regionFamilies() []regionFamilySpec {
 				{label: "object", atom: "$getField", region: "object", ops: []string{"$getField", "$setField", "$unsetField"}},
 			},
 		},
+		{
+			name:     "string",
+			parts:    catalogue.StringByteExactPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "substr", atom: "$split", region: "string", ops: []string{"$substrBytes", "$substr", "$substrCP"}},
+				{label: "split", atom: "$split", region: "string", ops: []string{"$split"}},
+				{label: "trim", atom: "$split", region: "string", ops: []string{"$trim", "$ltrim", "$rtrim"}},
+				{label: "indexOf", atom: "$split", region: "string", ops: []string{"$indexOfBytes", "$indexOfCP"}},
+				{label: "replace", atom: "$split", region: "string", ops: []string{"$replaceOne", "$replaceAll"}},
+			},
+		},
+		{
+			name:     "arrayLogical",
+			parts:    catalogue.ArrayLogicalPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "accessor", atom: "$size", region: "array", ops: []string{"$size", "$arrayElemAt", "$first", "$last"}},
+				{label: "setArray", atom: "$concatArrays", region: "array", ops: []string{"$concatArrays", "$in", "$anyElementTrue", "$allElementsTrue"}},
+			},
+		},
 	}
 }
 
