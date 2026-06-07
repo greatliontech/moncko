@@ -65,7 +65,9 @@ func genSubstrSpec(t *rapid.T) bson.D {
 	strOperand := rapid.SampledFrom([]any{"$s", "héllo", "abcdef", int32(123)}).Draw(t, "sstr")
 	return bD(bE("r", bD(bE(op, bson.A{strOperand, genSubstrIdx(t), genSubstrIdx(t)}))))
 }
-func TestDiffSubstrRegions(t *testing.T) { runStringByteExactRegion(t, "string", genSubstrDoc, genSubstrSpec, 6) }
+func TestDiffSubstrRegions(t *testing.T) {
+	runStringByteExactRegion(t, "string", genSubstrDoc, genSubstrSpec, 6)
+}
 
 // --- $split ---
 func genSplitSpec(t *rapid.T) bson.D {
@@ -73,7 +75,9 @@ func genSplitSpec(t *rapid.T) bson.D {
 	sep := rapid.SampledFrom([]any{",", "l", "x", "", "$a", int32(3), nil}).Draw(t, "spsep")
 	return bD(bE("r", bD(bE("$split", bson.A{input, sep}))))
 }
-func TestDiffSplitRegions(t *testing.T) { runStringByteExactRegion(t, "string", genStrCorpusDoc, genSplitSpec, 6) }
+func TestDiffSplitRegions(t *testing.T) {
+	runStringByteExactRegion(t, "string", genStrCorpusDoc, genSplitSpec, 6)
+}
 
 // --- $trim/$ltrim/$rtrim ---
 func genTrimSpec(t *rapid.T) bson.D {
@@ -94,7 +98,9 @@ func genTrimSpec(t *rapid.T) bson.D {
 	}
 	return bD(bE("r", bD(bE(op, spec))))
 }
-func TestDiffTrimRegions(t *testing.T) { runStringByteExactRegion(t, "string", genStrCorpusDoc, genTrimSpec, 6) }
+func TestDiffTrimRegions(t *testing.T) {
+	runStringByteExactRegion(t, "string", genStrCorpusDoc, genTrimSpec, 6)
+}
 
 // --- $indexOfBytes/$indexOfCP ---
 func genIndexOfSpec(t *rapid.T) bson.D {
@@ -107,7 +113,9 @@ func genIndexOfSpec(t *rapid.T) bson.D {
 	}
 	return bD(bE("r", bD(bE(op, operands))))
 }
-func TestDiffIndexOfRegions(t *testing.T) { runStringByteExactRegion(t, "string", genStrCorpusDoc, genIndexOfSpec, 6) }
+func TestDiffIndexOfRegions(t *testing.T) {
+	runStringByteExactRegion(t, "string", genStrCorpusDoc, genIndexOfSpec, 6)
+}
 
 // --- $replaceOne/$replaceAll ---
 func genReplaceSpec(t *rapid.T) bson.D {
@@ -130,4 +138,6 @@ func genReplaceSpec(t *rapid.T) bson.D {
 	}
 	return bD(bE("r", bD(bE(op, spec))))
 }
-func TestDiffReplaceRegions(t *testing.T) { runStringByteExactRegion(t, "string", genStrCorpusDoc, genReplaceSpec, 6) }
+func TestDiffReplaceRegions(t *testing.T) {
+	runStringByteExactRegion(t, "string", genStrCorpusDoc, genReplaceSpec, 6)
+}

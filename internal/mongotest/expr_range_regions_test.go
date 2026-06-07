@@ -30,9 +30,13 @@ func genRangeOperand(t *rapid.T) value.Value {
 	}
 }
 
-func addRangeRegionEvidence(m map[string][]string) { addRegionEvidence(m, rangeRegionBindings, "TestDiffRangeRegions") }
+func addRangeRegionEvidence(m map[string][]string) {
+	addRegionEvidence(m, rangeRegionBindings, "TestDiffRangeRegions")
+}
 
-func TestRangePartitionConsistency(t *testing.T) { checkPartitionConsistency(t, catalogue.RangePartitions()) }
+func TestRangePartitionConsistency(t *testing.T) {
+	checkPartitionConsistency(t, catalogue.RangePartitions())
+}
 func TestRangePartitionCoverage(t *testing.T) {
 	checkPartitionCoverage(t, catalogue.RangePartitions(), genRangeOperand)
 }

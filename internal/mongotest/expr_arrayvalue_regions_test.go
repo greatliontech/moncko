@@ -28,7 +28,9 @@ func TestSortArrayRegionsCoverDeclaredParityRows(t *testing.T) {
 	checkRegionsCoverDeclaredParityRows(t, sortArrayRegionBindings, catalogue.SortArrayPartitions())
 }
 
-func TestZipPartitionConsistency(t *testing.T) { checkPartitionConsistency(t, catalogue.ZipPartitions()) }
+func TestZipPartitionConsistency(t *testing.T) {
+	checkPartitionConsistency(t, catalogue.ZipPartitions())
+}
 func TestZipPartitionCoverage(t *testing.T) {
 	checkPartitionCoverage(t, catalogue.ZipPartitions(), genNumericKindsOperand)
 }

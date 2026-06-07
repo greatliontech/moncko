@@ -43,7 +43,9 @@ func mapFilterRegionBindings() []mapFilterRegionBinding {
 	}
 }
 
-func mapFilterRegionEvidenceLabel(binding string) string { return "TestDiffMapFilterRegions/" + binding }
+func mapFilterRegionEvidenceLabel(binding string) string {
+	return "TestDiffMapFilterRegions/" + binding
+}
 
 // addMapFilterRegionEvidence binds each $map/$filter parity row to its region differential.
 func addMapFilterRegionEvidence(m map[string][]string) {

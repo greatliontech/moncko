@@ -16,7 +16,9 @@ func addSetOpRegionEvidence(m map[string][]string) {
 	addRegionEvidence(m, setOpRegionBindings, "TestDiffSetOpRegions")
 }
 
-func TestSetOpPartitionConsistency(t *testing.T) { checkPartitionConsistency(t, catalogue.SetOpPartitions()) }
+func TestSetOpPartitionConsistency(t *testing.T) {
+	checkPartitionConsistency(t, catalogue.SetOpPartitions())
+}
 func TestSetOpPartitionCoverage(t *testing.T) {
 	checkPartitionCoverage(t, catalogue.SetOpPartitions(), genNumericKindsOperand)
 }
