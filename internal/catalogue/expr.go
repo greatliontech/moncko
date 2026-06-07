@@ -231,7 +231,7 @@ func arithByteExactPartition() surface.Partition {
 
 // ArithPartitions maps each decimal arithmetic atom to its input-space partition — the spine source from
 // which exprDecls derives the arithmetic guarantee rows and which internal/mongotest reads to drive the
-// per-region differential (TestDiffArithRegions) and the partition meta-tests (docs/design/surface.md §3.1,
+// per-region differential (TestDiffRegions) and the partition meta-tests (docs/design/surface.md §3.1,
 // §11.5). Kept separate from ExprPartitions (the math families) because its coverage generator roams a
 // different operand domain; the end-state generic driver unifies them.
 func ArithPartitions() map[string]surface.Partition {
@@ -267,7 +267,7 @@ func typeOpPartition() surface.Partition {
 
 // TypeOpPartitions maps each type-inspection atom to its input-space partition — the spine source from which
 // exprDecls derives the rows and which internal/mongotest reads to drive the per-region differential
-// (TestDiffTypeOpRegions) and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
+// (TestDiffRegions) and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func TypeOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(typeOpAtoms))
 	for _, n := range typeOpAtoms {
@@ -291,7 +291,7 @@ func bitwisePartition() surface.Partition {
 }
 
 // BitwisePartitions maps each bitwise atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffBitwiseRegions and the
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func BitwisePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(bitwiseAtoms))
@@ -316,7 +316,7 @@ func arrayOpPartition() surface.Partition {
 }
 
 // ArrayOpPartitions maps each byteExact array atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffArrayOpRegions and the
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func ArrayOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arrayOpAtoms))
@@ -345,7 +345,7 @@ func stringConcatPartition() surface.Partition {
 }
 
 // StringConcatPartitions maps each string-required atom to its input-space partition — the spine source from
-// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffStringConcatRegions
+// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions
 // and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func StringConcatPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringConcatAtoms))
@@ -371,7 +371,7 @@ func stringCasePartition() surface.Partition {
 }
 
 // StringCasePartitions maps each string-case atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffStringCaseRegions and the
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func StringCasePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringCaseAtoms))
@@ -396,7 +396,7 @@ func dateExtractPartition() surface.Partition {
 }
 
 // DateExtractPartitions maps each date-component extractor to its input-space partition — the spine source
-// from which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffDateExtractRegions
+// from which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions
 // and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func DateExtractPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(dateExtractExprNames))
@@ -420,7 +420,7 @@ func reducePartition() surface.Partition {
 }
 
 // ReducePartitions maps $reduce to its input-space partition — the spine source from which exprDecls derives
-// the row and which internal/mongotest reads to drive TestDiffReduceRegions and the partition meta-tests
+// the row and which internal/mongotest reads to drive TestDiffRegions and the partition meta-tests
 // (docs/design/surface.md §3.1, §11.5).
 func ReducePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(reduceAtoms))
@@ -448,7 +448,7 @@ func mapFilterPartition() surface.Partition {
 }
 
 // MapFilterPartitions maps each $map/$filter atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffMapFilterRegions and the
+// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func MapFilterPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(mapFilterAtoms))

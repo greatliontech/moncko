@@ -120,7 +120,7 @@ func renameStateKeys() []any {
 }
 
 // surfaceCheckers is the hermetic runner registry — one payloadChecker per payload runner. exprParity is
-// not here: it is spine-region-driven (per-region differentials TestDiffMathRegions / TestDiffArithRegions),
+// not here: it is spine-region-driven (per-region differentials TestDiffRegions),
 // checked by the region cover-declared-rows tests, not a payload runner.
 func surfaceCheckers() []surfaceChecker {
 	rowCases := func(row surface.Guarantee) []any { return evidenceCasesAsKeys(row.Evidence.Cases) }

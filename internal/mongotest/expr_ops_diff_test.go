@@ -131,7 +131,7 @@ func TestDiffArithmeticRapid(t *testing.T) {
 
 // --- decimal arithmetic BYTE-fidelity differential ($add/$subtract/$multiply/$divide/$mod over decimals) ---
 //
-// Driven per region from the spine by TestDiffArithRegions (docs/design/surface.md §11.5): the byteExact
+// Driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the byteExact
 // decimal+int/long region. genDecArithNum is that region's bound operand generator (genDecArithDoc /
 // genDecArithSpec, in expr_arith_regions_diff_test.go, build the doc + $project spec from it).
 
@@ -227,7 +227,7 @@ func genMathSpecTranscendental(t *rapid.T) bson.D {
 }
 
 // The transcendental ($exp/$ln/$log10/$log/$pow) and exact ($abs/$ceil/$floor/$sqrt) math differentials are
-// driven per region from the spine by TestDiffMathRegions (docs/design/surface.md §11.5); the generators
+// driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5); the generators
 // below (genMathDoc / genMathSpecExact / genMathSpecTranscendental) are their bound operand+spec generators.
 
 // --- trigonometric operators differential ---
@@ -276,7 +276,7 @@ func genTrigSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE(op, "$n"))))
 }
 
-// The trig differential is driven per region from the spine by TestDiffMathRegions (docs/design/surface.md
+// The trig differential is driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5); genTrigDoc / genTrigSpec are its bound operand+spec generators.
 
 // --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
@@ -314,7 +314,7 @@ func genDecMathSpec(t *rapid.T) bson.D {
 }
 
 // The decimal exact-math byte-fidelity differential is driven per region from the spine by
-// TestDiffMathRegions (docs/design/surface.md §11.5); genDecMathNum / genDecMathSpec are its bound operand+
+// TestDiffRegions (docs/design/surface.md §11.5); genDecMathNum / genDecMathSpec are its bound operand+
 // spec generators (the decimal region; transcendental/trig decimal is fail-loud, the failLoud runner).
 
 // --- $round / $trunc differential (int/long/double/decimal, with precision) ---
@@ -359,7 +359,7 @@ func genRoundPrecision(t *rapid.T) (any, bool) {
 	}
 }
 
-// $round/$trunc are driven per region from the spine by TestDiffRoundTruncRegions (docs/design/surface.md
+// $round/$trunc are driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the logicalOrdered "numeric" region. genRoundNum / genRoundPrecision are its bound corpus + arg
 // generators (genRoundTruncDoc / genRoundTruncSpec in expr_roundtrunc_regions_diff_test.go build the doc +
 // $project spec from them).
@@ -441,7 +441,7 @@ func genSetOperand(t *rapid.T) any {
 }
 
 // The set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) are driven per
-// region from the spine by TestDiffSetOpRegions (docs/design/surface.md §11.5): the byteExact "array"
+// region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the byteExact "array"
 // region. genSetFieldV / genSetOperand are its bound corpus + operand generators (genSetOpDoc / genSetOpSpec
 // in expr_setop_regions_diff_test.go build the doc + $project spec from them).
 
@@ -479,7 +479,7 @@ func genStrOperand(t *rapid.T) any {
 }
 
 // The string-required family ($concat/$strLenBytes/$strLenCP) is driven per region from the spine by
-// TestDiffStringConcatRegions (docs/design/surface.md §11.5): the single byteExact "string" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "string" region.
 // genStrFieldV / genStrOperand are its bound corpus + operand generators (genStringConcatDoc /
 // genStringConcatSpec in expr_stringconcat_regions_diff_test.go build the doc + $project spec from them).
 
@@ -511,7 +511,7 @@ func genCaseFieldV(t *rapid.T) value.Value {
 }
 
 // The string-case family ($toLower/$toUpper/$strcasecmp) is driven per region from the spine by
-// TestDiffStringCaseRegions (docs/design/surface.md §11.5): the single byteExact "string-coercible" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "string-coercible" region.
 // genCaseFieldV / genStrOperand are its bound corpus + operand generators (genStringCaseDoc /
 // genStringCaseSpec in expr_stringcase_regions_diff_test.go build the doc + $project spec from them).
 
@@ -564,7 +564,7 @@ func genSubstrIdx(t *rapid.T) any {
 var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+", "a", "a.c", "(a)(b)", "([0-9]+)", "(x.)", "l", "[a-z]", "", "(", "["}
 
 // The regex find operators ($regexFind/$regexFindAll) are driven per region from the spine by
-// TestDiffRegexFindRegions (docs/design/surface.md §11.5): the single logicalOrdered "string" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "string" region.
 // genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) are its bound corpus + spec
 // generators; safeFindPatterns is their shared pattern corpus.
 
@@ -609,12 +609,12 @@ func genBitOperand(t *rapid.T) any {
 }
 
 // The bitwise family ($bitAnd/$bitOr/$bitXor/$bitNot) is driven per region from the spine by
-// TestDiffBitwiseRegions (docs/design/surface.md §11.5): the single byteExact "int/long" region. genBitFieldV
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "int/long" region. genBitFieldV
 // / genBitOperand are its bound corpus + operand generators (genBitwiseDoc / genBitwiseSpec in
 // expr_bitwise_regions_diff_test.go build the doc + $project spec from them).
 
 // The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
-// spine by TestDiffTypeOpRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.
+// spine by TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.
 // genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
 
 // genFieldArg draws the 'field' operand for $getField/$setField/$unsetField: a bare constant name (a
@@ -638,7 +638,7 @@ func genFieldArg(t *rapid.T) any {
 }
 
 // The field-access operators ($getField/$setField/$unsetField) are driven per region from the spine by
-// TestDiffGetSetFieldRegions (docs/design/surface.md §11.5): the single byteExact "object" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "object" region.
 // genGetSetFieldDoc / genGetSetFieldSpec (expr_getsetfield_regions_diff_test.go) are its bound corpus + spec
 // generators; genFieldArg above is their shared 'field' operand generator.
 
@@ -686,7 +686,7 @@ func genIdxArg(t *rapid.T) any {
 }
 
 // The byteExact array family ($reverseArray/$slice/$indexOfArray) is driven per region from the spine by
-// TestDiffArrayOpRegions (docs/design/surface.md §11.5): the single byteExact "array" region. genSetFieldV /
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "array" region. genSetFieldV /
 // genArrayOperandB / genSliceIntArg / genSetScalarB / genIdxArg are its bound corpus + operand/arg
 // generators (genArrayOpDoc / genArrayOpSpec in expr_arrayop_regions_diff_test.go build the doc + $project
 // spec from them).
@@ -733,7 +733,7 @@ func genRangeArg(t *rapid.T) any {
 	}
 }
 
-// $range is driven per region from the spine by TestDiffRangeRegions (docs/design/surface.md §11.5): the
+// $range is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
 // single byteExact "int/long" region. genRangeField / genRangeArg are its bound corpus + arg generators
 // (genRangeDoc / genRangeSpec in expr_range_regions_diff_test.go build the doc + $project spec from them).
 
@@ -789,7 +789,7 @@ func genReduceIn(t *rapid.T) any {
 	}
 }
 
-// $reduce is driven per region from the spine by TestDiffReduceRegions (docs/design/surface.md §11.5): the
+// $reduce is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
 // single byteExact "array" region. genReduceField / genReduceElem / genReduceIn / genSetScalarB /
 // genSetScalarArrayB are its bound corpus + input/fold generators (genReduceDoc / genReduceSpec in
 // expr_reduce_regions_diff_test.go build the doc + $project spec from them).
@@ -863,7 +863,7 @@ func genSortBy(t *rapid.T) any {
 	}
 }
 
-// $sortArray is driven per region from the spine by TestDiffSortArrayRegions (docs/design/surface.md §11.5):
+// $sortArray is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
 // the byteExact "array" region. genSortArrayFieldV / genSortBy are its bound corpus + sortBy generators
 // (genSortArrayDoc / genSortArraySpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec).
 
@@ -882,7 +882,7 @@ func genZipInput(t *rapid.T) any {
 	}
 }
 
-// $zip is driven per region from the spine by TestDiffZipRegions (docs/design/surface.md §11.5): the
+// $zip is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
 // byteExact "array" region. genSetFieldV / genZipInput are its bound corpus + input generators (genZipDoc /
 // genZipSpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec from them).
 

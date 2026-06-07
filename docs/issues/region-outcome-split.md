@@ -1,10 +1,12 @@
 # Per-outcome region tightening — success/error/null as distinct regions
 
-Lands: after `generic-region-driver.md` lands (the §11.5 thin per-family migration is already complete) —
-its own dedicated chunk that builds the `exprEvalError` runner and retrofits all families at once. Sequenced
-after the generic driver so the tight regions compose with it: the generic driver must "run them all" over
-whatever regions a partition declares, so building it first means the tightening is purely additive (declare
-the extra regions + register their generators), not a second rewrite of per-family drivers.
+Lands: now unblocked — the generic spine-driven region driver has landed (`surface.md` §11 step 5: the single
+`TestDiffRegions` over the `regionFamilies`/`regionRunGens` registries) and the §11.5 thin per-family migration
+is complete. This is its own dedicated chunk that builds the `exprEvalError` runner and retrofits all families
+at once. Sequenced after the generic driver so the tight regions compose with it: the generic driver "runs them
+all" over whatever regions a partition declares, so the tightening is purely additive (declare the extra
+regions + register their generators), not a second rewrite. (Note: the three bespoke atoms — `$toHashedIndexKey`,
+`$convert`, `$toUUID` — keep their own drivers; their per-outcome tightening, if any, is local to those.)
 
 ## The divergence
 

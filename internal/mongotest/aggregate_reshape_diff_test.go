@@ -297,7 +297,7 @@ func genArrayAccessorSpec(t *rapid.T) bson.D {
 }
 
 // The array-accessor operators ($size/$arrayElemAt/$first/$last) are driven per region from the spine by
-// TestDiffArrayAccessorRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region.
 // genArrayAccessorDoc / genArrayAccessorSpec above are its bound corpus + spec generators (genArrayAccessorDoc
 // is also the shared corpus for $map/$filter).
 
@@ -361,7 +361,7 @@ func genMapFilterSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$filter", inner))))
 }
 
-// $map/$filter are driven per region from the spine by TestDiffMapFilterRegions (docs/design/surface.md
+// $map/$filter are driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the single logicalOrdered "array" region. genArrayAccessorDoc / genMapFilterSpec are its bound
 // corpus + spec generators (reused directly by the region driver in expr_mapfilter_regions_diff_test.go).
 
@@ -427,7 +427,7 @@ func genSetArraySpec(t *rapid.T) bson.D {
 }
 
 // $concatArrays/$in/$anyElementTrue/$allElementsTrue are driven per region from the spine by
-// TestDiffSetArrayRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region (shared
+// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region (shared
 // with the array accessors). genSetArrayDoc / genSetArraySpec above are its bound corpus + spec generators.
 
 // --- $mergeObjects / $objectToArray / $arrayToObject differential ---
@@ -527,7 +527,7 @@ func genObjectSpec(t *rapid.T) bson.D {
 }
 
 // The object operators ($mergeObjects/$objectToArray/$arrayToObject) are driven per region from the spine by
-// TestDiffObjectRegions (docs/design/surface.md §11.5): the single logicalOrdered "object" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "object" region.
 // genObjectDoc / genObjectSpec above are its bound corpus + spec generators.
 
 // --- $regexMatch differential ---
@@ -601,7 +601,7 @@ func genRegexMatchSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$regexMatch", inner))))
 }
 
-// $regexMatch is driven per region from the spine by TestDiffRegexMatchRegions (docs/design/surface.md
+// $regexMatch is driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the single logicalOrdered "string" region (shared with $regexFind/$regexFindAll). genRegexMatchDoc
 // / genRegexMatchSpec above are its bound corpus + spec generators.
 

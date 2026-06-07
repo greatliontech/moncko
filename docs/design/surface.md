@@ -466,6 +466,24 @@ is independently reviewable (one commit per family or tighter):
    region-coverage** meta-tests (§8) prove the layered cover; a follow-on **widening** pass pushes each
    generator to its strength boundary. This closes the last drift between generator and parser *and*
    between generator and the declared input-space partition.
+   *(Landed. The migration first built one `TestDiffXRegions` driver per family (the deliberate
+   intermediate); the end-state then collapsed all ~36 of them into a **single** generic spine-driven
+   differential `TestDiffRegions` (`internal/mongotest/region_runs_diff_test.go`) over two registries —
+   the build-tag split of §11.4c: a hermetic `regionFamilies()` (`region_runs_test.go`) binding each
+   family's partition + coverage generator + per-region `(atom, region, ops)` data, and a conformance
+   `regionRunGens()` attaching each run's corpus `genDoc`/`genSpec` (joined by `(family, label)`, pinned
+   1:1 by `TestRegionRunGenBijection`). The driver reads each region from the spine, runs its bound
+   generator over both backends, and applies the spine-declared compare; the coverage/consistency/
+   region-coverage meta-tests collapse likewise to `TestRegionPartitionsConsistent` / `…Cover` /
+   `TestRegionsCoverDeclaredParityRows`, and evidence to one `addAllRegionEvidence`. The generic driver
+   collapses the families whose differential **fits its shape** — a single outcome-aware `$project` over an
+   independent corpus + spec. **Three atoms keep bespoke drivers** because their differential does not:
+   `$toHashedIndexKey` runs a dual-engine arm (an SBE `$project` plus a classic `find`/`$expr` over a random
+   `int64` threshold, so the match set depends on the exact hash — engine-independence the single-`$project`
+   shape can't express); `$convert` and `$toUUID` couple the corpus to the spec (the issue-deferred-cell
+   skip `convDeferred(input, target)` depends on the *drawn* input, which the registry's independent
+   `genDoc`/`genSpec` cannot share). Folding either would drop coverage, so keeping them bespoke is the
+   faithful collapse — not all atoms unconditionally, only those whose differential is the common shape.)*
 
 Each step lands with the adversarial review loop per chunk; the suite (incl. the
 `surface-registry-transition` meta-tests, retargeted) stays green at every commit.

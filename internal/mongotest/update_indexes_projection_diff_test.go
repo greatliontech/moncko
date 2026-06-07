@@ -1315,7 +1315,7 @@ func genDateArg(t *rapid.T, operand string) any {
 
 // The UTC date-component extractors ($year/$month/$dayOfMonth/$hour/$minute/$second/$millisecond/
 // $dayOfWeek/$dayOfYear/$week/$isoDayOfWeek/$isoWeek/$isoWeekYear) are driven per region from the spine by
-// TestDiffDateExtractRegions (docs/design/surface.md §11.5): the single byteExact "date" region.
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "date" region.
 // genDateFieldV / genDateArg are its bound corpus + argument-shape generators (genDateExtractDoc /
 // genDateExtractSpec in expr_dateextract_regions_diff_test.go build the doc + $project spec from them).
 
@@ -1384,7 +1384,7 @@ func genDateTZArg(t *rapid.T) any {
 // timezone → null, the 40533 non-string-timezone error, and the 40485 unrecognized-zone error (at
 // parse for a constant zone, per-document for a dynamic $tz). Dates are curated to [1990, 2200] and
 // zones to the oracle-verified common set, the agreed-faithful envelope (docs/issues/date-tz-snapshot.md);
-// UTC and the full int64 date range are covered by TestDiffDateExtractRegions.
+// UTC and the full int64 date range are covered by TestDiffRegions.
 func TestDiffDateTZRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -1466,7 +1466,7 @@ func genIso8601Arg(t *rapid.T) any {
 	}
 }
 
-// $dateToParts is driven per region from the spine by TestDiffDateToPartsRegions (docs/design/surface.md
+// $dateToParts is driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the byteExact "date" region. genDatePartsDateV / genIso8601Arg above (and genDateTZFieldV /
 // genDateTZArg) are its bound corpus + arg generators.
 
@@ -1498,7 +1498,7 @@ func genDatePartV(t *rapid.T, label string) any {
 	}
 }
 
-// $dateFromParts is driven per region from the spine by TestDiffDateFromPartsRegions (docs/design/surface.md
+// $dateFromParts is driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the byteExact "date" region (numericKinds — the part-value domain). dfpOffsetZones / genDatePartV
 // above are its bound zone + part generators. The supplementary TestDiffDateFromPartsTZRapid below covers the
 // named-DST-zone wall→instant sub-behaviour (not a region claim).
@@ -1601,7 +1601,7 @@ func genDateAmount(t *rapid.T) any {
 }
 
 // The date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc) is driven per region from the spine by
-// TestDiffDateMathRegions (docs/design/surface.md §11.5): the byteExact "date" region (shared with
+// TestDiffRegions (docs/design/surface.md §11.5): the byteExact "date" region (shared with
 // $dateToParts). dateMathZones/dateMathSafeZones/dateMathUnits/dateMathSOW, genDateMathDate, and genDateAmount
 // above are its bound zone/unit + date/amount generators. The supplementary TestDiffDateConstNullFold below
 // pins the constant-nullish fold sub-behaviour (not a region claim).
@@ -1647,7 +1647,7 @@ var d2sSpecifiers = []string{"%Y", "%G", "%m", "%d", "%H", "%M", "%S", "%L", "%j
 var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_Howe", "Asia/Kathmandu",
 	"GMT", "Etc/UTC", "+00", "+05:30", "-08:00", nil, int32(5), "Bogus/Z", "$tz"}
 
-// $dateToString is driven per region from the spine by TestDiffDateToStringRegions (docs/design/surface.md
+// $dateToString is driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the byteExact "date" region (dateToStringKinds {nullish,other}). d2sSpecifiers / d2sZones above are
 // its bound format-piece + zone corpora.
 
@@ -1666,7 +1666,7 @@ func genTsFieldV(t *rapid.T) value.Value {
 	}
 }
 
-// $tsSecond/$tsIncrement are driven per region from the spine by TestDiffTsRegions (docs/design/surface.md
+// $tsSecond/$tsIncrement are driven per region from the spine by TestDiffRegions (docs/design/surface.md
 // §11.5): the byteExact "timestamp" region. genTsFieldV above is their bound corpus generator.
 
 // convStrings is the curated string corpus for string→number/objectId cells (well-behaved numbers,

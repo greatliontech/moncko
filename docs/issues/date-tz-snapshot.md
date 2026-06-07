@@ -45,7 +45,7 @@ probe; only truly version-edge names could trip it.
 `TestDiffDateTZRapid` curates its envelope to the agreed-faithful region: named/alias/offset zones are
 exercised over dates in **[1990, 2200]**, and the timezone **identifier set** excludes demonstrated
 transition-edge mismatches such as `WET`, so the differential is byte-exact and non-flaky. UTC (no
-timezone) is already exercised over the full `int64` range by `TestDiffDateExtractRegions`. Offset
+timezone) is already exercised over the full `int64` range by `TestDiffRegions`. Offset
 zones (`+05:30` etc.) are pure arithmetic and faithful at any date; they are tested in the curated range
 for simplicity. The identifier set is drawn from the verified-common list, so membership-edge names are
 not exercised.

@@ -18,7 +18,7 @@ ericlagergren backend (`internal/value/decimal_math.go`) and are byte-identical 
   (`$trunc`) rounding. int/long with precision≥0 pass through; an int32 result that overflows int32
   becomes a long; a double/decimal that is too coarse to express at `-precision` (quantize would overflow
   34 digits) or is ±Inf is returned unchanged; NaN → NaN. int/long and **double** results are byte-exact
-  (`TestDiffRoundTruncRegions`, `logicalSpec()` — mongod rounds a double as
+  (`TestDiffRegions`, `logicalSpec()` — mongod rounds a double as
   `Decimal128(double,34).quantize().toDouble()` and moncko mirrors it; quantize and the decimal↔double
   conversions are correctly-rounded, so the backends agree, and a double result doesn't carry a decimal
   exponent). **Decimal results are byte-exact only when the quantize stays within 34 significant digits**:
@@ -26,7 +26,7 @@ ericlagergren backend (`internal/value/decimal_math.go`) and are byte-identical 
   `round(NumberDecimal("1"), 34)`) needs >34 digits, and eric vs Intel-BID then disagree on the
   trailing-zero EXPONENT (eric collapses to `"1"`, mongod expands to `"1.000…0"`) — a representation
   divergence (numerically equal), the same backend boundary as the transcendentals below. So
-  `TestDiffRoundTruncRegions` bounds the precision corpus to `[-12,12]`, where every decimal value quantizes
+  `TestDiffRegions` bounds the precision corpus to `[-12,12]`, where every decimal value quantizes
   within 34 digits.
 
 ## Why the rest stay loud-unimplemented for decimal
@@ -43,7 +43,7 @@ decimal library reproduces Intel RDFP's transcendental rounding; only Intel's ow
 
 `aggregate([{$project: {r: {$exp: NumberDecimal("16.00")}}}])` (or `$ln`/`$log10`/`$pow`/`$log`/any trig
 over a decimal) runs on mongod and is `CommandNotSupported` on moncko. The decimal-math generator covers
-only `$abs`/`$ceil`/`$floor`/`$sqrt` (and `$round`/`$trunc` via `TestDiffRoundTruncRegions`).
+only `$abs`/`$ceil`/`$floor`/`$sqrt` (and `$round`/`$trunc` via `TestDiffRegions`).
 
 ## Resolution
 

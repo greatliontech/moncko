@@ -272,10 +272,13 @@ Spine migration (`docs/design/surface.md` §11) — the remaining work:
   11.4a/b (`RunnerDef`/`Runners` + `Evidence.Valid`/`Guarantee.RunnerConsistent`; production builds rows via
   `surface.Row`/`RowAt`), 11.4c (the `runner[P]` collapse, two registries), 11.4d (spine selector +
   bijection). See "Runner-contract migration — landed" below.
-- [~] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5) —
-  **math pilot + widening landed** (the explicit `surface.Partition` model + the spine-driven per-region
-  differential `TestDiffMathRegions`); the rest of the families remain. See "§11.5 — partition-driven
-  differential (handoff)" below.
+- [x] Generators read spine definition-metadata, closing the last generator/parser drift. (§11.5) —
+  **landed**: every parity family got a `surface.Partition` + per-region differential, then all ~36
+  per-family drivers collapsed into the single generic spine-driven `TestDiffRegions` + the
+  `regionFamilies`/`regionRunGens` registries (`surface.md` §11 step 5). Three atoms keep bespoke drivers
+  (`$toHashedIndexKey` dual-engine; `$convert`/`$toUUID` input↔target coupling). `region-outcome-split.md`
+  remains as the per-outcome tightening. (The "§11.5 — partition-driven differential (handoff)" section
+  below is the frozen as-built record of the per-family intermediate, now superseded by the generic driver.)
 - [ ] Resolve the `surface.md` §12 open questions as their steps land.
 - [ ] Promote the lasting rationale into the kept-current design docs (chiefly `surface.md`), then delete
   this issue doc and its index entry.
@@ -403,7 +406,8 @@ Three **§11.5 end-state** items remain, each its own issue and **ordered** (thi
 land): (1) **author the last bare expr ops** — comparison (`$eq`…`$cmp`) + boolean (`$and/$or/$not`) as
 single-region parity families (**landed**; control/`$expr` stay tree-covered, attributed via `EvidenceExprTree`);
 (2) the **single generic spine-driven driver** collapsing the now-complete per-family set into one driver + a
-`region→generator` registry (`generic-region-driver.md`); (3) the **per-outcome region tightening**
+`region→generator` registry (**landed**: `TestDiffRegions` + `regionFamilies`/`regionRunGens`, `surface.md`
+§11 step 5; three atoms stay bespoke); (3) the **per-outcome region tightening**
 (success/error/null as distinct regions via a new `exprEvalError` runner — the §3.1-faithful encoding the thin
 migration deferred; `region-outcome-split.md`), built additively on top of the generic driver. Decision
 recorded: per-family drivers were built first (mirror `TestDiffMathRegions`); comparison/boolean are the final
