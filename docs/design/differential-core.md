@@ -138,8 +138,10 @@ non-fix.)
 func compareFind(spec bsoncompare.Spec) func(t failer, o, m findResult)
 
 // aggProbe ties an aggregate (→ findResult) to a findResult relation. A cmdReply relation here is a
-// COMPILE error (I4). constructed is the per-probe projection policy (§4.4). The _id:1 tiebreak is
-// injected (I6).
+// COMPILE error (I4). constructed is the per-probe projection policy (§4.4). aggProbe CANNOT inject the
+// tiebreak — the sort's position depends on the pipeline's stages (a $group, say, must sort AFTER it) —
+// so for an ordered spec the CALLER's pipeline must impose a total sort (a $sort including _id, effectively
+// last; projectPipeline does). Only findProbe injects (its sort is unambiguous). (I6)
 func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec, constructed []string) Check
 func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check
 func cmdProbe(db string, cmd bson.D, spec bsoncompare.Spec) Check
@@ -216,7 +218,9 @@ Each is **spec-tier** now; each `Lands: when code able to violate it is first wr
   backend's* prior steps. *enforce:* `runSeq` threads **two separate `seqState` values**; an `advance`
   receives only its backend's state — crossing is unrepresentable. **Lands: the carried-state chunk.**
 - **I6 — total-sort discipline** *(clause-explicit, §9)*. Any order-comparing probe imposes a unique
-  tiebreak. *enforce:* `aggProbe`/`findProbe` inject a trailing `_id:1`. **Lands: chunk 1.**
+  tiebreak. *enforce:* `findProbe` injects a trailing `_id:1`; `aggProbe` cannot (the sort's position
+  depends on the pipeline), so an ordered-spec caller must impose a total sort in its pipeline
+  (`projectPipeline` does, leading `$sort{_id:1}` before an order-preserving `$project`). **Lands: chunk 1.**
 
 ## 6. Family → core mapping (the migration target)
 
