@@ -96,7 +96,7 @@ type Check interface {
 
 func (m move[O]) check(t failer, b backends, os, ms *seqState) {
 	t.Helper()
-	guardOracle(t, b) // I3: assert only when the oracle is up (latch on Backends, §I3)
+	guardOracle(t, b) // I3: assert only when the oracle is up (latch-on-Backends form — lands chunk 5, §5 I3)
 	m.cmp(t, m.advance(t, b.oracle, os), m.advance(t, b.moncko, ms))
 }
 
@@ -209,8 +209,16 @@ Each is **spec-tier** now; each `Lands: when code able to violate it is first wr
   identical command on both backends; a carried Step differs only by *each backend's own* handle. The only
   asymmetry is the dialer + per-backend handles, never the logic (one `advance` function). **Lands: ch.1.**
 - **I3 — infrastructure boundary** *(entailed)*. A verdict is asserted only when both backends genuinely
-  replied. *enforce:* `guardOracle` rides `move.check` and the run helpers; the **oracle-down latch is a
-  field on `Backends`** (oracle-session state), not a package global. **Lands: ch.1.**
+  replied. *enforce:* `guardOracle` rides `move.check` and the run helpers — **already enforced**: the core
+  gates every verdict on oracle-up (`move.check` calls `guardOracle` before any `cmp`). What re-sequences is
+  only the latch's *home*: it moves from a package global onto `Backends` (oracle-session state) in **chunk
+  5**, not chunk 1. The reason is the seam — the run helpers latch from inside the `advance` closures, which
+  by I2 hold only their own client `c`, never `b`, so the latch must be threaded as a handle alongside `c`.
+  A faithful cutover therefore touches **every** run-helper call site: ~150 across the legacy suite now, vs
+  ~10 once the families have collapsed onto the core (`move.check` threads the handle once). The package
+  global is behaviorally correct meanwhile (one oracle per process via `TestMain`, never reset), so this
+  re-sequences a structural upgrade — it is not a present hole, and the core is I3-enforced throughout.
+  **Lands: chunk 5.**
 - **I4 — run↔compare type linkage** *(entailed; the structural win)*. A probe's run-output type *is* its
   compare-input type. *enforce:* `move[O]` + the typed builders (`aggProbe` → `findResult`); a mismatched
   `O` is a **compile error**. **Lands: ch.1.**
@@ -240,9 +248,10 @@ The 3 bespoke region drivers and `$rand` collapse into class (ii)/(iii): **zero 
 - **Chunk 1 — `bsoncompare` + the typed core.** Extract `internal/bsoncompare` (the pure compare oracle;
   re-point `compareSpec`/`docsEqualBySpec` usages — hermetic, behavior-preserving, suite green). Add the
   `move`/`Check`/`runSeq` core + the `findResult` probe builders in `mongotest` (cmp from a closed
-  `bsoncompare.Spec`; I6 tiebreak). Move the oracle-down latch onto `Backends` (I3). Make
-  `constructedDocPaths` a per-probe argument (I1/§4.4). Encode I1–I4, I6 (tests + `move[O]`). Self-test:
-  a `projectTrial` reproduces a `TestDiffRegions` run byte-for-byte.
+  `bsoncompare.Spec`; I6 tiebreak). I3's protection already holds — `move.check` gates every verdict via
+  `guardOracle`; the latch-*home* upgrade onto `Backends` re-sequences to chunk 5 (see §5 I3). Make
+  `constructedDocPaths` a per-probe argument (I1/§4.4). Encode I1, I2, I4, I6 (tests + `move[O]`); I3 stays
+  enforced via `guardOracle`. Self-test: a `projectTrial` reproduces a `TestDiffRegions` run byte-for-byte.
 - **Chunk 2 — region layer onto the core (subsumes the 3 exceptions + `$rand`).** Re-express
   `regionRunGens` as Trials; fold `$convert`/`$toUUID`/`$toHashedIndexKey` (Trials) and `$rand`
   (`propertyCheck` + a branching Trial) in; delete the bespoke drivers + their per-family meta-tests. A
@@ -252,7 +261,9 @@ The 3 bespoke region drivers and `$rand` collapse into class (ii)/(iii): **zero 
 - **Chunk 4 — fixed-fixture runners (class iv).** Re-express `payloadExecutor`/`payloadChecker` as the
   table-driven Trial family, preserving the hermetic/conformance split + the `RunnerDef` contract.
 - **Chunk 5 — carried state (class iii).** Migrate the 8 identical-command stateful families as Probe
-  sequences and cursors as a `seqState.cursorID` Seq; encode I5.
+  sequences and cursors as a `seqState.cursorID` Seq; encode I5. Cut the oracle-down latch from the package
+  global onto `Backends` (I3): with the legacy families collapsed onto the core, the cutover threads the
+  latch handle through `move.check` + the few remaining helpers (~10 sites), not the whole suite.
 - **Chunk 6 — close-out.** Promote the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
   realization); update `architecture.md`'s package graph for `bsoncompare`; delete
   `differential-algebra.md` (promoted).
