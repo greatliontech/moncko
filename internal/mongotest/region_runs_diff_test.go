@@ -12,11 +12,14 @@ import (
 
 // regionRunGen is the conformance half of a region-run: the corpus generators that drive the live differential
 // for the run identified by (family, label) in regionFamilies. genDoc builds one corpus doc; genSpec builds the
-// $project applying the region's operators; ndocs caps the per-check corpus size (default 8 when zero).
+// $project applying the region's operators; ndocs caps the per-check corpus size (default 8 when zero). emptyOK
+// lets the corpus size include 0 (an empty collection — e.g. regex exercises a constant pattern's parse-time
+// precompile over no documents); the default corpus is [1, ndocs].
 type regionRunGen struct {
 	family  string
 	label   string
 	ndocs   int
+	emptyOK bool
 	genDoc  func(*rapid.T, int) bson.Raw
 	genSpec func(*rapid.T) bson.D
 }
@@ -25,19 +28,26 @@ type regionRunGen struct {
 // pinned 1:1 by TestRegionRunGenBijection. It GROWS with regionFamilies as families migrate.
 func regionRunGens() []regionRunGen {
 	return []regionRunGen{
-		{"math", "exact int-long-double", 8, genMathDoc, genMathSpecExact},
-		{"math", "exact decimal", 8, genDecMathDoc, genDecMathSpec},
-		{"math", "transcendental int-long-double", 8, genMathDoc, genMathSpecTranscendental},
-		{"math", "trig int-long-double", 8, genTrigDoc, genTrigSpec},
-		{"arith", "decimal byte-exact", 8, genDecArithDoc, genDecArithSpec},
-		{"typeOp", "any type", 6, genTypeOpDoc, genTypeOpSpec},
-		{"bitwise", "int/long", 6, genBitwiseDoc, genBitwiseSpec},
-		{"arrayOp", "array", 6, genArrayOpDoc, genArrayOpSpec},
-		{"reduce", "array", 5, genReduceDoc, genReduceSpec},
-		{"mapFilter", "array", 8, genArrayAccessorDoc, genMapFilterSpec},
-		{"stringConcat", "string", 6, genStringConcatDoc, genStringConcatSpec},
-		{"stringCase", "string-coercible", 6, genStringCaseDoc, genStringCaseSpec},
-		{"dateExtract", "date", 6, genDateExtractDoc, genDateExtractSpec},
+		{family: "math", label: "exact int-long-double", ndocs: 8, genDoc: genMathDoc, genSpec: genMathSpecExact},
+		{family: "math", label: "exact decimal", ndocs: 8, genDoc: genDecMathDoc, genSpec: genDecMathSpec},
+		{family: "math", label: "transcendental int-long-double", ndocs: 8, genDoc: genMathDoc, genSpec: genMathSpecTranscendental},
+		{family: "math", label: "trig int-long-double", ndocs: 8, genDoc: genTrigDoc, genSpec: genTrigSpec},
+		{family: "arith", label: "decimal byte-exact", ndocs: 8, genDoc: genDecArithDoc, genSpec: genDecArithSpec},
+		{family: "typeOp", label: "any type", ndocs: 6, genDoc: genTypeOpDoc, genSpec: genTypeOpSpec},
+		{family: "bitwise", label: "int/long", ndocs: 6, genDoc: genBitwiseDoc, genSpec: genBitwiseSpec},
+		{family: "arrayOp", label: "array", ndocs: 6, genDoc: genArrayOpDoc, genSpec: genArrayOpSpec},
+		{family: "reduce", label: "array", ndocs: 5, genDoc: genReduceDoc, genSpec: genReduceSpec},
+		{family: "mapFilter", label: "array", ndocs: 8, genDoc: genArrayAccessorDoc, genSpec: genMapFilterSpec},
+		{family: "stringConcat", label: "string", ndocs: 6, genDoc: genStringConcatDoc, genSpec: genStringConcatSpec},
+		{family: "stringCase", label: "string-coercible", ndocs: 6, genDoc: genStringCaseDoc, genSpec: genStringCaseSpec},
+		{family: "dateExtract", label: "date", ndocs: 6, genDoc: genDateExtractDoc, genSpec: genDateExtractSpec},
+		{family: "range", label: "int/long", ndocs: 4, genDoc: genRangeDoc, genSpec: genRangeSpec},
+		{family: "roundTrunc", label: "numeric", ndocs: 8, genDoc: genRoundTruncDoc, genSpec: genRoundTruncSpec},
+		{family: "setOp", label: "array", ndocs: 6, genDoc: genSetOpDoc, genSpec: genSetOpSpec},
+		{family: "regex", label: "find", ndocs: 8, emptyOK: true, genDoc: genRegexFindDoc, genSpec: genRegexFindSpec},
+		{family: "regex", label: "match", ndocs: 8, emptyOK: true, genDoc: genRegexMatchDoc, genSpec: genRegexMatchSpec},
+		{family: "object", label: "object", ndocs: 8, genDoc: genObjectDoc, genSpec: genObjectSpec},
+		{family: "getSetField", label: "object", ndocs: 6, genDoc: genGetSetFieldDoc, genSpec: genGetSetFieldSpec},
 	}
 }
 
@@ -97,15 +107,21 @@ func TestDiffRegions(t *testing.T) {
 				if ndocs == 0 {
 					ndocs = 8
 				}
+				lo := 1
+				if g.emptyOK {
+					lo = 0 // exercise the empty-collection case (e.g. regex constant-pattern precompile)
+				}
 				t.Run(run.label, func(t *testing.T) {
 					rapid.Check(t, func(t *rapid.T) {
 						clearColl(t, b, coll)
-						n := rapid.IntRange(1, ndocs).Draw(t, "ndocs")
+						n := rapid.IntRange(lo, ndocs).Draw(t, "ndocs")
 						docs := make([]bson.Raw, n)
 						for i := range docs {
 							docs[i] = g.genDoc(t, i)
 						}
-						insertBoth(t, b, coll, docs)
+						if n > 0 {
+							insertBoth(t, b, coll, docs)
+						}
 						pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", g.genSpec(t)))}
 						cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
 						compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)

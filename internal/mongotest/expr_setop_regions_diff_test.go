@@ -3,16 +3,14 @@
 package mongotest
 
 import (
-	"testing"
-
-	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
 
 // genSetOpDoc builds {_id, a, b, c} with set-expression corpus values (array of small cross-type scalars, or
-// a non-array scalar/null/absent to exercise the error/null paths).
+// a non-array scalar/null/absent to exercise the error/null paths). The corpus generator regionRunGens binds
+// to the setOp "array" run (TestDiffRegions).
 func genSetOpDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
@@ -39,31 +37,4 @@ func genSetOpSpec(t *rapid.T) bson.D {
 	}
 	operands := bson.A(rapid.SliceOfN(rapid.Custom(genSetOperand), nops, nops).Draw(t, "operands"))
 	return bD(bE("r", bD(bE(op, operands))))
-}
-
-// TestDiffSetOpRegions is the §11.5 differential for the set expressions (byteExact "array" region),
-// replacing the deleted TestDiffSetOpsRapid.
-func TestDiffSetOpRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.SetOpPartitions()["$setUnion"], "array")
-	if !ok {
-		t.Fatal("$setUnion: region \"array\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("array", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, 6).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = genSetOpDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genSetOpSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
 }

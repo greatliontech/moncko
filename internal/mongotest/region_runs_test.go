@@ -122,6 +122,55 @@ func regionFamilies() []regionFamilySpec {
 				{label: "date", atom: "$year", region: "date", ops: dateExtractExprOps},
 			},
 		},
+		{
+			name:     "range",
+			parts:    catalogue.RangePartitions(),
+			coverage: genRangeOperand,
+			runs: []regionRunMeta{
+				{label: "int/long", atom: "$range", region: "int/long", ops: rangeExprOps},
+			},
+		},
+		{
+			name:     "roundTrunc",
+			parts:    catalogue.RoundTruncPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "numeric", atom: "$round", region: "numeric", ops: roundTruncExprOps},
+			},
+		},
+		{
+			name:     "setOp",
+			parts:    catalogue.SetOpPartitions(),
+			coverage: genNumericKindsOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$setUnion", region: "array", ops: setOpExprOps},
+			},
+		},
+		{
+			name:     "regex",
+			parts:    catalogue.RegexPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "find", atom: "$regexFind", region: "string", ops: []string{"$regexFind", "$regexFindAll"}},
+				{label: "match", atom: "$regexMatch", region: "string", ops: []string{"$regexMatch"}},
+			},
+		},
+		{
+			name:     "object",
+			parts:    catalogue.ObjectPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "object", atom: "$mergeObjects", region: "object", ops: []string{"$mergeObjects", "$objectToArray", "$arrayToObject"}},
+			},
+		},
+		{
+			name:     "getSetField",
+			parts:    catalogue.GetSetFieldPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "object", atom: "$getField", region: "object", ops: []string{"$getField", "$setField", "$unsetField"}},
+			},
+		},
 	}
 }
 

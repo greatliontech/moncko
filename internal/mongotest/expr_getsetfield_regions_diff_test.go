@@ -3,9 +3,6 @@
 package mongotest
 
 import (
-	"testing"
-
-	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
@@ -14,7 +11,8 @@ import (
 // genGetSetFieldDoc builds the {_id, dd, fn, x} corpus document for the field-access operators: dd is a
 // sub-document (the object input "$dd"/"$$ROOT"), fn a field name, and x a scalar of any BSON kind (the
 // non-object input "$x", drawn from genValue). A top-level Timestamp(0,0) is server-generated payload, so it
-// is bumped to (0,1) to keep the insert byte-faithful.
+// is bumped to (0,1) to keep the insert byte-faithful. The corpus generator regionRunGens binds to the
+// getSetField "object" run (TestDiffRegions).
 func genGetSetFieldDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
@@ -55,36 +53,4 @@ func genGetSetFieldSpec(t *rapid.T) bson.D {
 		expr = bD(bE("$unsetField", bD(bE("field", genFieldArg(t)), bE("input", input))))
 	}
 	return bD(bE("r", expr))
-}
-
-// TestDiffGetSetFieldRegions drives the field-access operators ($getField/$setField/$unsetField) per region
-// from the spine (docs/design/surface.md §11.5): the single byteExact "object" region. It replaces the
-// deleted TestDiffGetSetFieldRapid — $getField (literal field read; field may be dynamic, 3041704 if
-// non-string; input missing→missing/null→null/non-object→missing), $setField (constant-string field
-// set/append, $$REMOVE removes, input nullish→null/non-object→4161105, field validation 4161106-4161108),
-// and $unsetField must agree with the oracle byte-for-byte (value/document + error code). $setField output
-// preserves field order (in-place update, append, remove), so the comparison is byte-exact.
-func TestDiffGetSetFieldRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.GetSetFieldPartitions()["$getField"], "object")
-	if !ok {
-		t.Fatal("field-access region \"object\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("object", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-			docs := make([]bson.Raw, ndocs)
-			for i := range docs {
-				docs[i] = genGetSetFieldDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genGetSetFieldSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
 }
