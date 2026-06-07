@@ -192,6 +192,30 @@ func regionFamilies() []regionFamilySpec {
 				{label: "setArray", atom: "$concatArrays", region: "array", ops: []string{"$concatArrays", "$in", "$anyElementTrue", "$allElementsTrue"}},
 			},
 		},
+		{
+			name:     "sortArray",
+			parts:    catalogue.SortArrayPartitions(),
+			coverage: genNumericKindsOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$sortArray", region: "array", ops: []string{"$sortArray"}},
+			},
+		},
+		{
+			name:     "zip",
+			parts:    catalogue.ZipPartitions(),
+			coverage: genNumericKindsOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$zip", region: "array", ops: []string{"$zip"}},
+			},
+		},
+		{
+			name:     "ts",
+			parts:    catalogue.TsPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "timestamp", atom: "$tsSecond", region: "timestamp", ops: []string{"$tsSecond", "$tsIncrement"}},
+			},
+		},
 	}
 }
 

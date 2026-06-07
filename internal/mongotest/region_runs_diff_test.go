@@ -55,6 +55,9 @@ func regionRunGens() []regionRunGen {
 		{family: "string", label: "replace", ndocs: 6, genDoc: genStrCorpusDoc, genSpec: genReplaceSpec},
 		{family: "arrayLogical", label: "accessor", ndocs: 8, genDoc: genArrayAccessorDoc, genSpec: genArrayAccessorSpec},
 		{family: "arrayLogical", label: "setArray", ndocs: 8, genDoc: genSetArrayDoc, genSpec: genSetArraySpec},
+		{family: "sortArray", label: "array", ndocs: 5, genDoc: genSortArrayDoc, genSpec: genSortArraySpec},
+		{family: "zip", label: "array", ndocs: 5, genDoc: genZipDoc, genSpec: genZipSpec},
+		{family: "ts", label: "timestamp", ndocs: 6, genDoc: genTsDoc, genSpec: genTsSpec},
 	}
 }
 

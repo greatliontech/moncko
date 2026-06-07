@@ -3,13 +3,13 @@
 package mongotest
 
 import (
-	"testing"
-
-	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
+
+// The $sortArray / $zip corpus + spec generators that regionRunGens binds to the sortArray / zip "array" runs
+// of TestDiffRegions.
 
 // genSortArrayDoc builds {_id, a} with a $sortArray corpus value (array of mixed scalar/document, or a
 // non-array scalar/null/absent to exercise the error/null paths).
@@ -24,33 +24,6 @@ func genSortArrayDoc(t *rapid.T, id int) bson.Raw {
 
 func genSortArraySpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$sortArray", bD(bE("input", "$a"), bE("sortBy", genSortBy(t)))))))
-}
-
-// TestDiffSortArrayRegions is the §11.5 differential for $sortArray (byteExact "array" region), replacing
-// the deleted TestDiffSortArrayRapid.
-func TestDiffSortArrayRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.SortArrayPartitions()["$sortArray"], "array")
-	if !ok {
-		t.Fatal("$sortArray: region \"array\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("array", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, 5).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = genSortArrayDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genSortArraySpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
 }
 
 // genZipDoc builds {_id, a, b, c} with $zip corpus values (array of small scalars, or non-array/null/absent).
@@ -86,31 +59,4 @@ func genZipSpec(t *rapid.T) bson.D {
 		spec = append(spec, bE("defaults", defs))
 	}
 	return bD(bE("r", bD(bE("$zip", spec))))
-}
-
-// TestDiffZipRegions is the §11.5 differential for $zip (byteExact "array" region), replacing the deleted
-// TestDiffZipRapid.
-func TestDiffZipRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.ZipPartitions()["$zip"], "array")
-	if !ok {
-		t.Fatal("$zip: region \"array\" not declared")
-	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("array", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			n := rapid.IntRange(1, 5).Draw(t, "ndocs")
-			docs := make([]bson.Raw, n)
-			for i := range docs {
-				docs[i] = genZipDoc(t, i)
-			}
-			insertBoth(t, b, coll, docs)
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", genZipSpec(t)))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
 }

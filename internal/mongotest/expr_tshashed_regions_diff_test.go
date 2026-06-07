@@ -12,54 +12,37 @@ import (
 	"pgregory.net/rapid"
 )
 
-// TestDiffTsRegions drives $tsSecond/$tsIncrement per region from the spine (docs/design/surface.md §11.5):
-// the single byteExact "timestamp" region. It replaces the deleted TestDiffTsRapid (reusing genTsFieldV) —
-// extract a Timestamp's seconds / increment field as a NumberLong; a nullish argument is null and any
-// non-timestamp is 5687301 / 5687302, byte-for-byte.
-func TestDiffTsRegions(t *testing.T) {
-	b := dialBackends(t)
-	coll := freshColl()
-	defer dropColl(b, coll)
-	region, ok := regionByName(catalogue.TsPartitions()["$tsSecond"], "timestamp")
-	if !ok {
-		t.Fatal("timestamp region \"timestamp\" not declared")
+// genTsDoc builds {_id, a?, b?} (~80% field presence) with Timestamp corpus values for $tsSecond/$tsIncrement
+// — the corpus generator regionRunGens binds to the ts "timestamp" run (TestDiffRegions).
+func genTsDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b"} {
+		if rapid.IntRange(0, 4).Draw(t, "p_"+f) != 0 {
+			d.Set(f, genTsFieldV(t))
+		}
 	}
-	spec := compareSpecForRegion(t, region)
-	t.Run("timestamp", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			clearColl(t, b, coll)
-			ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
-			docs := make([]bson.Raw, ndocs)
-			for i := range docs {
-				d := value.NewDocument()
-				d.Set("_id", value.Int32(int32(i)))
-				for _, f := range []string{"a", "b"} {
-					if rapid.IntRange(0, 4).Draw(t, "p_"+f) != 0 {
-						d.Set(f, genTsFieldV(t))
-					}
-				}
-				raw, err := d.ToRaw()
-				if err != nil {
-					panic(err)
-				}
-				docs[i] = raw
-			}
-			insertBoth(t, b, coll, docs)
-			op := rapid.SampledFrom([]string{"$tsSecond", "$tsIncrement"}).Draw(t, "op")
-			operand := rapid.SampledFrom([]any{"$a", "$b", "$nope", "$$ROOT"}).Draw(t, "operand")
-			expr := bD(bE(op, operand))
-			pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
-			cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
-		})
-	})
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genTsSpec applies $tsSecond/$tsIncrement to a field path / missing path / $$ROOT → {r: {op: operand}}; a
+// nullish argument is null and any non-timestamp is 5687301/5687302, riding free through compareResults.
+func genTsSpec(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$tsSecond", "$tsIncrement"}).Draw(t, "op")
+	operand := rapid.SampledFrom([]any{"$a", "$b", "$nope", "$$ROOT"}).Draw(t, "operand")
+	return bD(bE("r", bD(bE(op, operand))))
 }
 
 // TestDiffToHashedIndexKeyRegions drives $toHashedIndexKey per region from the spine (§11.5): the single
-// byteExact "any type" region. It replaces the deleted TestDiffToHashedIndexKeyRapid (reusing genHashOperand)
-// — the SBE arm ($project) compares the emitted NumberLong byte-for-byte; the classic arm (find with $expr)
-// compares the hash to a random int64 threshold so the match set depends on the exact hash, confirming both
-// mongod engines (and moncko's single engine) compute the same value.
+// byteExact "any type" region. It stays a bespoke driver (NOT folded into TestDiffRegions) because it runs a
+// dual-engine differential per check — the SBE arm ($project) compares the emitted NumberLong byte-for-byte;
+// the classic arm (find with $expr) compares the hash to a random int64 threshold so the match set depends on
+// the exact hash, confirming both mongod engines (and moncko's single engine) compute the same value. The
+// generic driver's single-$project shape cannot express the second arm. (docs/design/surface.md §11/§12.3.)
 func TestDiffToHashedIndexKeyRegions(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
