@@ -117,13 +117,45 @@ func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]ca
 			*out = append(*out, candidate{value.Missing{}, off})
 		}
 	case value.Array:
-		// non-leaf array: map the remaining path over each element, recording the outermost offset
+		// Non-leaf array descent, mirroring mongo's BSONElementIterator (path.cpp). Per element:
+		//   • a sub-DOCUMENT is traversed with the full remaining path (implicit field traversal),
+		//     recording the outermost implicit-array offset for positional-$;
+		//   • the element whose INDEX equals an all-digits component is an array-offset match, for ANY
+		//     element type (mongo's isArrayOffsetMatch) — a terminal offset yields the element as-is
+		//     (mongo's _next.reset(element, EOO): no leaf expansion, no positional offset), a non-terminal
+		//     offset descends into it with the rest of the path.
+		// A non-object element that is NOT the offset index yields nothing: mongo does not field-descend
+		// into array/scalar elements. (This is why {arr.0: 1} over [[1,2],[3]] does NOT match 1 — arr.0
+		// is the whole [1,2], not its elements.)
+		numIdx, isNum := arrayOffset(path[0])
 		for i, e := range x {
-			collect(e, path, leafTraverse, offsetFor(off, i), out)
+			if _, isDoc := e.(*value.Document); isDoc {
+				collect(e, path, leafTraverse, offsetFor(off, i), out)
+			}
+			if isNum && i == numIdx {
+				if len(path) == 1 {
+					*out = append(*out, candidate{e, off})
+				} else {
+					collect(e, path[1:], leafTraverse, off, out)
+				}
+			}
 		}
 	default:
 		// scalar / Missing with path remaining (reached only via array-element traversal): no candidate
 	}
+}
+
+// arrayOffset reports whether s is a canonical array index — all digits with no redundant leading
+// zeros — and returns it. mongo's isArrayOffsetMatch compares the path component by string equality
+// with the element's BSON fieldName ("0","1",…), so "01" is all-digits yet matches no element; the
+// strconv.Itoa round-trip enforces that canonical form (rejecting "01", "00", and "" while accepting
+// "0" and "10").
+func arrayOffset(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || strconv.Itoa(n) != s {
+		return 0, false
+	}
+	return n, true
 }
 
 // offsetFor returns the inherited outermost-array offset if one is already set, else this array's index
