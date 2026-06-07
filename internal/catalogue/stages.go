@@ -6,6 +6,8 @@
 package catalogue
 
 import (
+	"slices"
+
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/surface"
 )
@@ -28,10 +30,57 @@ func Stages() surface.FamilyCatalogue {
 	for _, s := range stageDecls {
 		decls = append(decls, surface.AtomDecl{
 			Atom:       surface.Atom{Family: surface.FamilyStage, Name: s.name},
-			Guarantees: s.guarantees,
+			Guarantees: append(slices.Clone(s.guarantees), unimplementedStageGuarantees(s.name)...),
 		})
 	}
 	return surface.NewFamilyCatalogue(surface.FamilyStage, unknownStage, unimplementedStage, decls)
+}
+
+// failLoudStageNames are the recognized-but-unimplemented stages the standalone oracle ACCEPTS (runs) while
+// moncko loud-fails 115 — the EvidenceFailLoud contract. $collStats/$indexStats are diagnostic stages;
+// $listCatalog/$planCacheStats are catalog/plan diagnostics; the $_internal* ones are optimizer/passthrough
+// stages mongod admits in a pipeline. (Oracle posture probed, docs/issues/catalogue-surface-totality.md.)
+var failLoudStageNames = []string{
+	"$collStats", "$indexStats", "$listCatalog", "$planCacheStats",
+	"$_internalInhibitOptimization", "$_internalSearchIdLookup", "$_internalShredDocuments", "$_internalSplitPipeline",
+}
+
+// bothRejectStageNames are the recognized-but-unimplemented stages the standalone oracle itself REJECTS
+// (Atlas-only search/vector stages → 31082; replica-set/sharding/changeStream stages; internal stages that
+// reject outside their execution context) while moncko loud-fails 115 — the EvidenceBothReject contract
+// (both reject; moncko's code pinned, the oracle's not matched).
+var bothRejectStageNames = []string{
+	"$changeStream", "$changeStreamSplitLargeEvent", "$currentOp", "$geoNear", "$indexes",
+	"$listClusterCatalog", "$listLocalSessions", "$listSampledQueries", "$listSearchIndexes", "$listSessions",
+	"$operationMetrics", "$querySettings", "$queryStats", "$rankFusion",
+	"$search", "$searchBeta", "$searchMeta", "$shardedDataDistribution", "$vectorSearch",
+	"$_internalAllCollectionStats", "$_internalApplyOplogUpdate", "$_internalBoundedSort",
+	"$_internalChangeStreamAddPostImage", "$_internalChangeStreamAddPreImage", "$_internalChangeStreamCheckInvalidate",
+	"$_internalChangeStreamCheckResumability", "$_internalChangeStreamCheckTopologyChange",
+	"$_internalChangeStreamHandleTopologyChange", "$_internalChangeStreamOplogMatch", "$_internalChangeStreamTransform",
+	"$_internalChangeStreamUnwindTransaction", "$_internalComputeGeoNearDistance", "$_internalConvertBucketIndexStats",
+	"$_internalDensify", "$_internalFindAndModifyImageLookup", "$_internalListCollections", "$_internalProjection",
+	"$_internalReplaceRoot", "$_internalSearchMongotRemote", "$_internalSetWindowFields", "$_internalShardServerInfo",
+	"$_internalStreamingGroup", "$_internalUnpackBucket", "$_unpackBucket",
+	"$queue", "$setMetadata", "$setVariableFromSubPipeline",
+}
+
+// FailLoudStageNames / BothRejectStageNames are the spine source of the unimplemented-stage split, read by
+// mongotest to build the matching fixtures (the rows and the fixtures share these lists, so they cannot drift).
+func FailLoudStageNames() []string   { return failLoudStageNames }
+func BothRejectStageNames() []string { return bothRejectStageNames }
+
+// unimplementedStageGuarantees returns the fail-loud / both-reject row for a recognized-but-unimplemented
+// stage, by oracle posture; nil for an implemented stage (whose parse-error rows are declared inline).
+func unimplementedStageGuarantees(name string) []surface.Guarantee {
+	switch {
+	case slices.Contains(failLoudStageNames, name):
+		return []surface.Guarantee{failLoud(name, "recognized stage")}
+	case slices.Contains(bothRejectStageNames, name):
+		return []surface.Guarantee{bothReject(name, "unsupported stage")}
+	default:
+		return nil
+	}
 }
 
 // StageMetas returns the per-stage constraint metadata keyed by stage name. A name absent from the map
@@ -140,10 +189,10 @@ var stageDecls = []stage{
 	// Recognized-but-unimplemented stages (no parser bound → loud Unimplemented on dispatch).
 	{name: "$changeStream", meta: surface.StageMeta{FacetDisallowed: true}},
 	{name: "$changeStreamSplitLargeEvent", meta: surface.StageMeta{FacetDisallowed: true}},
-	{name: "$collStats", meta: surface.StageMeta{FacetDisallowed: true}, guarantees: []surface.Guarantee{failLoud("$collStats", "recognized stage")}},
+	{name: "$collStats", meta: surface.StageMeta{FacetDisallowed: true}},
 	{name: "$currentOp", meta: surface.StageMeta{FacetDisallowed: true}},
 	{name: "$geoNear", meta: surface.StageMeta{FacetDisallowed: true}},
-	{name: "$indexStats", meta: surface.StageMeta{FacetDisallowed: true}, guarantees: []surface.Guarantee{failLoud("$indexStats", "recognized stage")}},
+	{name: "$indexStats", meta: surface.StageMeta{FacetDisallowed: true}},
 	{name: "$indexes"},
 	{name: "$listCatalog", meta: surface.StageMeta{FacetDisallowed: true}},
 	{name: "$listClusterCatalog"},

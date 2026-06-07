@@ -1,6 +1,7 @@
 package mongotest
 
 import (
+	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/surface"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -189,12 +190,6 @@ var failLoudOperatorStageFixtures = []failLoudCommandFixture{
 		fn := bD(bE("body", bson.JavaScript("function() { return 1; }")), bE("args", bson.A{}), bE("lang", "js"))
 		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", bD(bE("$function", fn))))))}), bE("cursor", bD()))
 	}, evidence: []surfaceRef{{surface.FamilyExpr, "$function", "javascript runtime"}}},
-	{name: "stage-collStats", cmd: func(coll string) bson.D {
-		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$collStats", bD()))}), bE("cursor", bD()))
-	}, evidence: []surfaceRef{{surface.FamilyStage, "$collStats", "recognized stage"}}},
-	{name: "stage-indexStats", cmd: func(coll string) bson.D {
-		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$indexStats", bD()))}), bE("cursor", bD()))
-	}, evidence: []surfaceRef{{surface.FamilyStage, "$indexStats", "recognized stage"}}},
 }
 
 // failLoudExprCmd wraps an aggregation-expression document in an aggregate/$project command — the shape that
@@ -354,6 +349,39 @@ var bothRejectCommandFixtures = []failLoudCommandFixture{
 	{name: "listSearchIndexes", cmd: func(coll string) bson.D { return bD(bE("listSearchIndexes", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "listSearchIndexes", "atlas search command"}}},
 }
 
+// flStage builds an aggregate fixture whose pipeline is a single recognized-but-unimplemented stage, for the
+// fail-loud / both-reject stage attribution (docs/issues/catalogue-surface-totality.md). An empty-doc
+// argument is enough to reach the stage's recognition decision on both backends — a failLoud stage runs, a
+// bothReject stage rejects regardless of the under-specified arg. The rows and these fixtures share the
+// catalogue name lists (FailLoudStageNames/BothRejectStageNames), so the split cannot drift.
+func flStage(name, region string) failLoudCommandFixture {
+	return failLoudCommandFixture{
+		name: "stage-" + name[1:],
+		cmd: func(coll string) bson.D {
+			return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE(name, bD()))}), bE("cursor", bD()))
+		},
+		evidence: []surfaceRef{{surface.FamilyStage, name, region}},
+	}
+}
+
+var failLoudStageFixtures = func() []failLoudCommandFixture {
+	names := catalogue.FailLoudStageNames()
+	out := make([]failLoudCommandFixture, 0, len(names))
+	for _, n := range names {
+		out = append(out, flStage(n, "recognized stage"))
+	}
+	return out
+}()
+
+var bothRejectStageFixtures = func() []failLoudCommandFixture {
+	names := catalogue.BothRejectStageNames()
+	out := make([]failLoudCommandFixture, 0, len(names))
+	for _, n := range names {
+		out = append(out, flStage(n, "unsupported stage"))
+	}
+	return out
+}()
+
 // bothRejectPayloadsBySurface maps each EvidenceBothReject row to its invocation payload (shared by the
 // hermetic checker and the conformance executor, like failLoudPayloadsBySurface).
 func bothRejectPayloadsBySurface() map[string][]failLoudPayload {
@@ -361,6 +389,7 @@ func bothRejectPayloadsBySurface() map[string][]failLoudPayload {
 	addCommandPayloads(m, bothRejectExprFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, bothRejectQueryFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, bothRejectCommandFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, bothRejectStageFixtures, failLoudSetupSeed)
 	return m
 }
 
@@ -433,6 +462,7 @@ func failLoudPayloadsBySurface() map[string][]failLoudPayload {
 	addCommandPayloads(m, failLoudQueryGeoIndexFixtures, failLoudSetupGeoIndex)
 	addCommandPayloads(m, failLoudQueryTextFixtures, failLoudSetupTextIndex)
 	addCommandPayloads(m, failLoudCommandUnimplFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, failLoudStageFixtures, failLoudSetupSeed)
 	addExprPayloads(m, failLoudDecimalMathFixtures)
 	return m
 }
