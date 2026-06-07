@@ -381,7 +381,11 @@ var commandOptionDecls = func() []commandOption {
 				}},
 				withContracts("name", errc("missing")),
 				loud("sparse", "index option"),
-				loud("partialFilterExpression", "index option"),
+				// partialFilterExpression is implemented (the store enforces partial uniqueness over the
+				// filter-matching subset). Two rejection regions loud-fail with CannotCreateIndex: a filter
+				// using operators or nesting MongoDB forbids in a partial index (query.CheckPartialIndexFilter),
+				// and a partial filter on the _id index (index_catalog_impl.cpp:1052).
+				withContracts("partialFilterExpression", errc("unsupported expression"), errc("_id index")),
 				loud("collation", "index option"),
 				loud("expireAfterSeconds", "index option"),
 			}}},

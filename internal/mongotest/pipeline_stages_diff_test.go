@@ -1072,6 +1072,21 @@ func TestDiffMerge(t *testing.T) {
 	t.Run("merge-insert", func(t *testing.T) {
 		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt) }) // defaults: merge + insert
 	})
+	t.Run("on-partial-unique-index-rejected", func(t *testing.T) {
+		// A partial unique index does NOT support a $merge 'on' target (mongo supportsUniqueKey requires
+		// unique && !partial), so both backends reject with MergeOnNoIndex. Guards the partial-exclusion
+		// in store.HasSupportingUniqueIndexFor.
+		src, tgt := freshColl(), freshColl()
+		defer dropColl(b, src)
+		defer dropColl(b, tgt)
+		insertBoth(t, b, src, srcStd)
+		insertBoth(t, b, tgt, tgtStd)
+		spec := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_partial_unique"), bE("unique", true),
+			bE("partialFilterExpression", bD(bE("a", bD(bE("$exists", true))))))}
+		compareIndexCreate(t, runCreateIndexes(t, b.oracle, tgt, spec), runCreateIndexes(t, b.moncko, tgt, spec))
+		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mergeStage(tgt, bE("on", "a"))}), bE("cursor", bD()))
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+	})
 	t.Run("replace-insert", func(t *testing.T) {
 		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "replace")) })
 	})

@@ -71,6 +71,11 @@ type storedIndex struct {
 	key    bson.Raw
 	spec   bson.Raw
 	unique bool
+	// partial, when non-nil, is the membership predicate of a partialFilterExpression: a document
+	// participates in this index (and thus in its uniqueness check) iff partial(doc) is true. nil for a
+	// full (non-partial) index. The predicate is compiled in the command layer from moncko's query
+	// matcher, so the store stays free of any query/expr dependency (architecture §4).
+	partial func(bson.Raw) (bool, error)
 }
 
 // hasID reports whether the collection already holds a document whose _id equals id, by value
@@ -597,6 +602,11 @@ type IndexSpec struct {
 	Key    bson.Raw
 	Doc    bson.Raw
 	Unique bool
+	// Partial is the membership predicate for a partialFilterExpression index (nil for a full index):
+	// only documents satisfying it are indexed, so only they participate in a unique index's conflict
+	// set. The Doc already carries the partialFilterExpression for listIndexes; Partial is the compiled
+	// matcher the store evaluates. Compiled in the command layer (keeping store query-free).
+	Partial func(bson.Raw) (bool, error)
 }
 
 // idIndexDoc is the implicit default index every collection carries: {v:2, key:{_id:1}, name:"_id_"}.
@@ -646,12 +656,12 @@ func (s *Store) CreateIndexes(ns string, specs []IndexSpec) (before, after int, 
 			return
 		}
 		if sp.Unique { // a unique index cannot be built over a collection that already holds duplicate keys
-			if dup := coll.hasDupForKey(sp.Key, sp.Name); dup != nil {
+			if dup := coll.hasDupForKey(sp.Key, sp.Name, sp.Partial); dup != nil {
 				cerr = dup
 				return
 			}
 		}
-		coll.indexes = append(coll.indexes, storedIndex{name: sp.Name, key: sp.Key, spec: sp.Doc, unique: sp.Unique})
+		coll.indexes = append(coll.indexes, storedIndex{name: sp.Name, key: sp.Key, spec: sp.Doc, unique: sp.Unique, partial: sp.Partial})
 	}
 	after = 1 + len(coll.indexes)
 	return
@@ -689,7 +699,10 @@ func (s *Store) HasSupportingUniqueIndexFor(ns string, fields []string) bool {
 		return false
 	}
 	for _, ix := range coll.indexes {
-		if ix.unique && keyPatternNamesExactFields(ix.key, fields) {
+		// A partial unique index does not guarantee global uniqueness over its key fields (only over the
+		// documents its filter covers), so it cannot support a $merge 'on' target — exactly as mongod's
+		// $merge requires a non-partial unique index.
+		if ix.unique && ix.partial == nil && keyPatternNamesExactFields(ix.key, fields) {
 			return true
 		}
 	}
@@ -896,6 +909,19 @@ func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandErr
 		if !ix.unique {
 			continue
 		}
+		// A partial index covers only documents matching its filter: a candidate the filter excludes is
+		// not in the index and so can never collide (mongo: it is simply not indexed). The matcher errors
+		// only for $expr, which a partial filter forbids (query.CheckPartialIndexFilter) — so a non-nil
+		// error here is a real internal fault, surfaced rather than swallowed.
+		if ix.partial != nil {
+			in, err := ix.partial(doc)
+			if err != nil {
+				return mongoerr.Internal("partial index predicate: " + err.Error())
+			}
+			if !in {
+				continue
+			}
+		}
 		keys, perr := indexKeyTuples(doc, ix.key)
 		if perr != nil {
 			return perr // parallel arrays in the inserted/updated document → 171
@@ -903,6 +929,15 @@ func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandErr
 		for i := range c.docs {
 			if i == exclude {
 				continue
+			}
+			if ix.partial != nil { // a stored doc the filter excludes is not in the index — skip it
+				in, err := ix.partial(c.docs[i].raw)
+				if err != nil { // surfaced symmetrically with the candidate side (unreachable for the permitted op set)
+					return mongoerr.Internal("partial index predicate: " + err.Error())
+				}
+				if !in {
+					continue
+				}
 			}
 			other, oerr := indexKeyTuples(c.docs[i].raw, ix.key)
 			if oerr != nil {
@@ -918,9 +953,20 @@ func (c *collection) checkUnique(doc bson.Raw, exclude int) *mongoerr.CommandErr
 
 // hasDupForKey reports a DuplicateKey error if any two stored documents share a key tuple for the given
 // key pattern — used to reject building a unique index over a collection that already holds duplicates.
-func (c *collection) hasDupForKey(keyPattern bson.Raw, name string) *mongoerr.CommandError {
+// partial, when non-nil, restricts the check to documents the index's filter covers (a partial unique
+// index permits duplicates among documents it does not index).
+func (c *collection) hasDupForKey(keyPattern bson.Raw, name string, partial func(bson.Raw) (bool, error)) *mongoerr.CommandError {
 	tuples := make([][][]value.Value, len(c.docs))
 	for i := range c.docs {
+		if partial != nil { // documents outside the filter are not indexed, so cannot conflict
+			in, err := partial(c.docs[i].raw)
+			if err != nil {
+				return mongoerr.Internal("partial index predicate: " + err.Error())
+			}
+			if !in {
+				continue // leave tuples[i] nil; tuplesIntersect(nil, _) is false
+			}
+		}
 		kt, perr := indexKeyTuples(c.docs[i].raw, keyPattern)
 		if perr != nil {
 			return perr // cannot build a (unique) index over a document with parallel arrays → 171

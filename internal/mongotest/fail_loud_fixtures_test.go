@@ -149,7 +149,9 @@ type failLoudIndexFixture struct {
 
 var failLoudIndexOptionFixtures = []failLoudIndexFixture{
 	{name: "index-sparse", idx: bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_sparse"), bE("sparse", true)), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].sparse", "index option"}}},
-	{name: "index-partial-filter", idx: bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_partial"), bE("partialFilterExpression", bD(bE("a", bD(bE("$gt", int32(0))))))), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "index option"}}},
+	// partialFilterExpression is no longer fail-loud — it is implemented. Its rejection surface (a
+	// filter using operators/nesting MongoDB forbids in a partial index) is a CannotCreateIndex
+	// errorCode row evidenced in command_error_fixtures_test.go; the success path is TestDiffPartialIndexes.
 	{name: "index-collation", idx: bD(bE("key", bD(bE("s", int32(1)))), bE("name", "s_collation"), bE("collation", bD(bE("locale", "en")))), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].collation", "index option"}}},
 	{name: "index-ttl", idx: bD(bE("key", bD(bE("expires", int32(1)))), bE("name", "expires_ttl"), bE("expireAfterSeconds", int32(60))), evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].expireAfterSeconds", "index option"}}},
 }

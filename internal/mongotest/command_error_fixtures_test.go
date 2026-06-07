@@ -32,6 +32,17 @@ func commandErrorEvidenceLabel(name string) string {
 	return "TestDiffCommandErrorSurfaceGuarantees/" + name
 }
 
+// deepAndFilter wraps inner in n levels of {$and:[ ... ]} — a partialFilterExpression nested deeper
+// than MongoDB's internalPartialFilterExpressionMaxDepth (4) so both backends reject it with
+// CannotCreateIndex. Shared by the depth error fixture and the TestDiffPartialIndexes depth sweep.
+func deepAndFilter(n int, inner bson.D) bson.D {
+	cur := inner
+	for range n {
+		cur = bD(bE("$and", bson.A{cur}))
+	}
+	return cur
+}
+
 var commandErrorFixtures = []commandErrorFixture{
 	{name: "find unknown top-level field", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("find", coll), bE("nosuchfield", int32(1)))
@@ -69,6 +80,26 @@ var commandErrorFixtures = []commandErrorFixture{
 	{name: "createIndexes index spec empty key", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(bE("key", bD()), bE("name", "e"))}))
 	}, evidence: []surfaceRef{{surface.FamilyIndexKey, "createIndexes.indexes[].key", "empty key pattern"}}},
+	// partialFilterExpression rejection surface: an operator MongoDB forbids in a partial index ($ne)
+	// and a filter nested past the depth cap both fail with CannotCreateIndex (probed against the
+	// oracle, not restated). The success path is TestDiffPartialIndexes.
+	{name: "createIndexes partialFilterExpression unsupported operator", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(
+			bE("key", bD(bE("a", int32(1)))), bE("name", "a_bad_pfe"),
+			bE("partialFilterExpression", bD(bE("a", bD(bE("$ne", int32(1)))))))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "unsupported expression"}}},
+	{name: "createIndexes partialFilterExpression too deep", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(
+			bE("key", bD(bE("a", int32(1)))), bE("name", "a_deep_pfe"),
+			bE("partialFilterExpression", deepAndFilter(6, bD(bE("a", int32(1))))))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "unsupported expression"}}},
+	// The _id index pattern cannot carry a partialFilterExpression (index_catalog_impl.cpp:1052); the
+	// filter itself is valid, isolating the _id-specific rejection. Gate is on the key, not the name.
+	{name: "createIndexes partialFilterExpression on _id", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
+		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(
+			bE("key", bD(bE("_id", int32(1)))), bE("name", "id_partial"),
+			bE("partialFilterExpression", bD(bE("a", bD(bE("$type", "string"))))))}))
+	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "_id index"}}},
 	{name: "ping unknown top-level field", setup: commandErrorSetupNone, cmd: func(string) bson.D {
 		return bD(bE("ping", int32(1)), bE("nosuchfield", int32(1)))
 	}, evidence: []surfaceRef{{surface.FamilyCommand, "ping", "unknown top-level field"}}},
