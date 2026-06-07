@@ -322,6 +322,7 @@ var nonPayloadRunners = map[surface.EvidenceRunner]bool{
 	surface.EvidenceExprRand:            true, // evidenced by the $rand contract tests (addExprRandEvidence)
 	surface.EvidenceQueryTree:           true, // evidenced by the genFilter matcher-tree differential (addQueryTreeRegionEvidence)
 	surface.EvidenceCommandDifferential: true, // evidenced by command differentials (addCommandDifferentialEvidence)
+	surface.EvidenceStageDifferential:   true, // evidenced by stage differentials (addStageDifferentialEvidence)
 }
 
 // assertRunnerBijection pins the RunnerDef↔runner bijection (docs/design/surface.md §8): every payload

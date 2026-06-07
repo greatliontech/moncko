@@ -154,6 +154,7 @@ const (
 	EvidenceExprRand              EvidenceRunner = "exprRand"
 	EvidenceQueryTree             EvidenceRunner = "queryTree"
 	EvidenceCommandDifferential   EvidenceRunner = "commandDifferential"
+	EvidenceStageDifferential     EvidenceRunner = "stageDifferential"
 	EvidenceBothReject            EvidenceRunner = "bothReject"
 )
 
@@ -489,6 +490,22 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered},
 		Placement:   []Placement{PlacementCommandReply, PlacementCursorReply},
+	},
+	// EvidenceStageDifferential attributes an implemented pipeline STAGE atom to the broad differential that
+	// already exercises its output — the stage analogue of EvidenceCommandDifferential (a hand-mapped
+	// stage→test(s) cite list, no generator mirror; non-vacuous because the cited differential emits the
+	// stage's spelling). Evidence-mapped (no payload twin). Compare is a permitted set matching each cited
+	// differential's comparison: byteExact where it byte-compares the output (the aggregate-pipeline
+	// passthrough stages, whose differential uses byteExactSpec), logicalOrdered for the stages whose
+	// differential uses the logical compare (server-constructed output order), and nonDeterministic for
+	// $sample (random docs — the differential checks sample cardinality, not document identity). Placement
+	// cursorReply.
+	EvidenceStageDifferential: {
+		Name:        EvidenceStageDifferential,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered, CompareNonDeterministic},
+		Placement:   []Placement{PlacementCursorReply},
 	},
 	// EvidenceQueryTree attributes the implemented query operators (path: $eq/$gt/…/$bits*/$regex; pathless:
 	// $and/$or/$nor/$comment/$expr) — matcher nodes whose guarantee is that moncko selects the same

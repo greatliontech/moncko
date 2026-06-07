@@ -28,9 +28,10 @@ type stage struct {
 func Stages() surface.FamilyCatalogue {
 	decls := make([]surface.AtomDecl, 0, len(stageDecls))
 	for _, s := range stageDecls {
+		extra := append(unimplementedStageGuarantees(s.name), implementedStageGuarantees(s.name)...)
 		decls = append(decls, surface.AtomDecl{
 			Atom:       surface.Atom{Family: surface.FamilyStage, Name: s.name},
-			Guarantees: append(slices.Clone(s.guarantees), unimplementedStageGuarantees(s.name)...),
+			Guarantees: append(slices.Clone(s.guarantees), extra...),
 		})
 	}
 	return surface.NewFamilyCatalogue(surface.FamilyStage, unknownStage, unimplementedStage, decls)
@@ -78,6 +79,41 @@ func unimplementedStageGuarantees(name string) []surface.Guarantee {
 		return []surface.Guarantee{failLoud(name, "recognized stage")}
 	case slices.Contains(bothRejectStageNames, name):
 		return []surface.Guarantee{bothReject(name, "unsupported stage")}
+	default:
+		return nil
+	}
+}
+
+// The implemented stages whose output is attributed to a broad differential (EvidenceStageDifferential) —
+// the stage analogue of the implemented command atoms — split by the compare their cited differential uses.
+// byteExactStages flow through the aggregate-pipeline differential (TestDiffAggregateRapid via genPipeline),
+// which byte-compares the output; logicalStages have a dedicated differential using the logical compare.
+// $sort/$project/$out/$merge are excluded (their inline parse-error rows already make them non-bare);
+// $sample is non-deterministic, declared separately.
+var byteExactStages = []string{"$match", "$limit", "$skip", "$count"}
+var logicalStages = []string{
+	"$addFields", "$set", "$unset", "$group", "$unwind", "$replaceRoot", "$replaceWith", "$unionWith",
+	"$facet", "$lookup", "$graphLookup", "$bucket", "$bucketAuto", "$sortByCount", "$redact",
+	"$documents", "$setWindowFields", "$fill", "$densify",
+}
+
+// stageDifferential is an implemented stage's output-parity row (EvidenceStageDifferential), attributed to
+// the broad differential that exercises it. compare matches that differential's comparison (byteExact /
+// logicalOrdered / nonDeterministic).
+func stageDifferential(name, region string, compare surface.Compare) surface.Guarantee {
+	return surface.RowAt(surface.EvidenceStageDifferential, surface.Atom{Family: surface.FamilyStage, Name: name}, region, compare, surface.PlacementCursorReply)
+}
+
+// implementedStageGuarantees returns the differential-covered output row for an implemented bare stage; nil
+// otherwise.
+func implementedStageGuarantees(name string) []surface.Guarantee {
+	switch {
+	case name == "$sample":
+		return []surface.Guarantee{stageDifferential(name, "sample cardinality", surface.CompareNonDeterministic)}
+	case slices.Contains(byteExactStages, name):
+		return []surface.Guarantee{stageDifferential(name, "stage output", surface.CompareByteExact)}
+	case slices.Contains(logicalStages, name):
+		return []surface.Guarantee{stageDifferential(name, "stage output", surface.CompareLogicalOrdered)}
 	default:
 		return nil
 	}
