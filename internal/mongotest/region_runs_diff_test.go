@@ -30,6 +30,14 @@ func regionRunGens() []regionRunGen {
 		{"math", "transcendental int-long-double", 8, genMathDoc, genMathSpecTranscendental},
 		{"math", "trig int-long-double", 8, genTrigDoc, genTrigSpec},
 		{"arith", "decimal byte-exact", 8, genDecArithDoc, genDecArithSpec},
+		{"typeOp", "any type", 6, genTypeOpDoc, genTypeOpSpec},
+		{"bitwise", "int/long", 6, genBitwiseDoc, genBitwiseSpec},
+		{"arrayOp", "array", 6, genArrayOpDoc, genArrayOpSpec},
+		{"reduce", "array", 5, genReduceDoc, genReduceSpec},
+		{"mapFilter", "array", 8, genArrayAccessorDoc, genMapFilterSpec},
+		{"stringConcat", "string", 6, genStringConcatDoc, genStringConcatSpec},
+		{"stringCase", "string-coercible", 6, genStringCaseDoc, genStringCaseSpec},
+		{"dateExtract", "date", 6, genDateExtractDoc, genDateExtractSpec},
 	}
 }
 

@@ -58,6 +58,70 @@ func regionFamilies() []regionFamilySpec {
 				{label: "decimal byte-exact", atom: "$add", region: "decimal+int/long", ops: exprDecimalArithByteExactOps},
 			},
 		},
+		{
+			name:     "typeOp",
+			parts:    catalogue.TypeOpPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "any type", atom: "$type", region: "any type", ops: typeOpExprOps},
+			},
+		},
+		{
+			name:     "bitwise",
+			parts:    catalogue.BitwisePartitions(),
+			coverage: genBitwiseOperand,
+			runs: []regionRunMeta{
+				{label: "int/long", atom: "$bitAnd", region: "int/long", ops: bitwiseExprOps},
+			},
+		},
+		{
+			name:     "arrayOp",
+			parts:    catalogue.ArrayOpPartitions(),
+			coverage: genArrayOpOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$reverseArray", region: "array", ops: arrayOpExprOps},
+			},
+		},
+		{
+			name:     "reduce",
+			parts:    catalogue.ReducePartitions(),
+			coverage: genReduceOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$reduce", region: "array", ops: reduceExprOps},
+			},
+		},
+		{
+			name:     "mapFilter",
+			parts:    catalogue.MapFilterPartitions(),
+			coverage: genMapFilterOperand,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$map", region: "array", ops: mapFilterExprOps},
+			},
+		},
+		{
+			name:     "stringConcat",
+			parts:    catalogue.StringConcatPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "string", atom: "$concat", region: "string", ops: stringConcatExprOps},
+			},
+		},
+		{
+			name:     "stringCase",
+			parts:    catalogue.StringCasePartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "string-coercible", atom: "$toLower", region: "string-coercible", ops: stringCaseExprOps},
+			},
+		},
+		{
+			name:     "dateExtract",
+			parts:    catalogue.DateExtractPartitions(),
+			coverage: genDateExtractOperand,
+			runs: []regionRunMeta{
+				{label: "date", atom: "$year", region: "date", ops: dateExtractExprOps},
+			},
+		},
 	}
 }
 
