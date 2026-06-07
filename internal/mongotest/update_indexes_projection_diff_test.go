@@ -1801,97 +1801,115 @@ func assertRandResult(t failer, who string, doc bson.Raw) float64 {
 	return f
 }
 
-// TestDiffRandRapid: $rand's PARSE contract must match the oracle byte-for-byte across both the SBE
-// ($project) and classic ($match $expr) pipeline shapes — empty object/array succeed, a non-empty
-// object/array is 3040501, a non-object/array is 10065. The VALUE is non-deterministic (a uniform
-// double in [0,1) drawn per evaluation), so it cannot be compared to the oracle; instead, when parsing
-// succeeds, both backends must independently return a double in [0,1) for every document.
+// randResultProperty is the §5 `property` relation for a successful $rand projection: the backend must not
+// have failed, and every result "r" is a double in [0,1) (the kMinValue/kMaxValue contract). Asserted per
+// backend (the values are non-deterministic, so the two backends never match each other).
+func randResultProperty(t failer, label string, out findResult) {
+	if out.failed {
+		t.Errorf("%s: $rand projection unexpectedly failed (code=%d)", label, out.code)
+		return
+	}
+	for _, d := range out.docs {
+		assertRandResult(t, label, d)
+	}
+}
+
+// randTrial is the branching lowering of $rand's parse contract (differential-core.md §4.2: valid → property,
+// invalid → cross-backend error-code equality — a property of the Trial, which branches on the drawn input
+// and returns the appropriate Check). It seeds n empty {_id} docs, draws a $rand argument, and returns two
+// Checks over both pipeline shapes:
+//   - SBE ($project the value): a VALID arg → propertyProbe (each backend's results are doubles in [0,1) — the
+//     values are non-deterministic so they never match across backends); an INVALID arg → aggProbe ByteExact
+//     (both backends must fail with the same parse-error code; compareResults compares codes on dual failure).
+//   - Classic ($match $expr $lt 2.0): aggProbe ByteExact — a valid rand is always < 2.0 so it matches all and
+//     the projected {_id} stream is deterministic; an invalid arg yields error-code parity.
+//
+// Byte-for-byte with the former bespoke driver (chunk 2.6): same draws (ndocs → randarg), same SBE/classic
+// commands. The valid-SBE arm is re-expressed as a per-backend property (randResultProperty) — the verdict is
+// identical (a valid arg one backend rejects fails either way); only the assertion is framed per backend, as
+// the §5 `property` relation requires.
+func randTrial(t *rapid.T, coll string) ([]bson.Raw, []Check) {
+	ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+	corpus := make([]bson.Raw, ndocs)
+	for i := range corpus {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(int32(i)))
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		corpus[i] = raw
+	}
+	ra := rapid.SampledFrom(randArgs).Draw(t, "randarg")
+	expr := bD(bE("$rand", ra.arg))
+
+	// SBE shape: $project the value.
+	sbePipe := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
+	var sbe Check
+	if ra.valid {
+		sbe = propertyProbe(coll, sbePipe, randResultProperty)
+	} else {
+		sbe = aggProbe(coll, sbePipe, bsoncompare.ByteExact())
+	}
+
+	// Classic shape: $match $expr (always true for valid rand, since rand < 2.0); error parity otherwise.
+	classicPipe := bson.A{
+		bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{expr, 2.0})))))),
+		bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("_id", 1)))),
+	}
+	return corpus, []Check{sbe, aggProbe(coll, classicPipe, bsoncompare.ByteExact())}
+}
+
+// TestDiffRandRapid: $rand's PARSE contract must match the oracle byte-for-byte across both the SBE ($project)
+// and classic ($match $expr) shapes — empty object/array succeed, a non-empty object/array is 3040501, a
+// non-object/array is 10065. The VALUE is non-deterministic (a uniform double in [0,1) per evaluation), so on
+// success each backend is checked by the §5 `property` relation (randResultProperty), not cross-compared.
 func TestDiffRandRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
 	rapid.Check(t, func(t *rapid.T) {
-		clearColl(t, b, coll)
-		ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
-		docs := make([]bson.Raw, ndocs)
-		for i := range docs {
-			d := value.NewDocument()
-			d.Set("_id", value.Int32(int32(i)))
-			raw, err := d.ToRaw()
-			if err != nil {
-				panic(err)
-			}
-			docs[i] = raw
-		}
-		insertBoth(t, b, coll, docs)
-
-		ra := rapid.SampledFrom(randArgs).Draw(t, "randarg")
-		expr := bD(bE("$rand", ra.arg))
-
-		// SBE shape: $project the value.
-		pcmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
-		po := runAggregate(t, b.oracle, pcmd)
-		pm := runAggregate(t, b.moncko, pcmd)
-		if ra.valid {
-			if po.failed || pm.failed {
-				t.Errorf("$rand(%v) project: unexpected failure oracle=%v(%d) moncko=%v(%d)", ra.arg, po.failed, po.code, pm.failed, pm.code)
-			} else {
-				for _, d := range po.docs {
-					assertRandResult(t, "oracle", d)
-				}
-				for _, d := range pm.docs {
-					assertRandResult(t, "moncko", d)
-				}
-			}
-		} else {
-			compareResults(t, po, pm, bsoncompare.ByteExact()) // both must fail with the same parse-error code
-		}
-
-		// Classic shape: $match $expr (always true for valid rand, since rand < 2.0); error parity otherwise.
-		mcmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
-			bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{expr, 2.0})))))),
-			bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("_id", 1)))),
-		}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, mcmd), runAggregate(t, b.moncko, mcmd), bsoncompare.ByteExact())
+		runTrial(t, b, coll, randTrial)
 	})
 }
 
-// TestDiffRandNotFolded pins the entailed invariant that $rand is NOT constant-folded: evaluated over
-// many documents it yields more than one distinct value (a folded $rand would emit one shared value to
-// every document). Verified independently on each backend (the values are non-deterministic), and each
-// value lies in [0,1).
+// randNotFoldedProperty is the per-backend property pinning that $rand is NOT constant-folded: over many
+// documents it yields >1 distinct value (a folded $rand would emit one shared value), and each value is in
+// [0,1). Asserted per backend (the values are non-deterministic).
+func randNotFoldedProperty(t failer, label string, out findResult) {
+	if out.failed {
+		t.Errorf("%s: $rand projection failed (code=%d)", label, out.code)
+		return
+	}
+	seen := map[float64]bool{}
+	for _, d := range out.docs {
+		seen[assertRandResult(t, label, d)] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("%s: $rand produced %d distinct value(s) over %d docs — looks constant-folded", label, len(seen), len(out.docs))
+	}
+}
+
+// TestDiffRandNotFolded pins the entailed invariant that $rand is NOT constant-folded: evaluated over many
+// documents it yields more than one distinct value (a folded $rand would emit one shared value to every
+// document). A deterministic one-shot (no property generator) driven through the core: runSeq (which takes a
+// failer, so it runs under a plain *testing.T) seeds 50 docs and runs one propertyProbe whose per-backend
+// relation is randNotFoldedProperty — each backend checked independently, since the values never match.
 func TestDiffRandNotFolded(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	clearColl(t, b, coll)
 	const n = 50
-	docs := make([]bson.Raw, n)
-	for i := range docs {
+	corpus := make([]bson.Raw, n)
+	for i := range corpus {
 		d := value.NewDocument()
 		d.Set("_id", value.Int32(int32(i)))
 		raw, err := d.ToRaw()
 		if err != nil {
 			t.Fatal(err)
 		}
-		docs[i] = raw
+		corpus[i] = raw
 	}
-	insertBoth(t, b, coll, docs)
-	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", bD(bE("$rand", bD()))))))}), bE("cursor", bD()))
-	for _, who := range []struct {
-		name string
-		c    *mongo.Client
-	}{{"oracle", b.oracle}, {"moncko", b.moncko}} {
-		res := runAggregate(t, who.c, cmd)
-		if res.failed {
-			t.Fatalf("%s: $rand project failed code=%d", who.name, res.code)
-		}
-		seen := map[float64]bool{}
-		for _, d := range res.docs {
-			seen[assertRandResult(t, who.name, d)] = true
-		}
-		if len(seen) < 2 {
-			t.Errorf("%s: $rand produced %d distinct value(s) over %d docs — looks constant-folded", who.name, len(seen), n)
-		}
-	}
+	pipe := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$rand", bD()))))))}
+	runSeq(t, b, coll, corpus, []Check{propertyProbe(coll, pipe, randNotFoldedProperty)})
 }

@@ -59,8 +59,10 @@ func runTrial(t *rapid.T, b *backends, coll string, trial Trial) {
 
 // runSeq is the single driver for both the symmetric (Trial) and carried-state (Seq) cases: clear the
 // reused collection, seed the corpus on both backends, then thread two per-backend states through the
-// steps. A non-stateful Trial is the case where every step's advance ignores state.
-func runSeq(t *rapid.T, b *backends, coll string, corpus []bson.Raw, steps []Check) {
+// steps. A non-stateful Trial is the case where every step's advance ignores state. It takes a failer (not
+// *rapid.T) so a deterministic one-shot check (no property generator — e.g. the $rand not-folded test) can
+// reuse it with a plain *testing.T; runTrial supplies the *rapid.T for the property-generated case.
+func runSeq(t failer, b *backends, coll string, corpus []bson.Raw, steps []Check) {
 	t.Helper()
 	clearColl(t, b, coll)
 	if len(corpus) > 0 {
