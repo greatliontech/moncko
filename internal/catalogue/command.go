@@ -48,7 +48,7 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("update"),
 		commandAtom("delete", commandErrorCode("unknown top-level field")),
 		commandAtom("findandmodify"),
-		commandAtom("bulkwrite"),
+		commandAtom("bulkwrite", commandFailLoud("bulkWrite", "recognized command")),
 
 		// DDL
 		commandAtom("create", createReply(), commandErrorCode("unknown top-level field")),
@@ -59,8 +59,8 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("renamecollection", renameReply()),
 		commandAtom("collmod", commandFailLoud("collMod", "recognized collection command")),
 		commandAtom("converttocapped", commandFailLoud("convertToCapped", "recognized collection command")),
-		commandAtom("reindex"),
-		commandAtom("compact"),
+		commandAtom("reindex", commandFailLoud("reIndex", "recognized collection command")),
+		commandAtom("compact", commandFailLoud("compact", "recognized collection command")),
 
 		// diagnostic / admin
 		commandAtom("serverstatus", commandFailLoud("serverStatus", "recognized command")),
@@ -69,7 +69,7 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("listdatabases", listDatabasesOutcome()),
 		commandAtom("dbstats", commandFailLoud("dbStats", "recognized command")),
 		commandAtom("collstats", commandFailLoud("collStats", "recognized command")),
-		commandAtom("datasize"),
+		commandAtom("datasize", commandFailLoud("dataSize", "recognized command")),
 		commandAtom("explain", commandFailLoud("explain", "find command")),
 		commandAtom("getparameter", commandFailLoud("getParameter", "recognized admin command")),
 		commandAtom("getlog", commandFailLoud("getLog", "recognized admin command")),
@@ -78,16 +78,16 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("validate", commandFailLoud("validate", "recognized command")),
 
 		// sessions
-		commandAtom("killsessions"),
-		commandAtom("killallsessions"),
-		commandAtom("refreshsessions"),
+		commandAtom("killsessions", commandFailLoud("killSessions", "recognized command")),
+		commandAtom("killallsessions", commandFailLoud("killAllSessions", "recognized admin command")),
+		commandAtom("refreshsessions", commandFailLoud("refreshSessions", "recognized command")),
 
 		// external-engine (JavaScript runtime / Atlas search)
 		commandAtom("mapreduce", commandFailLoud("mapReduce", "javascript runtime")),
-		commandAtom("createsearchindexes"),
-		commandAtom("dropsearchindex"),
-		commandAtom("updatesearchindex"),
-		commandAtom("listsearchindexes"),
+		commandAtom("createsearchindexes", commandBothReject("createSearchIndexes", "atlas search command")),
+		commandAtom("dropsearchindex", commandBothReject("dropSearchIndex", "atlas search command")),
+		commandAtom("updatesearchindex", commandBothReject("updateSearchIndex", "atlas search command")),
+		commandAtom("listsearchindexes", commandBothReject("listSearchIndexes", "atlas search command")),
 	}
 }
 
@@ -180,6 +180,13 @@ func commandFailLoud(display, region string) surface.Guarantee {
 // distinct from the parse-time/eval-time failLoud rows in catalogue.go / expr.go.
 func failLoudRow(family surface.Family, name, region string) surface.Guarantee {
 	return surface.RowAt(surface.EvidenceFailLoud, surface.Atom{Family: family, Name: name}, region, surface.CompareOracleOKMonckoUnsupported, surface.PlacementCommandError)
+}
+
+// commandBothReject is a recognized command's both-reject row (EvidenceBothReject at command-error
+// placement): the oracle rejects the command with its own code and moncko loud-fails (115). Keyed by the
+// command's DISPLAY name; distinct from the parse-time bothReject rows for internal expr/query operators.
+func commandBothReject(display, region string) surface.Guarantee {
+	return surface.RowAt(surface.EvidenceBothReject, surface.Atom{Family: surface.FamilyCommand, Name: display}, region, surface.CompareBothReject, surface.PlacementCommandError)
 }
 
 // --- option declarations (the single source the field set, unsupported list, and option rows derive from) ---

@@ -485,16 +485,18 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Compare:     []Compare{CompareByteExact},
 		Placement:   []Placement{PlacementCursorReply},
 	},
-	// EvidenceBothReject attributes recognized-but-unimplemented operators that a client cannot meaningfully
-	// invoke (internal-only, e.g. $_internalSortKey): the oracle rejects them with its own code and moncko
-	// loud-fails (Unimplemented). The differential verifies BOTH reject (neither silently succeeds), pinning
-	// moncko's loud code; the oracle's code is intentionally not matched (CompareBothReject).
+	// EvidenceBothReject attributes recognized-but-unimplemented atoms the oracle ALSO rejects (with its own
+	// code) while moncko loud-fails (Unimplemented): the differential verifies BOTH reject (neither silently
+	// succeeds), pinning moncko's loud code; the oracle's code is intentionally not matched (CompareBothReject).
+	// Placement spans parseTime (internal expr/query operators rejected during parsing, e.g. $_internalSortKey)
+	// and commandError (recognized commands the oracle rejects, e.g. the Atlas-only search-index commands) —
+	// the test treats them identically (both reject), so it is one runner permitting a placement set.
 	EvidenceBothReject: {
 		Name:        EvidenceBothReject,
 		Expectation: ExpectationFailLoud,
 		Oracle:      OracleStandaloneRejects,
 		Compare:     []Compare{CompareBothReject},
-		Placement:   []Placement{PlacementParseTime},
+		Placement:   []Placement{PlacementParseTime, PlacementCommandError},
 	},
 }
 

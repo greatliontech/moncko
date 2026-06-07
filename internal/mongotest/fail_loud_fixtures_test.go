@@ -325,12 +325,42 @@ var bothRejectQueryFixtures = []failLoudCommandFixture{
 	flQueryPathless("$_internalPath", "internal operator", "f"),
 }
 
+// failLoudCommandUnimplFixtures attribute the recognized-but-unimplemented COMMANDS mongod implements (the
+// oracle runs them while moncko's stub loud-fails 115) — the EvidenceFailLoud contract at command-error
+// placement. Each sends the command minimally over the seeded collection; oracle posture probed
+// (docs/issues/catalogue-surface-totality.md). bulkWrite/killAllSessions run on the admin db.
+var failLoudCommandUnimplFixtures = []failLoudCommandFixture{
+	{name: "bulkWrite", db: "admin", cmd: func(coll string) bson.D {
+		return bD(bE("bulkWrite", int32(1)), bE("ops", bson.A{bD(bE("insert", int32(0)), bE("document", bD(bE("x", int32(1)))))}), bE("nsInfo", bson.A{bD(bE("ns", "d."+coll))}))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "bulkWrite", "recognized command"}}},
+	{name: "compact", cmd: func(coll string) bson.D { return bD(bE("compact", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "compact", "recognized collection command"}}},
+	{name: "reIndex", cmd: func(coll string) bson.D { return bD(bE("reIndex", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "reIndex", "recognized collection command"}}},
+	{name: "dataSize", cmd: func(coll string) bson.D { return bD(bE("dataSize", "d."+coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "dataSize", "recognized command"}}},
+	{name: "killSessions", cmd: func(string) bson.D { return bD(bE("killSessions", bson.A{})) }, evidence: []surfaceRef{{surface.FamilyCommand, "killSessions", "recognized command"}}},
+	{name: "killAllSessions", db: "admin", cmd: func(string) bson.D { return bD(bE("killAllSessions", bson.A{})) }, evidence: []surfaceRef{{surface.FamilyCommand, "killAllSessions", "recognized admin command"}}},
+	{name: "refreshSessions", cmd: func(string) bson.D { return bD(bE("refreshSessions", bson.A{})) }, evidence: []surfaceRef{{surface.FamilyCommand, "refreshSessions", "recognized command"}}},
+}
+
+// bothRejectCommandFixtures attribute the Atlas-only search-index commands: mongod recognizes them but
+// rejects on a standalone (code 31082), and moncko loud-fails (115) — both reject, moncko's code pinned.
+var bothRejectCommandFixtures = []failLoudCommandFixture{
+	{name: "createSearchIndexes", cmd: func(coll string) bson.D {
+		return bD(bE("createSearchIndexes", coll), bE("indexes", bson.A{bD(bE("definition", bD(bE("mappings", bD(bE("dynamic", true))))))}))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "createSearchIndexes", "atlas search command"}}},
+	{name: "dropSearchIndex", cmd: func(coll string) bson.D { return bD(bE("dropSearchIndex", coll), bE("name", "x")) }, evidence: []surfaceRef{{surface.FamilyCommand, "dropSearchIndex", "atlas search command"}}},
+	{name: "updateSearchIndex", cmd: func(coll string) bson.D {
+		return bD(bE("updateSearchIndex", coll), bE("name", "x"), bE("definition", bD(bE("mappings", bD(bE("dynamic", true))))))
+	}, evidence: []surfaceRef{{surface.FamilyCommand, "updateSearchIndex", "atlas search command"}}},
+	{name: "listSearchIndexes", cmd: func(coll string) bson.D { return bD(bE("listSearchIndexes", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "listSearchIndexes", "atlas search command"}}},
+}
+
 // bothRejectPayloadsBySurface maps each EvidenceBothReject row to its invocation payload (shared by the
 // hermetic checker and the conformance executor, like failLoudPayloadsBySurface).
 func bothRejectPayloadsBySurface() map[string][]failLoudPayload {
 	m := map[string][]failLoudPayload{}
 	addCommandPayloads(m, bothRejectExprFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, bothRejectQueryFixtures, failLoudSetupSeed)
+	addCommandPayloads(m, bothRejectCommandFixtures, failLoudSetupSeed)
 	return m
 }
 
@@ -402,6 +432,7 @@ func failLoudPayloadsBySurface() map[string][]failLoudPayload {
 	addCommandPayloads(m, failLoudQuerySeedFixtures, failLoudSetupSeed)
 	addCommandPayloads(m, failLoudQueryGeoIndexFixtures, failLoudSetupGeoIndex)
 	addCommandPayloads(m, failLoudQueryTextFixtures, failLoudSetupTextIndex)
+	addCommandPayloads(m, failLoudCommandUnimplFixtures, failLoudSetupSeed)
 	addExprPayloads(m, failLoudDecimalMathFixtures)
 	return m
 }
