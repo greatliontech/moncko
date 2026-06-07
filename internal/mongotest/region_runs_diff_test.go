@@ -124,24 +124,14 @@ func TestDiffRegions(t *testing.T) {
 				if ndocs == 0 {
 					ndocs = 8
 				}
-				lo := 1
-				if g.emptyOK {
-					lo = 0 // exercise the empty-collection case (e.g. regex constant-pattern precompile)
-				}
 				t.Run(run.label, func(t *testing.T) {
 					rapid.Check(t, func(t *rapid.T) {
-						clearColl(t, b, coll)
-						n := rapid.IntRange(lo, ndocs).Draw(t, "ndocs")
-						docs := make([]bson.Raw, n)
-						for i := range docs {
-							docs[i] = g.genDoc(t, i)
-						}
-						if n > 0 {
-							insertBoth(t, b, coll, docs)
-						}
-						pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", g.genSpec(t)))}
-						cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-						compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), spec)
+						// The independent single-probe lowering (differential-core.md §6 class i): seed the
+						// genDoc corpus, then one [$sort,$project] aggregate compared by the spine's spec. The
+						// typed core (runTrial+projectTrial) reproduces this driver's prior inline body — same
+						// draws, same commands, same compare; clearColl issues no rapid draw, so it commutes
+						// with the pure corpus/spec draws and the byte-for-byte parity holds (chunk 2.2).
+						runTrial(t, b, coll, projectTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec, spec))
 					})
 				})
 			}
