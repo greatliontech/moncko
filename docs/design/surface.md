@@ -138,7 +138,10 @@ attributed guarantee row, so none is left **bare** (declared + dispatched, but u
 panic. An atom's row is one of:
 
 - **Region rows** (§3.1) — an atom whose guarantee varies by **operand kind** (the math/array/string/date/…
-  expressions, the comparison/boolean ops) carries a layered `Partition` of per-region generator+compare rows.
+  expressions) carries a layered `Partition` of per-region generator+compare rows; the **total** operators —
+  comparison (`$eq`…`$cmp`) and boolean (`$and/$or/$not`), uniformly byteExact over the full BSON type-order
+  with no kind to partition — are the degenerate case, a single "any type" region whose generator is a
+  cross-type operand matrix.
 - **Differential-covered rows** — an atom with **no operand-kind to partition** — its result kind is a
   sub-expression's (the expr combinators `$cond`/`$switch`/…), or it is a matcher (the query operators), a
   command, or a pipeline stage whose output is exercised whole — carries a single row on an *evidence-mapped*

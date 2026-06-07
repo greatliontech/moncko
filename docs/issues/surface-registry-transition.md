@@ -401,7 +401,7 @@ parse-contract + `[0,1)` range, not value parity — no `EvidenceExprParity` row
 
 Three **§11.5 end-state** items remain, each its own issue and **ordered** (this issue stays open until all
 land): (1) **author the last bare expr ops** — comparison (`$eq`…`$cmp`) + boolean (`$and/$or/$not`) as
-single-region parity families (`comparison-boolean-control-regions.md`; control/`$expr` stay tree-covered);
+single-region parity families (**landed**; control/`$expr` stay tree-covered, attributed via `EvidenceExprTree`);
 (2) the **single generic spine-driven driver** collapsing the now-complete per-family set into one driver + a
 `region→generator` registry (`generic-region-driver.md`); (3) the **per-outcome region tightening**
 (success/error/null as distinct regions via a new `exprEvalError` runner — the §3.1-faithful encoding the thin
