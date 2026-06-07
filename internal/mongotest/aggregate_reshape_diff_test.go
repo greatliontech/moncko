@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/value"
@@ -76,7 +77,7 @@ func TestDiffAggregateRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 		cmd := bD(bE("aggregate", coll), bE("pipeline", genPipeline(t)), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
 	})
 }
 
@@ -97,7 +98,7 @@ func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee,
 	cmd := bD(bE("aggregate", coll), bE("pipeline", payload.pipeline), bE("cursor", bD()))
 	oracle := runAggregate(t, b.oracle, cmd)
 	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 	if !oracle.failed || !moncko.failed {
 		t.Fatalf("%s succeeded; expected both backends to reject (oracle failed=%v moncko failed=%v)", payload.label, oracle.failed, moncko.failed)
 	}
@@ -141,7 +142,7 @@ func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
 			cmd := bD(bE("aggregate", coll), bE("pipeline", c.pipeline), bE("cursor", bD()))
 			oracle := runAggregate(t, b.oracle, cmd)
 			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, byteExactSpec())
+			compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 			for _, res := range []struct {
 				backend string
 				got     findResult
@@ -169,7 +170,7 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	filter := bD(bE("$expr", noMatchSwitch))
 	oracleFind := runFind(t, b.oracle, coll, filter)
 	monckoFind := runFind(t, b.moncko, coll, filter)
-	compareResults(t, oracleFind, monckoFind, byteExactSpec())
+	compareResults(t, oracleFind, monckoFind, bsoncompare.ByteExact())
 	for _, res := range []struct {
 		backend string
 		got     findResult
@@ -207,7 +208,7 @@ func TestDiffMetaAlwaysMissingProject(t *testing.T) {
 			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 				bD(bE("$project", bD(bE("_id", int32(0)), bE("m", bD(bE("$meta", name)))))),
 			}), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
 		})
 	}
 }
@@ -226,7 +227,7 @@ func runMetaParseErrorPayload(t *testing.T, b *backends, coll string, row surfac
 	}), bE("cursor", bD()))
 	oracle := runAggregate(t, b.oracle, cmd)
 	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 	for _, res := range []struct {
 		backend string
 		got     findResult
@@ -715,7 +716,7 @@ func TestDiffAddFieldsRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic order for a clean length/zip compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
 	})
 }
 
@@ -831,7 +832,7 @@ func TestDiffProjectRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), reshape}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
 	})
 }
 
@@ -893,7 +894,7 @@ func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectFastPathOutputStaysRawAcrossStages pins that a pure raw inclusion projection returns
@@ -945,7 +946,7 @@ func TestDiffProjectFastPathOutputStaysRawAcrossStages(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectMaterializedStateSurvivesAggregateStages pins that document-preserving aggregate
@@ -1005,7 +1006,7 @@ func TestDiffProjectMaterializedStateSurvivesAggregateStages(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectMaterializedStateSurvivesUnwind pins that $unwind stays on the Document stream: if it
@@ -1064,7 +1065,7 @@ func TestDiffProjectMaterializedStateSurvivesUnwind(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectMaterializedStateSurvivesRedact pins that a pass-through $redact keeps the Document
@@ -1123,7 +1124,7 @@ func TestDiffProjectMaterializedStateSurvivesRedact(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectMaterializedStateSurvivesSample pins that $sample keeps surviving documents on the
@@ -1182,7 +1183,7 @@ func TestDiffProjectMaterializedStateSurvivesSample(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectMaterializedStateSurvivesStageBoundaries pins the aggregate foundation: supported
@@ -1299,7 +1300,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 			}), bE("cursor", bD()))
 			oracle := runAggregate(t, b.oracle, cmd)
 			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, logicalSpec())
+			compareResults(t, oracle, moncko, bsoncompare.Logical())
 			checkNoBX(t, oracle)
 			checkNoBX(t, moncko)
 		})
@@ -1315,7 +1316,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 		}), bE("cursor", bD()))
 		oracle := runAggregate(t, b.oracle, cmd)
 		moncko := runAggregate(t, b.moncko, cmd)
-		compareResults(t, oracle, moncko, logicalSpec())
+		compareResults(t, oracle, moncko, bsoncompare.Logical())
 		checkFacetNoBX(t, oracle)
 		checkFacetNoBX(t, moncko)
 	})
@@ -1364,7 +1365,7 @@ func TestDiffFacetBranchIsolation(t *testing.T) {
 	)))}), bE("cursor", bD()))
 	oracle := runAggregate(t, b.oracle, cmd)
 	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, logicalSpec())
+	compareResults(t, oracle, moncko, bsoncompare.Logical())
 	for _, res := range []struct {
 		backend string
 		got     findResult
@@ -1444,7 +1445,7 @@ func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
 
 // TestDiffProjectRawStateAcrossStageBoundaries audits the raw-backed side of the same stage-boundary
@@ -1522,7 +1523,7 @@ func TestDiffProjectRawStateAcrossStageBoundaries(t *testing.T) {
 				c.stage,
 				bD(bE("$unset", c.unset)),
 			}), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), logicalSpec())
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
 		})
 	}
 }
@@ -1577,5 +1578,5 @@ func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T
 			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
 		}
 	}
-	compareResults(t, oracle, moncko, byteExactSpec())
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }

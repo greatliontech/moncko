@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -233,7 +234,7 @@ func compareFAM(t failer, oracle, moncko famOutcome) {
 	od, ok1 := oracle.value.DocumentOK()
 	md, ok2 := moncko.value.DocumentOK()
 	if ok1 && ok2 {
-		if !docsEqualBySpec(bson.Raw(od), bson.Raw(md), logicalSpec()) {
+		if !bsoncompare.DocsEqual(bson.Raw(od), bson.Raw(md), bsoncompare.Logical()) {
 			t.Errorf("findAndModify value differs:\n oracle: %s\n moncko: %s", bson.Raw(od).String(), bson.Raw(md).String())
 		}
 	} else if !rawValueEqual(oracle.value, moncko.value) {
@@ -286,7 +287,7 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 				cmd = append(cmd, bE("new", true))
 			}
 			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, logicalSpec(constructedDocPathsFromFindAndModify(cmd)...))
+			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, bsoncompare.Logical(constructedDocPathsFromFindAndModify(cmd)...))
 		})
 	})
 }
@@ -324,7 +325,7 @@ func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
 				cmd = append(cmd, bE("new", true))
 			}
 			compareFAM(t, runFindAndModify(t, b.oracle, cmd), runFindAndModify(t, b.moncko, cmd))
-			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, logicalSpec(constructedDocPathsFromFindAndModify(cmd)...))
+			compareMutationPostStateByID(t, "post-findAndModify", b, coll, docs, bsoncompare.Logical(constructedDocPathsFromFindAndModify(cmd)...))
 		})
 	})
 }
@@ -335,7 +336,7 @@ func TestDiffFindAndModifyPipelineRapid(t *testing.T) {
 // corpus mixes array fields (the operable case), non-array fields (TypeMismatch/BadValue parity), and
 // missing fields ($push/$addToSet create, $pop/$pullAll no-op). Small overlapping int/double/string
 // elements exercise $addToSet/$pullAll value-equality (int 1 == double 1.0). The result is compared
-// array-order-sensitively (logicalSpec()), pinning append/remove order. $pull, $bit, and the
+// array-order-sensitively (bsoncompare.Logical()), pinning append/remove order. $pull, $bit, and the
 // $push $slice/$sort/$position modifiers are deferred (loud-unimplemented).
 
 func genArrayElem(t *rapid.T) any {

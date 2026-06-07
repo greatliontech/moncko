@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -206,7 +207,7 @@ func genMathDoc(t *rapid.T, id int) bson.Raw {
 }
 
 // genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
-// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with logicalSpec().
+// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with bsoncompare.Logical().
 func genMathSpecExact(t *rapid.T) bson.D {
 	op := rapid.SampledFrom(exprExactMathOps).Draw(t, "meop")
 	return bD(bE("r", bD(bE(op, "$n"))))
@@ -1005,7 +1006,7 @@ func TestDiffFindSortArrayRapid(t *testing.T) {
 		sortD := genSortSpec(t)
 		of := runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortD))
 		mf := runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortD))
-		compareResults(t, of, mf, byteExactSpec())
+		compareResults(t, of, mf, bsoncompare.ByteExact())
 	})
 }
 
@@ -1033,11 +1034,11 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	compareResults(t,
 		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
 		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
-		byteExactSpec(),
+		bsoncompare.ByteExact(),
 	)
 
 	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", sortAB))}), bE("cursor", bD()))
-	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), byteExactSpec())
+	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), bsoncompare.ByteExact())
 	fam := bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", sortAB), bE("remove", true))
 	compareFAM(t, runFindAndModify(t, b.oracle, fam), runFindAndModify(t, b.moncko, fam))
 
@@ -1051,7 +1052,7 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	compareResults(t,
 		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
 		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
-		byteExactSpec(),
+		bsoncompare.ByteExact(),
 	)
 
 }

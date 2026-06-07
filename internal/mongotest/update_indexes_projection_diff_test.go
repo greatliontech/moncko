@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -484,7 +485,7 @@ func seedArrayFilterCompare(t failer, b *backends, coll string, docs []bson.Raw,
 	updates := bson.A{stmt}
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), logicalSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.Logical())
 }
 
 // TestDiffUpdateArrayFilterRapid: random $[<id>] updates with array filters must agree with the oracle
@@ -670,7 +671,7 @@ func compareListIndexes(t failer, b *backends, coll string) {
 			t.Errorf("listIndexes: index %q present on oracle, absent on moncko", name)
 			continue
 		}
-		if !docsEqualBySpec(od, md, logicalSpec()) {
+		if !bsoncompare.DocsEqual(od, md, bsoncompare.Logical()) {
 			t.Errorf("listIndexes spec %q differs:\n oracle: %s\n moncko: %s", name, od.String(), md.String())
 		}
 	}
@@ -759,7 +760,7 @@ func TestDiffIndexes(t *testing.T) {
 		resetIndexes(t, b, coll)
 		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs))
 		compareListIndexes(t, b, coll)
-		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs)) // re-create → no-op note
 		compareDropIndexes(t, b, coll, sc.drop)
 		compareListIndexes(t, b, coll)
@@ -822,7 +823,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
 	compareListIndexes(t, b, coll) // echoes unique:true
 	compareInsertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2)), uDoc(2, int32(1))})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 
 	// 2. cross-type collision: 1 (int) and 1.0 (double) are the same key.
 	reset()
@@ -855,7 +856,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2))})
 	upd := bson.A{bD(bE("q", bD(bE("_id", int32(1)))), bE("u", bD(bE("$set", bD(bE("u", int32(1)))))), bE("multi", false), bE("upsert", false))}
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 
 	abArr := func(id int, a, bv any) bson.Raw {
 		return docWithID(id, bE("a", a), bE("bv", bv))
@@ -968,7 +969,7 @@ func TestDiffHint(t *testing.T) {
 	setup()
 	for _, h := range append(append([]any{}, valid...), invalid...) {
 		opt := options.Find().SetSort(bD(bE("_id", int32(1)))).SetHint(h)
-		compareResults(t, runFind(t, b.oracle, coll, bD(), opt), runFind(t, b.moncko, coll, bD(), opt), byteExactSpec())
+		compareResults(t, runFind(t, b.oracle, coll, bD(), opt), runFind(t, b.moncko, coll, bD(), opt), bsoncompare.ByteExact())
 	}
 
 	// update / delete — the per-statement write-error placement (one valid, one bad hint each).
@@ -993,7 +994,7 @@ func TestDiffHint(t *testing.T) {
 	h := "a_1"
 	cmpCode("count hint", bD(bE("count", coll), bE("query", bD()), bE("hint", h)))
 	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h))
-	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), byteExactSpec())
+	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), bsoncompare.ByteExact())
 	cmpCode("findAndModify hint", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h)))
 }
 
@@ -1062,7 +1063,7 @@ func TestDiffFindProjectionRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 		opts := options.Find().SetProjection(genFindProjSpec(t)).SetSort(bson.D{{Key: "_id", Value: 1}})
-		compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), logicalSpec())
+		compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), bsoncompare.Logical())
 	})
 }
 
@@ -1085,7 +1086,7 @@ func TestDiffFindProjectionMetaTypeRules(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			opts := options.Find().SetProjection(c.proj).SetSort(bson.D{{Key: "_id", Value: 1}})
-			compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), logicalSpec())
+			compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), bsoncompare.Logical())
 		})
 	}
 }
@@ -1190,7 +1191,7 @@ func TestDiffGroupSetMergeRapid(t *testing.T) {
 		setCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("st", bD(bE("$addToSet", "$v"))))))}), bE("cursor", bD()))
 		compareGroupSet(t, b, setCmd, "st")
 		mergeCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("mo", bD(bE("$mergeObjects", "$d")))))), byID}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd), logicalSpec())
+		compareResults(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd), bsoncompare.Logical())
 	})
 }
 
@@ -1424,7 +1425,7 @@ func TestDiffDateTZRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
 	})
 }
 
@@ -1548,7 +1549,7 @@ func TestDiffDateFromPartsTZRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$dateFromParts", fields))))))}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
 	})
 }
 
@@ -1632,7 +1633,7 @@ func TestDiffDateConstNullFold(t *testing.T) {
 	for i, expr := range cases {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), byteExactSpec())
+			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
 		})
 	}
 }
@@ -1842,7 +1843,7 @@ func TestDiffRandRapid(t *testing.T) {
 				}
 			}
 		} else {
-			compareResults(t, po, pm, byteExactSpec()) // both must fail with the same parse-error code
+			compareResults(t, po, pm, bsoncompare.ByteExact()) // both must fail with the same parse-error code
 		}
 
 		// Classic shape: $match $expr (always true for valid rand, since rand < 2.0); error parity otherwise.
@@ -1850,7 +1851,7 @@ func TestDiffRandRapid(t *testing.T) {
 			bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{expr, 2.0})))))),
 			bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("_id", 1)))),
 		}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, mcmd), runAggregate(t, b.moncko, mcmd), byteExactSpec())
+		compareResults(t, runAggregate(t, b.oracle, mcmd), runAggregate(t, b.moncko, mcmd), bsoncompare.ByteExact())
 	})
 }
 

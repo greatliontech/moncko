@@ -5,6 +5,7 @@ package mongotest
 import (
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -59,7 +60,7 @@ func TestDiffPartialIndexes(t *testing.T) {
 		uDoc(2, int32(7)), uDoc(3, int32(7)), // non-matching duplicate → both allowed
 		uDoc(4, "y"), uDoc(5, int32(7)), // mixed → allowed
 	})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 
 	// 3. a missing field does not match {$type:"string"} → not indexed → many allowed.
 	reset()
@@ -87,7 +88,7 @@ func TestDiffPartialIndexes(t *testing.T) {
 	}
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, setStmt("taken")), runUpdate(t, b.moncko, coll, setStmt("taken")))   // int→"taken" collides
 	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, setStmt(int32(2))), runUpdate(t, b.moncko, coll, setStmt(int32(2)))) // int→int: not indexed, fine
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 
 	// 6. filter field distinct from the key field — isolates BOTH sides of the membership gate, which a
 	//    key==filter index cannot (there a non-matching doc always differs in the key value too):
@@ -111,7 +112,7 @@ func TestDiffPartialIndexes(t *testing.T) {
 		docWithID(4, bE("k", int32(3)), bE("flag", int32(99))), // non-matching → not indexed
 		docWithID(5, bE("k", int32(3)), bE("flag", "w")),       // matching; only same-key stored (_id 4) is non-matching → allowed (stored gate)
 	})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
 
 	// 7. depth boundary: createIndexes accept/reject must match the oracle exactly across the
 	//    internalPartialFilterExpressionMaxDepth cap (the leaf {a:1} is a permitted operator, so only

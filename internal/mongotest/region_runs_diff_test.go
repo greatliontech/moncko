@@ -5,6 +5,7 @@ package mongotest
 import (
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/surface"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
@@ -79,18 +80,18 @@ func regionByName(p surface.Partition, name string) (surface.Region, bool) {
 
 // compareSpecForRegion derives the differential compare from the region's spine compare strength. The three
 // strengths every declared region uses; an unhandled one is a spine/driver mismatch and fails loudly.
-func compareSpecForRegion(t *testing.T, r surface.Region) compareSpec {
+func compareSpecForRegion(t *testing.T, r surface.Region) bsoncompare.Spec {
 	t.Helper()
 	switch r.Compare {
 	case surface.CompareLogicalOrdered:
-		return logicalSpec()
+		return bsoncompare.Logical()
 	case surface.CompareByteExact:
-		return byteExactSpec()
+		return bsoncompare.ByteExact()
 	case surface.CompareBoundedDoubleApprox:
-		return boundedDoubleApproxSpec("r")
+		return bsoncompare.BoundedDouble("r")
 	default:
 		t.Fatalf("region %q: unsupported compare %q", r.Name, r.Compare)
-		return compareSpec{}
+		return bsoncompare.Spec{}
 	}
 }
 

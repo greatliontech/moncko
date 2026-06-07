@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -576,7 +577,7 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 			mfind := runFind(t, b.moncko, coll, bD(), byID)
 			assertDocs(c.name, "oracle", ofind, c.wantDocs)
 			assertDocs(c.name, "moncko", mfind, c.wantDocs)
-			compareResults(t, ofind, mfind, byteExactSpec())
+			compareResults(t, ofind, mfind, bsoncompare.ByteExact())
 		})
 	}
 }

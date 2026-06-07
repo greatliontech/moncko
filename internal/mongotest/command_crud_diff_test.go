@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -132,7 +133,7 @@ func TestDiffInsertRapid(t *testing.T) {
 		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
 		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
 		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
-		compareFindAllByID(t, b, coll, byteExactSpec())
+		compareFindAllByID(t, b, coll, bsoncompare.ByteExact())
 	})
 }
 
@@ -173,7 +174,7 @@ func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, de
 	t.Helper()
 	withSeededColl(t, b, coll, docs, func() {
 		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
-		compareFindAllByID(t, b, coll, byteExactSpec())
+		compareFindAllByID(t, b, coll, bsoncompare.ByteExact())
 	})
 }
 
@@ -311,7 +312,7 @@ func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee
 	defer dropColl(b, coll)
 	setupCollState(t, b, coll, dropCommandReplyCollState(t, payload))
 	compareDropCommandReply(t, b, payload.label, coll)
-	compareResults(t, runFind(t, b.oracle, coll, bson.D{}), runFind(t, b.moncko, coll, bson.D{}), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, coll, bson.D{}), runFind(t, b.moncko, coll, bson.D{}), bsoncompare.ByteExact())
 }
 
 func dropCommandReplyCollState(t *testing.T, payload dropCommandReplyPayload) collState {
@@ -388,9 +389,9 @@ func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context
 	if ook && !bytes.Equal(o, m) {
 		t.Errorf("%s reply differs: oracle=%s moncko=%s", payload.label, o.String(), m.String())
 	}
-	compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), byteExactSpec())
+	compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), bsoncompare.ByteExact())
 	if !payload.state.sameNS {
-		compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), byteExactSpec())
+		compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), bsoncompare.ByteExact())
 	}
 }
 
@@ -688,6 +689,6 @@ func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, fi
 		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
 		// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
 		// order (testing.md §5); values and array order are still exact.
-		compareMutationPostStateByID(t, "post-update", b, coll, docs, logicalSpec(constructedDocPathsFromUpdate(u)...))
+		compareMutationPostStateByID(t, "post-update", b, coll, docs, bsoncompare.Logical(constructedDocPathsFromUpdate(u)...))
 	})
 }
