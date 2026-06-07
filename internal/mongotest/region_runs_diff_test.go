@@ -60,6 +60,10 @@ func regionRunGens() []regionRunGen {
 		{family: "ts", label: "timestamp", ndocs: 6, genDoc: genTsDoc, genSpec: genTsSpec},
 		{family: "comparisonBoolean", label: "comparison", ndocs: 8, genDoc: genComparisonDoc, genSpec: genComparisonSpec},
 		{family: "comparisonBoolean", label: "boolean", ndocs: 8, genDoc: genBooleanDoc, genSpec: genBooleanSpec},
+		{family: "dateValue", label: "dateToParts", ndocs: 6, genDoc: genDateToPartsDoc, genSpec: genDateToPartsSpec},
+		{family: "dateValue", label: "dateMath", ndocs: 1, genDoc: genDateMathDoc, genSpec: genDateMathSpec},
+		{family: "dateFromParts", label: "date", ndocs: 1, genDoc: genDateFromPartsDoc, genSpec: genDateFromPartsSpec},
+		{family: "dateToString", label: "date", ndocs: 1, genDoc: genDateToStringDoc, genSpec: genDateToStringSpec},
 	}
 }
 

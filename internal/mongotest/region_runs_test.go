@@ -225,6 +225,31 @@ func regionFamilies() []regionFamilySpec {
 				{label: "boolean", atom: "$and", region: "any type", ops: []string{"$and", "$or", "$not"}},
 			},
 		},
+		{
+			name:     "dateValue",
+			parts:    catalogue.DateValuePartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "dateToParts", atom: "$dateToParts", region: "date", ops: []string{"$dateToParts"}},
+				{label: "dateMath", atom: "$dateAdd", region: "date", ops: []string{"$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc"}},
+			},
+		},
+		{
+			name:     "dateFromParts",
+			parts:    catalogue.DateFromPartsPartitions(),
+			coverage: genNumericKindsOperand,
+			runs: []regionRunMeta{
+				{label: "date", atom: "$dateFromParts", region: "date", ops: []string{"$dateFromParts"}},
+			},
+		},
+		{
+			name:     "dateToString",
+			parts:    catalogue.DateToStringPartitions(),
+			coverage: genDateToStringOperand,
+			runs: []regionRunMeta{
+				{label: "date", atom: "$dateToString", region: "date", ops: []string{"$dateToString"}},
+			},
+		},
 	}
 }
 

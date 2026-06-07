@@ -273,7 +273,6 @@ func surfaceEvidence() map[string][]string {
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
 	addAllRegionEvidence(m)
-	addDateRegionEvidence(m)
 	addHashedRegionEvidence(m)
 	addConvertRegionEvidence(m)
 	addExprTreeRegionEvidence(m)
