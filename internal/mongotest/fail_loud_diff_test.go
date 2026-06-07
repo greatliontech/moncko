@@ -27,36 +27,22 @@ func assertOracleOKMonckoUnsupportedOnDB(t *testing.T, b *backends, db, label st
 	}
 }
 
-// assertBothRejectOnDB pins the EvidenceBothReject contract: BOTH backends reject the command — moncko with
-// the loud Unimplemented code (pinned), the oracle with its own code (logged, intentionally not matched).
-// The guarantee is "neither silently succeeds" for an internal-only operator a client cannot invoke.
-func assertBothRejectOnDB(t *testing.T, b *backends, db, label string, cmd bson.D) {
-	t.Helper()
-	_, oc, ook := runCmdOnDB(t, b.oracle, db, cmd)
-	if ook {
-		t.Fatalf("%s: oracle accepted both-reject fixture (expected rejection); command=%v", label, cmd)
-	}
-	_, mc, mok := runCmdOnDB(t, b.moncko, db, cmd)
-	if mok {
-		t.Fatalf("%s: moncko accepted both-reject fixture; expected loud %d; command=%v", label, mongoerr.CodeCommandNotSupported, cmd)
-	}
-	if mc != int32(mongoerr.CodeCommandNotSupported) {
-		t.Fatalf("%s: moncko code=%d, want %d; command=%v (oracle rejected with code %d, not matched)", label, mc, mongoerr.CodeCommandNotSupported, cmd, oc)
-	}
-}
-
+// runBothRejectPayload drives the EvidenceBothReject contract through the typed core: seed the fixture (if
+// any), then a bothRejectProbe asserts BOTH backends reject the command — moncko with the loud
+// CommandNotSupported (pinned), the oracle with its own code (logged, not matched) — via compareCmdBothReject.
 func runBothRejectPayload(t *testing.T, b *backends, payload failLoudPayload) {
 	t.Helper()
 	coll := freshColl()
 	defer dropColl(b, coll)
+	var corpus []bson.Raw
 	switch payload.setup {
 	case failLoudSetupNone:
 	case failLoudSetupSeed:
-		seedFailLoudCollection(t, b, coll)
+		corpus = failLoudSeedDocs()
 	default:
 		t.Fatalf("%s: unknown both-reject setup %q", payload.label, payload.setup)
 	}
-	assertBothRejectOnDB(t, b, payload.database(), payload.label, payload.cmd(coll))
+	runSeq(t, b, coll, corpus, []Check{bothRejectProbe(payload.database(), payload.cmd(coll))})
 }
 
 func runCmdOnDB(t failer, c *mongo.Client, db string, cmd bson.D) (bson.Raw, int32, bool) {
@@ -74,12 +60,18 @@ func runCmdOnDB(t failer, c *mongo.Client, db string, cmd bson.D) (bson.Raw, int
 	return res, 0, true
 }
 
-func seedFailLoudCollection(t failer, b *backends, coll string) {
-	t.Helper()
-	clearAndSeedColl(t, b, coll, []bson.Raw{
+// failLoudSeedDocs is the shared fixture corpus for the fail-loud / both-reject runners: two documents with
+// the string / array / geo fields the recognized-but-unimplemented operators query over.
+func failLoudSeedDocs() []bson.Raw {
+	return []bson.Raw{
 		docWithID(1, bE("s", "alpha"), bE("a", int32(1)), bE("arr", bson.A{int32(1), int32(2)}), bE("loc", bson.A{float64(0), float64(0)})),
 		docWithID(2, bE("s", "beta"), bE("a", int32(2)), bE("loc", bson.A{float64(2), float64(2)})),
-	})
+	}
+}
+
+func seedFailLoudCollection(t failer, b *backends, coll string) {
+	t.Helper()
+	clearAndSeedColl(t, b, coll, failLoudSeedDocs())
 }
 
 func runFailLoudPayload(t *testing.T, b *backends, payload failLoudPayload) {

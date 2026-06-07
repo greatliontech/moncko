@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/bsoncompare"
+	"github.com/greatliontech/moncko/internal/mongoerr"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -207,6 +208,77 @@ func postStateProbe(coll, label string, originals []bson.Raw, spec bsoncompare.S
 	}
 }
 
+// --- command-outcome relations + probe builders (differential-core.md §4.2; §6 class iv) ---
+//
+// A command runner's outcome is the (reply, code, ok) envelope of a single RunCommand — the doc-bearing
+// findResult arm cannot express it (the contract spans the OK bit + the command-error code, not just a
+// document sequence). A command Probe runs one command on both backends and compares the two cmdOutcomes by
+// a CLOSED named relation, exactly as updateProbe/famProbe bake their write-outcome relations (I1: no ad-hoc
+// command comparator; I4: a findResult relation on a cmdOutcome is a compile error). Where a relation needs
+// the reply DOCUMENT it delegates to a bsoncompare.Spec; the OK/code envelope and moncko's loud-code policy
+// (CommandNotSupported) stay here in the test machinery — the §3 boundary (compare-oracle ⊥ test-machinery).
+
+// cmdOutcome is one backend's reply to a single command: the raw reply on success (nil on failure), the
+// MongoDB command-error code on failure (0 on success), and the success bit.
+type cmdOutcome struct {
+	reply bson.Raw
+	code  int32
+	ok    bool
+}
+
+// runCmdOutcome runs cmd against db on one backend and projects its (reply, code, ok) envelope — the shared
+// advance of every command Probe. db lets a Probe target a specific database (admin for cluster commands,
+// the test db for collection commands).
+func runCmdOutcome(t failer, c *mongo.Client, db string, cmd bson.D) cmdOutcome {
+	reply, code, ok := runCmdOnDB(t, c, db, cmd)
+	return cmdOutcome{reply: reply, code: code, ok: ok}
+}
+
+// compareCmdBothOK is the lenient command-outcome relation: BOTH backends must accept the command (the
+// fixture is one both must tolerate — e.g. an unknown top-level field), the reply intentionally not
+// compared. It is the faithful realization of the runner's "both tolerate" contract (declared commandOutcome
+// in testing.md §5; here the stronger both-ok the always-succeed lenient fixtures actually require).
+func compareCmdBothOK(t failer, oracle, moncko cmdOutcome) {
+	t.Helper()
+	if !oracle.ok || !moncko.ok || oracle.code != moncko.code {
+		t.Errorf("lenient command outcome differs: oracle ok=%v code=%d, moncko ok=%v code=%d", oracle.ok, oracle.code, moncko.ok, moncko.code)
+	}
+}
+
+// compareCmdBothReject is the both-reject relation (surface EvidenceBothReject): BOTH backends must reject
+// the command — moncko with the loud CommandNotSupported (pinned), the oracle with its own code (logged,
+// intentionally not matched). The guarantee is "neither silently succeeds" for an internal-only operator a
+// client cannot invoke.
+func compareCmdBothReject(t failer, oracle, moncko cmdOutcome) {
+	t.Helper()
+	if oracle.ok {
+		t.Fatalf("oracle accepted a both-reject fixture (expected rejection)")
+	}
+	if moncko.ok {
+		t.Fatalf("moncko accepted a both-reject fixture; expected loud %d", mongoerr.CodeCommandNotSupported)
+	}
+	if moncko.code != int32(mongoerr.CodeCommandNotSupported) {
+		t.Fatalf("moncko code=%d, want %d (oracle rejected with code %d, not matched)", moncko.code, mongoerr.CodeCommandNotSupported, oracle.code)
+	}
+}
+
+// lenientProbe runs cmd on both backends in db and asserts both accept it (compareCmdBothOK).
+func lenientProbe(db string, cmd bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     compareCmdBothOK,
+	}
+}
+
+// bothRejectProbe runs cmd on both backends in db and asserts both reject it, moncko loudly
+// (compareCmdBothReject).
+func bothRejectProbe(db string, cmd bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     compareCmdBothReject,
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -339,6 +411,42 @@ func TestSeqPropertyCheckAssertsBothBackends(t *testing.T) {
 		cmp(rec, c.oracle, c.moncko)
 		if (rec.errors > 0) != c.wantErr {
 			t.Errorf("%s: propertyCheck errors=%d, wantErr=%v (pred must run on both backends, compare neither)", c.name, rec.errors, c.wantErr)
+		}
+	}
+}
+
+// TestSeqCmdRelations pins the command-outcome relations' verdicts on discriminating cmdOutcome pairs. The
+// pairs DISCRIMINATE the modes — bothOK passes only when BOTH accept (a reply difference is ignored, a
+// moncko/oracle rejection is caught); bothReject passes only when both reject AND moncko pins the loud
+// CommandNotSupported code — so a mis-wired relation (one that ignores a backend's failure, or drops the
+// loud-code check) changes a verdict and is caught. Oracle-free.
+func TestSeqCmdRelations(t *testing.T) {
+	ok := cmdOutcome{reply: docWithID(1, bE("v", int32(1))), ok: true}
+	okOther := cmdOutcome{reply: docWithID(2, bE("v", int32(2))), ok: true}
+	loud := cmdOutcome{code: int32(mongoerr.CodeCommandNotSupported)}
+	fail73 := cmdOutcome{code: 73}
+	fail5 := cmdOutcome{code: 5}
+	for _, c := range []struct {
+		name           string
+		cmp            func(failer, cmdOutcome, cmdOutcome)
+		oracle, moncko cmdOutcome
+		wantFail       bool
+	}{
+		// bothOK: both must accept; the reply is not compared.
+		{"bothOK/both-accept", compareCmdBothOK, ok, okOther, false}, // replies differ, but bothOK ignores them
+		{"bothOK/moncko-rejects", compareCmdBothOK, ok, fail5, true},
+		{"bothOK/oracle-rejects", compareCmdBothOK, fail5, ok, true},
+		{"bothOK/both-reject", compareCmdBothOK, fail5, fail5, true},
+		// bothReject: both must reject, moncko with the loud code (the oracle's code is not matched).
+		{"bothReject/oracle-fail-moncko-loud", compareCmdBothReject, fail73, loud, false},
+		{"bothReject/moncko-accepts", compareCmdBothReject, fail73, ok, true},
+		{"bothReject/moncko-wrong-code", compareCmdBothReject, fail73, fail5, true},
+		{"bothReject/oracle-accepts", compareCmdBothReject, ok, loud, true},
+	} {
+		rec := &recordingFailer{}
+		c.cmp(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
 		}
 	}
 }

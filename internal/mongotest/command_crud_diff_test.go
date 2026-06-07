@@ -353,13 +353,13 @@ func compareDropCommandReply(t *testing.T, b *backends, label, coll string) {
 	}
 }
 
+// runLenientCommandOutcomePayload drives the lenient command-outcome contract through the typed core: a
+// lenientProbe on db "d" (the database runCmd targets) asserts both backends accept the db-level command
+// (compareCmdBothOK). The fixture is database-level (hello/isMaster), so the seeded collection is unused —
+// runSeq's freshColl is a throwaway whose clear is a no-op.
 func runLenientCommandOutcomePayload(t *testing.T, b *backends, payload lenientCommandOutcomePayload) {
 	t.Helper()
-	_, oc, ook := runCmd(t, b.oracle, payload.cmd)
-	_, mc, mok := runCmd(t, b.moncko, payload.cmd)
-	if !ook || !mok || oc != mc {
-		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
-	}
+	runSeq(t, b, freshColl(), nil, []Check{lenientProbe("d", payload.cmd)})
 }
 
 func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context, byID *options.FindOptionsBuilder, payload renameCommandReplyPayload) {
