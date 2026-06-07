@@ -168,6 +168,45 @@ func propertyProbe(coll string, pipeline bson.A, pred func(t failer, label strin
 	}
 }
 
+// --- mutation + post-state probes (differential-core.md §6 class v) ---
+//
+// A class-v family is a Seq of two Probes over one seeded corpus: a mutation Probe (run the write, compare
+// the write outcome) followed by a post-state Probe (read the collection back, compare the resulting state).
+// The two probes have DIFFERENT outcome types — updateProbe/famProbe carry a write outcome, postStateProbe a
+// findResult — so I4's run↔compare linkage holds ACROSS outcome types in one []Check: a mismatched O is a
+// compile error. The mutation mutates the shared server-side collection on both backends in lockstep (a
+// symmetric Probe, I2), and runSeq's step order guarantees the readback observes the post-mutation state.
+
+// updateProbe runs one update command on both backends and compares the write outcome (n / nModified /
+// upserted / write-errors) — a move over updateOutcome, not findResult.
+func updateProbe(coll string, updates bson.A) Check {
+	return move[updateOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) updateOutcome { return runUpdate(t, c, coll, updates) },
+		cmp:     compareUpdateOutcome,
+	}
+}
+
+// famProbe runs one findAndModify on both backends and compares the famOutcome (reply + the pre/post-image).
+func famProbe(coll string, cmd bson.D) Check {
+	return move[famOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) famOutcome { return runFindAndModify(t, c, cmd) },
+		cmp:     compareFAM,
+	}
+}
+
+// postStateProbe reads the whole collection back by _id on both backends and compares the post-mutation state
+// with the mutation+post-state relation (compareMutationPostState: an untouched doc must be byte-exact to its
+// original, a touched doc is compared by spec). It captures the seeded originals; it is the shared second arm
+// of every class-v Seq. runFindAllByID sorts by _id, so the ordered compare is total (I6).
+func postStateProbe(coll, label string, originals []bson.Raw, spec bsoncompare.Spec) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFindAllByID(t, c, coll) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			compareMutationPostState(t, label, oracle, moncko, originals, spec)
+		},
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState

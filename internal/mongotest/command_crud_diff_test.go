@@ -681,14 +681,15 @@ func compareUpdateOutcome(t failer, oracle, moncko updateOutcome) {
 
 // seedUpdateCompareIn runs one generated update against a reused, freshly-cleared collection on both
 // backends and asserts the full outcome (command/write-error parity, n/nModified/upserted) AND the
-// resulting collection match.
+// resulting collection match — a class-v (mutation + post-state) Seq over the typed core (updateProbe then
+// postStateProbe).
 func seedUpdateCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, u any, multi, upsert bool) {
 	t.Helper()
-	withSeededColl(t, b, coll, docs, func() {
-		updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
-		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
-		// Field-order-insensitive: an update's $set/upsert-constructed documents have a non-contractual field
-		// order (testing.md §5); values and array order are still exact.
-		compareMutationPostStateByID(t, "post-update", b, coll, docs, bsoncompare.Logical(constructedDocPathsFromUpdate(u)...))
+	updates := bson.A{bD(bE("q", filter), bE("u", u), bE("multi", multi), bE("upsert", upsert))}
+	// The post-state is field-order-insensitive: an update's $set/upsert-constructed documents have a non-
+	// contractual field order (testing.md §5); values and array order are still exact.
+	runSeq(t, b, coll, docs, []Check{
+		updateProbe(coll, updates),
+		postStateProbe(coll, "post-update", docs, bsoncompare.Logical(constructedDocPathsFromUpdate(u)...)),
 	})
 }

@@ -228,11 +228,6 @@ func compareMutationPostState(t failer, label string, oracle, moncko findResult,
 	}
 }
 
-func compareMutationPostStateByID(t failer, label string, b *backends, coll string, originals []bson.Raw, spec bsoncompare.Spec) {
-	t.Helper()
-	compareMutationPostState(t, label, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), originals, spec)
-}
-
 func rawDocsByID(docs []bson.Raw) map[string]bson.Raw {
 	out := make(map[string]bson.Raw, len(docs))
 	for _, doc := range docs {
