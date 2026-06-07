@@ -272,6 +272,17 @@ func regionFamilies() []regionFamilySpec {
 				{label: "convertible", atom: "$toUUID", region: "convertible", ops: []string{"$toUUID"}},
 			},
 		},
+		// $toHashedIndexKey is a multi-arm family (differential-core.md §6 class ii): per check it runs a
+		// dual-engine differential (SBE $project + classic find-$expr) over one corpus, driven by the generic
+		// TestDiffRegions via hashedTrial (chunk 2.4). Spine half is a plain byteExact "any type" region.
+		{
+			name:     "hashed",
+			parts:    catalogue.HashedPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "any type", atom: "$toHashedIndexKey", region: "any type", ops: []string{"$toHashedIndexKey"}},
+			},
+		},
 	}
 }
 

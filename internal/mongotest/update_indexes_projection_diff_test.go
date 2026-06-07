@@ -1762,9 +1762,9 @@ func genHashOperand(t *rapid.T) any {
 	}
 }
 
-// $toHashedIndexKey is driven per region from the spine by TestDiffToHashedIndexKeyRegions
-// (docs/design/surface.md §11.5): the byteExact "any type" region. genHashOperand above is its bound operand
-// generator (the genValue(2) corpus roams every BSON kind).
+// $toHashedIndexKey is driven per region from the spine by the generic TestDiffRegions via the multi-arm
+// hashedTrial (regionFamilies family "hashed"; docs/design/surface.md §11.5): the byteExact "any type"
+// region. genHashOperand above is its bound operand generator (the genValue(2) corpus roams every BSON kind).
 
 // randArg is a $rand argument candidate and whether mongod accepts it ($rand requires an EMPTY object;
 // an empty array is also accepted, since BSONElement::Obj() reads an array as a BSONObj). Non-empty

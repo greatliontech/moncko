@@ -69,9 +69,10 @@ func regionRunGens() []regionRunGen {
 		{family: "dateValue", label: "dateMath", ndocs: 1, genDoc: genDateMathDoc, genSpec: genDateMathSpec},
 		{family: "dateFromParts", label: "date", ndocs: 1, genDoc: genDateFromPartsDoc, genSpec: genDateFromPartsSpec},
 		{family: "dateToString", label: "date", ndocs: 1, genDoc: genDateToStringDoc, genSpec: genDateToStringSpec},
-		// Coupled families (differential-core.md §6 class ii): a bespoke Trial, not genDoc/genSpec.
+		// Coupled / multi-arm families (differential-core.md §6 class ii): a bespoke Trial, not genDoc/genSpec.
 		{family: "convert", label: "convertible", trial: convertTrial},
 		{family: "convertUUID", label: "convertible", trial: convertBinTrial},
+		{family: "hashed", label: "any type", trial: hashedTrial},
 	}
 }
 

@@ -272,8 +272,7 @@ func surfaceEvidence() map[string][]string {
 	addListCollectionsReplyEvidence(m)
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
-	addAllRegionEvidence(m) // includes the folded convert/convertUUID families (chunk 2.3)
-	addHashedRegionEvidence(m)
+	addAllRegionEvidence(m) // includes the folded convert/convertUUID (2.3) + hashed (2.4) families
 	addExprTreeRegionEvidence(m)
 	addExprRandEvidence(m)
 	addQueryTreeRegionEvidence(m)
