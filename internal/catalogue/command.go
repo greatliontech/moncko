@@ -30,31 +30,31 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("hello", lenientOutcome()),
 		commandAtom("ismaster", lenientOutcome()),
 		commandAtom("ping", commandErrorCode("unknown top-level field")),
-		commandAtom("endsessions"),
-		commandAtom("buildinfo"),
+		commandAtom("endsessions", commandDifferential("ok reply", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
+		commandAtom("buildinfo", commandDifferential("version reporting", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 
 		// reads + cursors
 		commandAtom("find", commandErrorCode("unknown top-level field")),
-		commandAtom("getmore"),
-		commandAtom("killcursors"),
+		commandAtom("getmore", commandDifferential("cursor batch", surface.CompareByteExact, surface.PlacementCursorReply)),
+		commandAtom("killcursors", commandDifferential("kill reply", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 		commandAtom("count", commandErrorCode("unknown top-level field")),
 		commandAtom("distinct", commandErrorCode("unknown top-level field")),
-		commandAtom("aggregate"),
+		commandAtom("aggregate", commandDifferential("pipeline results", surface.CompareByteExact, surface.PlacementCursorReply)),
 		commandAtom("listcollections", listCollectionsReply()),
 		commandAtom("listindexes", commandErrorCode("missing collection")),
 
 		// writes
 		commandAtom("insert", commandErrorCode("unknown top-level field")),
-		commandAtom("update"),
+		commandAtom("update", commandDifferential("write result", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 		commandAtom("delete", commandErrorCode("unknown top-level field")),
-		commandAtom("findandmodify"),
+		commandAtom("findandmodify", commandDifferential("modify result", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 		commandAtom("bulkwrite", commandFailLoud("bulkWrite", "recognized command")),
 
 		// DDL
 		commandAtom("create", createReply(), commandErrorCode("unknown top-level field")),
 		commandAtom("drop", dropReply(), commandErrorCode("unknown top-level field")),
 		commandAtom("dropdatabase", dropDatabaseOutcome()),
-		commandAtom("createindexes"),
+		commandAtom("createindexes", commandDifferential("index reply", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 		commandAtom("dropindexes", commandErrorCode("missing collection")),
 		commandAtom("renamecollection", renameReply()),
 		commandAtom("collmod", commandFailLoud("collMod", "recognized collection command")),
@@ -187,6 +187,16 @@ func failLoudRow(family surface.Family, name, region string) surface.Guarantee {
 // command's DISPLAY name; distinct from the parse-time bothReject rows for internal expr/query operators.
 func commandBothReject(display, region string) surface.Guarantee {
 	return surface.RowAt(surface.EvidenceBothReject, surface.Atom{Family: surface.FamilyCommand, Name: display}, region, surface.CompareBothReject, surface.PlacementCommandError)
+}
+
+// commandDifferential is an implemented command's reply-parity row (EvidenceCommandDifferential), attributed
+// to the broad differential that already exercises its reply (docs/design/surface.md §3.1 thin tier). Empty
+// atom → the owning command's wire name. compare is byteExact where the differential byte-compares the reply
+// documents (aggregate/getMore) and logicalOrdered where it compares projected outcome fields / shape / a
+// value subset (write results, killCursors counts, buildInfo version); placement is cursorReply for the
+// cursor-returning commands (aggregate/getMore), commandReply otherwise.
+func commandDifferential(region string, compare surface.Compare, placement surface.Placement) surface.Guarantee {
+	return surface.RowAt(surface.EvidenceCommandDifferential, surface.Atom{}, region, compare, placement)
 }
 
 // --- option declarations (the single source the field set, unsupported list, and option rows derive from) ---

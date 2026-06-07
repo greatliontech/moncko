@@ -153,6 +153,7 @@ const (
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
 	EvidenceQueryTree             EvidenceRunner = "queryTree"
+	EvidenceCommandDifferential   EvidenceRunner = "commandDifferential"
 	EvidenceBothReject            EvidenceRunner = "bothReject"
 )
 
@@ -471,6 +472,23 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareNonDeterministic},
 		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceCommandDifferential attributes an implemented COMMAND atom (aggregate/update/findAndModify/
+	// getMore/killCursors/createIndexes/endSessions/buildInfo) to the broad differential that already
+	// exercises its reply — there is no single inspectable generator for commands (unlike genExpr/genFilter),
+	// so the evidence is a hand-mapped command→test(s) list rather than a genXOps membership mirror; it is
+	// non-vacuous because a named command differential cannot stop issuing its command. Evidence-mapped (no
+	// payload twin). Compare is a permitted SET (the §8.1 set-valued wrinkle): byteExact where the reply
+	// documents echo verbatim (aggregate results, getMore batch), logicalOrdered where the differential
+	// compares projected outcome fields / shape / a value subset (write results, killCursors counts,
+	// buildInfo version) — each row declares the compare its evidence actually proves. Placement spans
+	// commandReply and cursorReply (aggregate/getMore).
+	EvidenceCommandDifferential: {
+		Name:        EvidenceCommandDifferential,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered},
+		Placement:   []Placement{PlacementCommandReply, PlacementCursorReply},
 	},
 	// EvidenceQueryTree attributes the implemented query operators (path: $eq/$gt/…/$bits*/$regex; pathless:
 	// $and/$or/$nor/$comment/$expr) — matcher nodes whose guarantee is that moncko selects the same

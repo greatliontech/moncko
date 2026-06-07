@@ -30,10 +30,11 @@ const (
 	maxWriteBatchSize            = 100000
 	logicalSessionTimeoutMinutes = 30
 
-	// The MongoDB version moncko reports (buildInfo). The modifier slot is 0 for a release.
+	// The MongoDB version moncko reports (buildInfo) — the exact release it emulates and is differential-
+	// tested against (mongo:8.0.23). The modifier slot is 0 for a release.
 	versionMajor    = 8
 	versionMinor    = 0
-	versionPatch    = 0
+	versionPatch    = 23
 	versionModifier = 0
 )
 

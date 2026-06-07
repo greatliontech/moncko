@@ -317,10 +317,11 @@ func TestSurfacePayloadsMatchDeclaredRows(t *testing.T) {
 // spine-region-driven (checked by the region cover-declared-rows tests), so it has neither a payloadChecker
 // nor a payloadExecutor.
 var nonPayloadRunners = map[surface.EvidenceRunner]bool{
-	surface.EvidenceExprParity: true,
-	surface.EvidenceExprTree:   true, // evidenced by the genExpr tree differential (addExprTreeRegionEvidence)
-	surface.EvidenceExprRand:   true, // evidenced by the $rand contract tests (addExprRandEvidence)
-	surface.EvidenceQueryTree:  true, // evidenced by the genFilter matcher-tree differential (addQueryTreeRegionEvidence)
+	surface.EvidenceExprParity:          true,
+	surface.EvidenceExprTree:            true, // evidenced by the genExpr tree differential (addExprTreeRegionEvidence)
+	surface.EvidenceExprRand:            true, // evidenced by the $rand contract tests (addExprRandEvidence)
+	surface.EvidenceQueryTree:           true, // evidenced by the genFilter matcher-tree differential (addQueryTreeRegionEvidence)
+	surface.EvidenceCommandDifferential: true, // evidenced by command differentials (addCommandDifferentialEvidence)
 }
 
 // assertRunnerBijection pins the RunnerDef↔runner bijection (docs/design/surface.md §8): every payload
