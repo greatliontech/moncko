@@ -18,9 +18,19 @@ splits the 190 bare declared atoms into the two sub-classes:
 | command | 49 | 49 | ~~30~~ **0** (DONE; was really 8, not 30 — the census predated the option-row work) | ~~0~~ **0** (DONE; was really 11 — every command is Bound, so unimplemented = a stub handler, not unbound) |
 | query-path | 46 | 21 | ~~21~~ **0** (DONE) | ~~24~~ **0** (DONE) |
 | query-pathless | 22 | 5 | ~~5~~ **0** (DONE) | ~~15~~ **0** (DONE) |
-| stage | 83 | 28 | **24** | 53 |
+| stage | 83 | 28 | ~~24~~ **0** (DONE) | ~~53~~ **0** (DONE; really 55: 8 failLoud + 47 bothReject) |
 | expr | 160 | 140 | **0** | ~~18~~ **0** (DONE) |
-| **total** | | | **stage 24 left** | **stage 53 left** |
+| **total** | | | **0 left — ALL FAMILIES TOTAL** | **0 left — ALL FAMILIES TOTAL** |
+
+**ALL FIVE DISPATCH FAMILIES ARE §3.1-TOTAL.** The global acceptance net `TestSurfaceFamiliesAreTotal`
+(internal/mongotest/surface_families_total_test.go) is green — every declared atom of every family carries an
+attributed guarantee row. The remaining work is the **issue close-out** (Issue triage close-out gate): promote
+the lasting rationale below into `docs/design/surface.md` (§3.1 the totality property + the EvidenceXTree/
+Differential/failLoud/bothReject attribution mechanisms; §8/§12 the totality net), retarget the
+`docs/issues/catalogue-surface-totality.md` cites in the catalogue/test files to the promoted §sections (the
+No-cite invariant — production/spec cite only kept-current artifacts), then delete this issue + its README
+entry. That sweep is wrap-aware (a `docs/issues/<file>.md` ref hyphen-wraps across comment-continuation lines)
+and touches many files — do it as its own focused pass.
 
 **Expr family is TOTAL** (pilot landed): the 12 client-facing unimplemented ops attributed via failLoud
 (oracle-OK/moncko-loud) and the 6 internal-only via the bothReject runner; `TestExprSurfaceIsTotal`
@@ -124,10 +134,10 @@ over a single sweep.
 
 ## Handoff — how to continue (delete with this issue)
 
-**Recommended next step:** **stage** (24 sub-class-1, 53 sub-class-2) — the last family. expr, query, and
-command are done.
+**Recommended next step:** the **issue close-out** (above) — all five families are total. The per-family
+mechanisms are all landed; nothing of the attribution remains. expr, query, command, and stage are done.
 
-### DESIGN QUESTION (sub-class 1 — RESOLVED for inspectable-generator AND no-generator cases; OPEN only for stage's shape)
+### DESIGN QUESTION (sub-class 1 — FULLY RESOLVED across all families)
 `EvidenceExprTree` / `EvidenceQueryTree` work because `genExpr` / `genFilter` have an **inspectable operator
 set** (the `genExprControlOps` / `genFilterOps` mirror), so a membership meta-test pins that the differential
 exercises each declared atom. **Resolution adopted (query):** where a family has a single inspectable broad
