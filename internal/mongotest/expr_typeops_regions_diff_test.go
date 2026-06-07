@@ -12,9 +12,10 @@ import (
 	"pgregory.net/rapid"
 )
 
-// arithRegionRun's type-op twin (docs/design/surface.md §3.1, §11.5): a spine-declared region (its name +
-// compare from catalogue.TypeOpPartitions) bound to the operand-corpus + $project-spec generators. The
-// compare is derived from the spine.
+// typeOpRegionRun is the conformance realization of one type-op parity region (docs/design/surface.md §3.1,
+// §11.5): a spine-declared region (its name + compare from catalogue.TypeOpPartitions) bound to the
+// operand-corpus + $project-spec generators. The compare is derived from the spine. (Per-family form pending
+// migration to the generic region_runs registry.)
 type typeOpRegionRun struct {
 	binding typeOpRegionBinding
 	region  surface.Region

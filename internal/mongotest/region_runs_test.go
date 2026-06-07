@@ -1,0 +1,168 @@
+package mongotest
+
+import (
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/catalogue"
+	"github.com/greatliontech/moncko/internal/surface"
+	"github.com/greatliontech/moncko/internal/value"
+	"pgregory.net/rapid"
+)
+
+// regionRunMeta is the spine-side (hermetic) half of one parity region-run (docs/design/surface.md §3.1,
+// §11.5): the declared region a differential proves — identified by the representative atom whose partition
+// declares it (atom; exact vs transcendental share a region NAME but differ in compare, so the lookup atom
+// disambiguates) + the region name — the subtest label that names the run, and the operator set the run
+// provides parity evidence for (ops). The conformance half — the corpus genDoc/genSpec — is regionRunGen,
+// joined by (family, label). This is the generic collapse of the ~28 per-family *RegionBindings.
+type regionRunMeta struct {
+	label  string   // subtest label, unique within the family
+	atom   string   // representative atom whose partition declares region
+	region string   // spine region name
+	ops    []string // the atoms this run provides parity evidence for
+}
+
+// regionFamilySpec groups one partition map (one catalogue.*Partitions) with its hermetic coverage generator
+// and its region-runs. The coverage gen roams the family's claimed operand domain for the §8 coverage proof;
+// the runs are the per-region differential bindings. One spec per distinct partition map.
+type regionFamilySpec struct {
+	name     string
+	parts    map[string]surface.Partition
+	coverage func(*rapid.T) value.Value
+	runs     []regionRunMeta
+}
+
+// regionFamilies is the single registry of every parity region-run across the expr families — the §11.5
+// end-state (docs/design/surface.md §11 step 5, §12.3) that replaces the per-family *RegionBindings and the
+// per-family consistency/coverage/cover-declared-rows meta-test clones with one spine-driven set. The
+// conformance corpus generators are attached by regionRunGens (joined by (family, label), pinned by
+// TestRegionRunGenBijection). It GROWS as each family migrates off its per-family TestDiffXRegions driver.
+func regionFamilies() []regionFamilySpec {
+	return []regionFamilySpec{
+		{
+			name:     "math",
+			parts:    catalogue.ExprPartitions(),
+			coverage: genMathOperand,
+			runs: []regionRunMeta{
+				{label: "exact int-long-double", atom: "$abs", region: "int/long/double", ops: exprExactMathOps},
+				{label: "exact decimal", atom: "$abs", region: "decimal", ops: exprExactMathOps},
+				{label: "transcendental int-long-double", atom: "$exp", region: "int/long/double", ops: exprTranscendentalOps},
+				{label: "trig int-long-double", atom: "$sin", region: "int/long/double", ops: exprTrigOps},
+			},
+		},
+		{
+			name:     "arith",
+			parts:    catalogue.ArithPartitions(),
+			coverage: genArithByteOperand,
+			runs: []regionRunMeta{
+				{label: "decimal byte-exact", atom: "$add", region: "decimal+int/long", ops: exprDecimalArithByteExactOps},
+			},
+		},
+	}
+}
+
+// regionRunEvidenceLabel is the provenance label for a region-run's parity rows: the generic driver's subtest
+// path. addAllRegionEvidence and TestDiffRegions agree on this format.
+func regionRunEvidenceLabel(family, label string) string {
+	return "TestDiffRegions/" + family + "/" + label
+}
+
+// addAllRegionEvidence binds every parity row each region-run covers to that run's differential evidence label
+// (the generic TestDiffRegions subtest), for surfaceEvidence(). The §11.5 inversion: the region/compare are the
+// spine's; the evidence label is the run's.
+func addAllRegionEvidence(m map[string][]string) {
+	for _, fam := range regionFamilies() {
+		for _, run := range fam.runs {
+			label := regionRunEvidenceLabel(fam.name, run.label)
+			for _, op := range run.ops {
+				key := evidenceKey(surface.FamilyExpr, op, run.region)
+				m[key] = append(m[key], label)
+			}
+		}
+	}
+}
+
+// allRegionBoundedPaths supplies the bounded-double approximation result path ("r", the universal $project
+// result field) for every region-run whose declared row compare is boundedDoubleApprox — read from the spine,
+// not hand-declared. Today only the math transcendental/trig regions are boundedDoubleApprox.
+func allRegionBoundedPaths() map[string][]string {
+	rows := map[string]surface.Guarantee{}
+	for _, row := range allSurfaceGuarantees() {
+		rows[row.Key()] = row
+	}
+	m := map[string][]string{}
+	for _, fam := range regionFamilies() {
+		for _, run := range fam.runs {
+			for _, op := range run.ops {
+				key := evidenceKey(surface.FamilyExpr, op, run.region)
+				if rows[key].Compare == surface.CompareBoundedDoubleApprox {
+					m[key] = []string{"r"}
+				}
+			}
+		}
+	}
+	return m
+}
+
+// TestRegionPartitionsConsistent pins that every registered family's partition is strength-consistent
+// (docs/design/surface.md §3.1, §8): overlapping regions are strength-comparable. The generic collapse of the
+// per-family TestXPartitionConsistency clones.
+func TestRegionPartitionsConsistent(t *testing.T) {
+	for _, fam := range regionFamilies() {
+		checkPartitionConsistency(t, fam.parts)
+	}
+}
+
+// TestRegionPartitionsCover is the §8 coverage proof over every registered family: the family's coverage
+// generator roams its claimed operand domain and every sampled operand's kind is claimed by some region of the
+// atom's partition — no gaps. The generic collapse of the per-family TestXPartitionCoverage clones.
+func TestRegionPartitionsCover(t *testing.T) {
+	for _, fam := range regionFamilies() {
+		t.Run(fam.name, func(t *testing.T) {
+			checkPartitionCoverage(t, fam.parts, fam.coverage)
+		})
+	}
+}
+
+// TestRegionsCoverDeclaredParityRows pins the §11.5 inversion both ways across every registered family: every
+// (op, region) a run names is a declared exprParity row, covered by exactly one run; and every declared
+// exprParity row whose atom is owned by some registered family's partition is covered by some run. A parity row
+// no run drives — or a run naming a non-existent/non-parity row, or two runs claiming one row — fails here. The
+// generic collapse of the per-family TestXRegionsCoverDeclaredParityRows clones.
+func TestRegionsCoverDeclaredParityRows(t *testing.T) {
+	declared := map[string]surface.Guarantee{}
+	for _, row := range allSurfaceGuarantees() {
+		declared[row.Key()] = row
+	}
+	covered := map[string]string{}
+	for _, fam := range regionFamilies() {
+		for _, run := range fam.runs {
+			by := fam.name + "/" + run.label
+			for _, op := range run.ops {
+				key := evidenceKey(surface.FamilyExpr, op, run.region)
+				row, ok := declared[key]
+				if !ok || row.Evidence.Runner != surface.EvidenceExprParity {
+					t.Fatalf("%s: run names undeclared/non-parity row %q", by, key)
+				}
+				if prev := covered[key]; prev != "" {
+					t.Fatalf("row %s driven by both %q and %q", describeSurface(row), prev, by)
+				}
+				covered[key] = by
+			}
+		}
+	}
+	owned := map[string]bool{}
+	for _, fam := range regionFamilies() {
+		for name := range fam.parts {
+			owned[name] = true
+		}
+	}
+	for _, row := range allSurfaceGuarantees() {
+		if row.Evidence.Runner != surface.EvidenceExprParity || !owned[row.Atom.Name] {
+			continue
+		}
+		if covered[row.Key()] == "" {
+			t.Fatalf("%s: parity row driven by no region run", describeSurface(row))
+		}
+	}
+}

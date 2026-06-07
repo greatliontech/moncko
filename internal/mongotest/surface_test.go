@@ -272,8 +272,7 @@ func surfaceEvidence() map[string][]string {
 	addListCollectionsReplyEvidence(m)
 	addRenameCommandReplyEvidence(m)
 	addCursorBatchEvidence(m)
-	addMathRegionEvidence(m)
-	addArithRegionEvidence(m)
+	addAllRegionEvidence(m)
 	addTypeOpRegionEvidence(m)
 	addBitwiseRegionEvidence(m)
 	addArrayOpRegionEvidence(m)
@@ -305,11 +304,9 @@ func surfaceEvidence() map[string][]string {
 }
 
 func surfaceBoundedDoublePaths() map[string][]string {
-	m := map[string][]string{}
-	for key, paths := range mathRegionBoundedPaths() {
-		m[key] = paths
-	}
-	return m
+	// Every bounded-double approximation path is now a region-run's (allRegionBoundedPaths reads them from the
+	// spine); this stays a named seam for surfaceEvidence's callers.
+	return allRegionBoundedPaths()
 }
 
 func evidenceKey(family surface.Family, name, region string) string {
