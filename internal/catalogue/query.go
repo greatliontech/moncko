@@ -68,7 +68,7 @@ var pathOpDecls = func() []surface.AtomDecl {
 		decls = append(decls, queryAtom(name, queryTreeRow(name)))
 	}
 	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch). The oracle posture
-	// is probed (docs/issues/catalogue-surface-totality.md workflow): client-facing / mongod-implemented
+	// is probed (docs/design/surface.md §3.2): client-facing / mongod-implemented
 	// operators carry failLoud (oracle accepts, moncko loud-fails 115); the internal-only operators mongod
 	// itself rejects carry bothReject (both reject — $_internalEqHash and $_internalSchemaBinDataEncryptedType,
 	// which mongod rejects with BadValue even when properly indexed). The geo operators are evidenced via a

@@ -230,7 +230,7 @@ var bothRejectExprFixtures = []failLoudCommandFixture{
 	{name: "expr-internalSortKey", cmd: failLoudExprCmd(bD(bE("$_internalSortKey", int32(1)))), evidence: []surfaceRef{{surface.FamilyExpr, "$_internalSortKey", "internal operator"}}},
 }
 
-// --- query-operator fail-loud / both-reject fixtures (docs/issues/catalogue-surface-totality.md) ---
+// --- query-operator fail-loud / both-reject fixtures (docs/design/surface.md §3.2) ---
 //
 // Each recognized-but-unimplemented query operator is evidenced by a find whose filter is the operator.
 // The oracle posture was probed: client-facing / mongod-implemented operators carry failLoud (the oracle
@@ -323,7 +323,7 @@ var bothRejectQueryFixtures = []failLoudCommandFixture{
 // failLoudCommandUnimplFixtures attribute the recognized-but-unimplemented COMMANDS mongod implements (the
 // oracle runs them while moncko's stub loud-fails 115) — the EvidenceFailLoud contract at command-error
 // placement. Each sends the command minimally over the seeded collection; oracle posture probed
-// (docs/issues/catalogue-surface-totality.md). bulkWrite/killAllSessions run on the admin db.
+// (docs/design/surface.md §3.2). bulkWrite/killAllSessions run on the admin db.
 var failLoudCommandUnimplFixtures = []failLoudCommandFixture{
 	{name: "bulkWrite", db: "admin", cmd: func(coll string) bson.D {
 		return bD(bE("bulkWrite", int32(1)), bE("ops", bson.A{bD(bE("insert", int32(0)), bE("document", bD(bE("x", int32(1)))))}), bE("nsInfo", bson.A{bD(bE("ns", "d."+coll))}))
@@ -350,7 +350,7 @@ var bothRejectCommandFixtures = []failLoudCommandFixture{
 }
 
 // flStage builds an aggregate fixture whose pipeline is a single recognized-but-unimplemented stage, for the
-// fail-loud / both-reject stage attribution (docs/issues/catalogue-surface-totality.md). An empty-doc
+// fail-loud / both-reject stage attribution (docs/design/surface.md §3.2). An empty-doc
 // argument is enough to reach the stage's recognition decision on both backends — a failLoud stage runs, a
 // bothReject stage rejects regardless of the under-specified arg. The rows and these fixtures share the
 // catalogue name lists (FailLoudStageNames/BothRejectStageNames), so the split cannot drift.

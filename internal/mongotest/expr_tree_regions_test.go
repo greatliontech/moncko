@@ -35,8 +35,7 @@ func addExprRandEvidence(m map[string][]string) {
 // one guarantee row — a region/parity/tree/rand row, a metaParseError, a failLoud row (client-facing
 // unimplemented), or a bothReject row (internal-only unimplemented). A *bare* declared atom (dispatched but
 // unattributed) has zero rows and fails here. This is the converse of surface.Bind's binding⊆declaration
-// panic; the other families' totality is tracked in docs/issues/catalogue-surface-totality.md (the global
-// TestSurfaceFamiliesAreTotal lands when they too are total).
+// panic; the cross-family net is the global TestSurfaceFamiliesAreTotal (docs/design/surface.md §8).
 func TestExprSurfaceIsTotal(t *testing.T) {
 	fc := catalogue.Expressions()
 	withRows := map[string]bool{}

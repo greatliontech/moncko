@@ -129,6 +129,41 @@ other. The surface is a **total guarantee function over the input space** — a 
 layered regions — and tests prove all of it. The only exemption is regions the oracle itself cannot exercise
 (internal stages it rejects) — structural-only + the §8 backlog.
 
+### 3.2 The attribution taxonomy — every dispatched atom carries one row
+
+§3.1 makes the surface a total guarantee function over the input space; this is the **per-atom** corollary:
+every *dispatched* atom of every family (command, query-path/-pathless, expr, stage) carries at least one
+attributed guarantee row, so none is left **bare** (declared + dispatched, but unguaranteed). The
+`TestSurfaceFamiliesAreTotal` net (§8) enforces it — the converse of `surface.Bind`'s binding⊆declaration
+panic. An atom's row is one of:
+
+- **Region rows** (§3.1) — an atom whose guarantee varies by **operand kind** (the math/array/string/date/…
+  expressions, the comparison/boolean ops) carries a layered `Partition` of per-region generator+compare rows.
+- **Differential-covered rows** — an atom with **no operand-kind to partition** — its result kind is a
+  sub-expression's (the expr combinators `$cond`/`$switch`/…), or it is a matcher (the query operators), a
+  command, or a pipeline stage whose output is exercised whole — carries a single row on an *evidence-mapped*
+  runner (`EvidenceExprTree`/`ExprRand`/`QueryTree`/`CommandDifferential`/`StageDifferential`) bound to the
+  broad differential that already exercises it. Where the family has one inspectable generator (`genExpr`/
+  `genFilter`), a `genXOps` mirror + a membership meta-test pin that the differential emits each atom; where
+  it does not (commands, stages), the binding is a hand-mapped atom→test cite — non-vacuous because a named
+  differential cannot stop issuing its atom (its one residual weakness: the cite is a string, so a test
+  rename can silently orphan a row — a follow-up may resolve cites to test symbols). Each row's compare is
+  the one its cited differential proves (byteExact / logicalOrdered / nonDeterministic for `$sample`/`$rand`).
+- **fail-loud rows** (§3, `EvidenceFailLoud`) — a recognized-but-unimplemented atom the **oracle accepts**
+  while moncko loud-fails `115` (opted-partial: client-facing behaviour needing an external engine, *or* an
+  operator/command/stage mongod implements that moncko has not built). Contract: oracle-OK / moncko-115,
+  proven against the oracle.
+- **both-reject rows** (`EvidenceBothReject`) — a recognized-but-unimplemented atom the **oracle also
+  rejects** with its own code (internal-only `$_internal*` operators/stages; Atlas/replica-only commands and
+  stages on a standalone): both reject, moncko's loud code pinned, the oracle's not matched. Distinguished
+  from fail-loud by **probing the oracle, never by name** (mongod recognizes and *runs* many `$_internal*`
+  match operators — so most are fail-loud, not both-reject).
+- **parse-error rows** (`EvidenceStageParseError`/`MetaParseError`/`CommandError`) attribute an atom's
+  input-validation surface (a declared error case → a probed code).
+
+A region or differential-covered row is the §3 *verified-parity* state; a fail-loud row is *opted-partial*;
+a both-reject row is *unimplemented made loud-and-proven* (the §6 branch-2 `115`, attributed rather than bare).
+
 ## 4. The spine is data-only
 
 The spine holds only data — no behaviour, no functions — so it can be a single central artifact
@@ -223,7 +258,11 @@ The spine is only single-source-of-truth if drift is impossible. The meta-tests 
 - **Completeness (atoms)** — the catalogue *is* the surface: the meta-test that today reconstructs the
   surface from the union of family declarations instead asserts each family's bound names are a subset
   of the spine's declared names for that family, and surfaces the *declared-but-unbound* set as the
-  live, countable "unimplemented" backlog (§3).
+  live, countable "unimplemented" backlog (§3). Its **converse** — every *declared* atom carries at least
+  one attributed guarantee row (§3.2), so none is bare — is `TestSurfaceFamiliesAreTotal`
+  (`internal/mongotest/surface_families_total_test.go`), green across all five dispatch families. (The
+  command family keys some rows by display name while its atoms are the wire name, so that family's check
+  lower-cases; wire == ToLower(display).)
 - **Completeness (input space)** — for each atom the declared regions are a **layered cover** of its
   domain (§3.1): a property test over a broad generator asserts every sampled input is claimed by **at
   least one** region (no gaps, rapid-shrunk — *coverage*); a *consistency* check asserts that wherever

@@ -12,7 +12,7 @@ import (
 
 // TestDiffCommandReplies is the reply-parity differential for the implemented commands that have no broader
 // rapid differential of their own (endSessions/buildInfo/killCursors/getMore) — the EvidenceCommandDifferential
-// evidence for those command atoms (docs/issues/catalogue-surface-totality.md). aggregate/update/
+// evidence for those command atoms (docs/design/surface.md §3.2). aggregate/update/
 // findAndModify/createIndexes are instead attributed to their existing rapid suites.
 func TestDiffCommandReplies(t *testing.T) {
 	b := dialBackends(t)

@@ -33,8 +33,8 @@ func addCommandDifferentialEvidence(m map[string][]string) {
 // row, or an EvidenceCommandDifferential row. Command rows key by a MIX of WIRE names (reply/errorCode/
 // differential rows, defaulted from the AtomDecl) and DISPLAY names (failLoud/bothReject rows, e.g.
 // serverStatus), while fc.Names() is the wire name (lower-case); since wire == ToLower(display) for every
-// command, the comparison lower-cases the row name. The global TestSurfaceFamiliesAreTotal lands once all
-// families are total (docs/issues/catalogue-surface-totality.md).
+// command, the comparison lower-cases the row name. The cross-family net is the global
+// TestSurfaceFamiliesAreTotal (docs/design/surface.md §8).
 func TestCommandSurfaceIsTotal(t *testing.T) {
 	fc := catalogue.Commands()
 	withRows := map[string]bool{}

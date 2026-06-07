@@ -40,7 +40,7 @@ func Stages() surface.FamilyCatalogue {
 // failLoudStageNames are the recognized-but-unimplemented stages the standalone oracle ACCEPTS (runs) while
 // moncko loud-fails 115 — the EvidenceFailLoud contract. $collStats/$indexStats are diagnostic stages;
 // $listCatalog/$planCacheStats are catalog/plan diagnostics; the $_internal* ones are optimizer/passthrough
-// stages mongod admits in a pipeline. (Oracle posture probed, docs/issues/catalogue-surface-totality.md.)
+// stages mongod admits in a pipeline. (Oracle posture probed; docs/design/surface.md §3.2.)
 var failLoudStageNames = []string{
 	"$collStats", "$indexStats", "$listCatalog", "$planCacheStats",
 	"$_internalInhibitOptimization", "$_internalSearchIdLookup", "$_internalShredDocuments", "$_internalSplitPipeline",

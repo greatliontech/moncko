@@ -49,8 +49,8 @@ func addStageDifferentialEvidence(m map[string][]string) {
 // at least one guarantee row — a parse-error row (implemented stage with declared error cases), an
 // EvidenceStageDifferential output row (implemented stage), or a failLoud/bothReject row (unimplemented). A
 // bare declared stage has zero rows and fails here. Stage names are uniformly $-prefixed (no wire/display
-// split), so no case-normalization is needed. With expr/query/command already total, this is the last family;
-// the global TestSurfaceFamiliesAreTotal follows (docs/issues/catalogue-surface-totality.md).
+// split), so no case-normalization is needed. The cross-family net is the global TestSurfaceFamiliesAreTotal
+// (docs/design/surface.md §8).
 func TestStageSurfaceIsTotal(t *testing.T) {
 	fc := catalogue.Stages()
 	withRows := map[string]bool{}

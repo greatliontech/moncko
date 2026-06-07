@@ -884,7 +884,7 @@ func unimplementedGuarantees(name string) []surface.Guarantee {
 		"$_internalJsEmit", "$_internalKeyStringValue", "$_internalSortKey":
 		// Internal-only operators: a client cannot meaningfully invoke them — the oracle rejects them with
 		// its own code and moncko loud-fails. Both reject; moncko's code is pinned, the oracle's is not
-		// matched (docs/design/surface.md §3.1; docs/issues/catalogue-surface-totality.md).
+		// matched (docs/design/surface.md §3.1, §3.2).
 		return []surface.Guarantee{bothReject(name, "internal operator")}
 	default:
 		return nil
