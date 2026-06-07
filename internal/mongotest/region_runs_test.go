@@ -250,6 +250,28 @@ func regionFamilies() []regionFamilySpec {
 				{label: "date", atom: "$dateToString", region: "date", ops: []string{"$dateToString"}},
 			},
 		},
+		// convert/$toUUID are coupled families (differential-core.md §6 class ii): the corpus value and the
+		// expr that consumes it are drawn together, so their conformance half is a bespoke Trial closure
+		// (convertTrial/convertBinTrial) rather than the independent genDoc/genSpec — but the spine half is a
+		// plain region family, so the generic consistency/coverage/cover-rows meta-tests subsume the deleted
+		// per-family TestConvert* clones (chunk 2.3).
+		{
+			name:     "convert",
+			parts:    catalogue.ConvertPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "convertible", atom: "$convert", region: "convertible",
+					ops: []string{"$convert", "$toString", "$toBool", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toDate", "$toObjectId"}},
+			},
+		},
+		{
+			name:     "convertUUID",
+			parts:    catalogue.ConvertUUIDPartitions(),
+			coverage: genConvertUUIDOperand,
+			runs: []regionRunMeta{
+				{label: "convertible", atom: "$toUUID", region: "convertible", ops: []string{"$toUUID"}},
+			},
+		},
 	}
 }
 

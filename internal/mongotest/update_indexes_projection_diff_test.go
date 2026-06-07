@@ -1720,10 +1720,11 @@ func convDeferred(in value.Value, to string) bool {
 	return false
 }
 
-// The convert operators ($convert + $to*) are driven per region from the spine by TestDiffConvertRegions
-// (docs/design/surface.md §11.5): the byteExact "convertible" region (anyTypeKinds); $toUUID is region-bound
-// to TestDiffConvertBinRegions ({other}). genConvInput / convDeferred above (and the convBin* corpora below)
-// are their bound input + deferred-cell generators — convDeferred is the byteExact widening edge.
+// The convert operators ($convert + $to*) are driven per region from the spine by the generic TestDiffRegions
+// via the coupled convertTrial (regionFamilies family "convert"; docs/design/surface.md §11.5): the byteExact
+// "convertible" region (anyTypeKinds); $toUUID is region-bound to convertBinTrial (family "convertUUID",
+// {other}). genConvInput / convDeferred above (and the convBin* corpora below) are their bound input +
+// deferred-cell generators — convDeferred is the byteExact widening edge.
 
 // convBinFormats / convBin*Subtypes / convBinStrings drive the BinData $convert differential. Subtypes
 // are kept to those accepting arbitrary bytes without mongod's per-subtype output/insert validation
@@ -1735,9 +1736,9 @@ var convBinBinSubtypes = []any{int32(0), int32(128), int32(255), int32(10), int3
 var convBinStrings = []string{"AQIDBAU=", "AQIDBAU", "0102030405", "hello", "01234567-89ab-cdef-0123-456789abcdef",
 	"not-a-uuid", "!!!bad", "0G", "", "AB-_", "f0f0"}
 
-// The BinData $convert cells + $toUUID are driven per region from the spine by TestDiffConvertBinRegions
-// (docs/design/surface.md §11.5): the byteExact "convertible" region. The convBin* corpora above are its
-// bound format/subtype/string generators.
+// The BinData $convert cells + $toUUID are driven per region from the spine by the generic TestDiffRegions
+// via the coupled convertBinTrial (regionFamilies family "convertUUID"; docs/design/surface.md §11.5): the
+// byteExact "convertible" region. The convBin* corpora above are its bound format/subtype/string generators.
 
 // genHashOperand draws the argument expression for $toHashedIndexKey over the inserted field "v": the
 // field path itself, a missing field (→ null hash), $$ROOT (the whole document), an array operand (a

@@ -23,6 +23,10 @@ type regionRunGen struct {
 	emptyOK bool
 	genDoc  func(*rapid.T, int) bson.Raw
 	genSpec func(*rapid.T) bson.D
+	// trial, when set, supersedes the independent genDoc/genSpec lowering: a coupled or multi-arm family
+	// (differential-core.md §6 class ii) whose corpus and probes are drawn together is a bespoke Trial built
+	// from the spine's spec. The driver runs g.trial(spec) when present, else projectTrial(genDoc, genSpec).
+	trial func(spec bsoncompare.Spec) Trial
 }
 
 // regionRunGens attaches each region-run's corpus generators, joined to regionFamilies by (family, label) and
@@ -65,6 +69,9 @@ func regionRunGens() []regionRunGen {
 		{family: "dateValue", label: "dateMath", ndocs: 1, genDoc: genDateMathDoc, genSpec: genDateMathSpec},
 		{family: "dateFromParts", label: "date", ndocs: 1, genDoc: genDateFromPartsDoc, genSpec: genDateFromPartsSpec},
 		{family: "dateToString", label: "date", ndocs: 1, genDoc: genDateToStringDoc, genSpec: genDateToStringSpec},
+		// Coupled families (differential-core.md §6 class ii): a bespoke Trial, not genDoc/genSpec.
+		{family: "convert", label: "convertible", trial: convertTrial},
+		{family: "convertUUID", label: "convertible", trial: convertBinTrial},
 	}
 }
 
@@ -120,18 +127,24 @@ func TestDiffRegions(t *testing.T) {
 					t.Fatalf("%s/%s: region %q not declared in %s partition", fam.name, run.label, run.region, run.atom)
 				}
 				spec := compareSpecForRegion(t, region)
-				ndocs := g.ndocs
-				if ndocs == 0 {
-					ndocs = 8
+				// Build the Trial once per run, then property-test it. An independent family (class i) lowers
+				// genDoc/genSpec through projectTrial — reproducing this driver's prior inline body byte-for-
+				// byte (same draws/command/compare; clearColl issues no rapid draw, so runSeq running it after
+				// the pure corpus/spec draws commutes). A coupled/multi-arm family (class ii) supplies its own
+				// Trial (g.trial), where corpus and probes are drawn together (differential-core.md §6).
+				var trial Trial
+				if g.trial != nil {
+					trial = g.trial(spec)
+				} else {
+					ndocs := g.ndocs
+					if ndocs == 0 {
+						ndocs = 8
+					}
+					trial = projectTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec, spec)
 				}
 				t.Run(run.label, func(t *testing.T) {
 					rapid.Check(t, func(t *rapid.T) {
-						// The independent single-probe lowering (differential-core.md §6 class i): seed the
-						// genDoc corpus, then one [$sort,$project] aggregate compared by the spine's spec. The
-						// typed core (runTrial+projectTrial) reproduces this driver's prior inline body — same
-						// draws, same commands, same compare; clearColl issues no rapid draw, so it commutes
-						// with the pure corpus/spec draws and the byte-for-byte parity holds (chunk 2.2).
-						runTrial(t, b, coll, projectTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec, spec))
+						runTrial(t, b, coll, trial)
 					})
 				})
 			}
