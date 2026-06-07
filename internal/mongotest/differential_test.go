@@ -482,17 +482,6 @@ func clearColl(t failer, b *backends, coll string) {
 	}
 }
 
-// seedAndCompareIn is the differential primitive for find property runs: clear a caller-owned
-// collection, seed docs into it on both backends, run find (with opts) on each, and assert the
-// outcomes match (documents byte-exact on success, error code on failure) — composing clearColl +
-// insertBoth + runFind + compareResults. Reusing one collection keeps the oracle's collection count at
-// one regardless of -rapid.checks.
-func seedAndCompareIn(t failer, b *backends, coll string, docs []bson.Raw, filter bson.D, opts ...options.Lister[options.FindOptions]) {
-	t.Helper()
-	clearAndSeedColl(t, b, coll, docs)
-	compareResults(t, runFind(t, b.oracle, coll, filter, opts...), runFind(t, b.moncko, coll, filter, opts...), bsoncompare.ByteExact())
-}
-
 // dropColl removes coll from both backends, bounding the oracle's live collection count across a long
 // property run. Best-effort: a backend that does not implement drop is harmless here (its store is
 // per-test and reclaimed when the test ends).
@@ -529,11 +518,6 @@ func vdoc(i int, val value.Value) bson.Raw {
 	}
 	return raw
 }
-
-// sortByV sorts by v then _id: the _id tiebreaker makes equal-v documents come back in the same
-// order on both backends (sort tie-break is otherwise a lib choice), so a byte-exact sequence
-// comparison is valid even across value ties.
-var sortByV = options.Find().SetSort(bson.D{{Key: "v", Value: 1}, {Key: "_id", Value: 1}})
 
 // genInsertableScalar generates scalar values that mongo definitely accepts on insert, spanning
 // several canonical ranks (NaN/±Inf/-0 and the decimal corners included). Deprecated types
@@ -590,7 +574,7 @@ func TestDiffOrderingRapid(t *testing.T) {
 		for i := 0; i < n; i++ {
 			docs[i] = vdoc(i, genInsertableScalar(t))
 		}
-		seedAndCompareIn(t, b, coll, docs, bson.D{}, sortByV)
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, bson.D{}, bson.D{bE("v", 1)}, bsoncompare.ByteExact())})
 	})
 }
 
@@ -867,7 +851,6 @@ func TestDiffExprRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl() // one reused collection across all checks (see clearColl)
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
@@ -875,7 +858,7 @@ func TestDiffExprRapid(t *testing.T) {
 			docs[i] = genExprDoc(t, i)
 		}
 		filter := bD(bE("$expr", genExpr(t, 3, nil)))
-		seedAndCompareIn(t, b, coll, docs, filter, byID)
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, filter, bson.D{}, bsoncompare.ByteExact())})
 	})
 }
 

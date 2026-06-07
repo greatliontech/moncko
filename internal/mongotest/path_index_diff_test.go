@@ -5,8 +5,8 @@ package mongotest
 import (
 	"testing"
 
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // TestDiffNumericIndexPath: a numeric path component (arr.N) must resolve to the array element at that
@@ -18,7 +18,6 @@ func TestDiffNumericIndexPath(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 
 	docs := []bson.Raw{
 		docWithID(0, bE("arr", bson.A{bD(bE("x", int32(1)))})),                        // [ {x:1} ]
@@ -46,6 +45,6 @@ func TestDiffNumericIndexPath(t *testing.T) {
 	}
 
 	for _, f := range filters {
-		seedAndCompareIn(t, b, coll, docs, f, byID)
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, f, bson.D{}, bsoncompare.ByteExact())})
 	}
 }

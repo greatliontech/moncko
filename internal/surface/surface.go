@@ -455,8 +455,8 @@ var Runners = map[EvidenceRunner]RunnerDef{
 	// to the compositional expression-tree differential (genExpr in mongotest), which exercises each as a
 	// tree node inside an $expr filter and byte-exactly compares the selected documents (ordered by _id):
 	// the docs echo verbatim through the filter, so byteExact is the precise guarantee its evidence proves
-	// (the same comparator EvidenceQueryTree declares for the matcher; TestDiffExprRapid → seedAndCompareIn
-	// → byteExactSpec).
+	// (the same comparator EvidenceQueryTree declares for the matcher; TestDiffExprRapid → findProbe →
+	// bsoncompare.ByteExact()).
 	EvidenceExprTree: {
 		Name:        EvidenceExprTree,
 		Expectation: ExpectationParity,

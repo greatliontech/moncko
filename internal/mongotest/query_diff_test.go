@@ -232,14 +232,13 @@ func TestDiffFindRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)
 		}
-		seedAndCompareIn(t, b, coll, docs, genTopFilter(t, 3), byID)
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, genTopFilter(t, 3), bson.D{}, bsoncompare.ByteExact())})
 	})
 }
 

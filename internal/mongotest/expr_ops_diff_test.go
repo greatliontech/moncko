@@ -117,7 +117,6 @@ func TestDiffArithmeticRapid(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	rapid.Check(t, func(t *rapid.T) {
 		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
@@ -126,7 +125,7 @@ func TestDiffArithmeticRapid(t *testing.T) {
 		}
 		cmp := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte"}).Draw(t, "cmp")
 		filter := exprD(bD(bE(cmp, bson.A{genArith(t, 3), genArith(t, 3)})))
-		seedAndCompareIn(t, b, coll, docs, filter, byID)
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, filter, bson.D{}, bsoncompare.ByteExact())})
 	})
 }
 

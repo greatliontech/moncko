@@ -18,8 +18,9 @@
 The suite grew ~56 differential family-shapes, and three (`$convert`, `$toHashedIndexKey`, `$rand`) became
 **bespoke drivers** because the region driver (`TestDiffRegions`) hardcoded a single shape (one `$project`,
 independent corpus + spec). The inventory (`differential-algebra.md`) showed the truth: **~84% of all
-differentials are one algebra** (`Seed + Probe + Skip`), three already-shipped helpers *are* that algebra
-(`seedAndCompareIn`, `TestDiffRegions`, `payloadExecutor`), and the algebra breaks at exactly **one** seam
+differentials are one algebra** (`Seed + Probe + Skip`), three already-shipped helpers *were* that algebra
+(the find-parity `seedAndCompareIn` — now retired onto `findProbe`, `TestDiffRegions`, `payloadExecutor`),
+and the algebra breaks at exactly **one** seam
 — **carried state** (9 stateful families, of which only cursors carry a per-backend *handle*).
 
 This core re-states §4's `Op`/`Compare` as typed values so the variation §4 always permitted — *coupling*,
