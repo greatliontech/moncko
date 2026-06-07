@@ -198,7 +198,12 @@ the package split (§3) depends on.
 
 ## 5. Project invariants (the correctness contract)
 
-Each is **spec-tier** now; each `Lands: when code able to violate it is first written`.
+Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 2: **I1, I2, I4, I6
+are enforced** — the typed core + its oracle-free self-tests landed in chunks 1–2 (the closed
+`bsoncompare.Spec`/`propertyCheck` relations, the `move[O]`/Probe shape, the `_id` tiebreak). **I3**'s
+protection is enforced (`guardOracle` gates every verdict) with its latch-home upgrade landing in chunk 5.
+**I5**'s two-`seqState` provenance is structural in `runSeq` (pinned by a self-test) with its carried-state
+consumers (cursors) landing in chunk 5.
 
 - **I1 — contract-relevant projection** *(clause-explicit, §5)*. A divergence is reported iff the
   contract-relevant projection differs — no more, no less. *violation:* byte-comparing a server-constructed

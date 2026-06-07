@@ -5,8 +5,11 @@ Lands: now unblocked — the generic spine-driven region driver has landed (`sur
 is complete. This is its own dedicated chunk that builds the `exprEvalError` runner and retrofits all families
 at once. Sequenced after the generic driver so the tight regions compose with it: the generic driver "runs them
 all" over whatever regions a partition declares, so the tightening is purely additive (declare the extra
-regions + register their generators), not a second rewrite. (Note: the three bespoke atoms — `$toHashedIndexKey`,
-`$convert`, `$toUUID` — keep their own drivers; their per-outcome tightening, if any, is local to those.)
+regions + register their generators), not a second rewrite. (The three formerly-bespoke atoms —
+`$toHashedIndexKey`, `$convert`, `$toUUID` — are now folded onto the generic driver as the `regionFamilies`
+families `hashed`/`convert`/`convertUUID` (coupled/multi-arm Trials over the typed differential core,
+`differential-core.md`), so their per-outcome tightening is additive through the same driver, not a special
+case.)
 
 ## The divergence
 
