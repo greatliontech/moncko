@@ -137,6 +137,35 @@ func projectTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, 
 	}
 }
 
+// --- propertyCheck: the one non-equality relation (differential-core.md §4.2; testing.md §5 `property`) ---
+
+// propertyCheck builds a move cmp that applies pred to EACH backend's outcome independently. For a
+// non-deterministic operator under test ($rand/$sample) the two backends draw their own values and do NOT
+// match each other, so a cross-backend equality (findCmp) is meaningless; instead each backend must
+// independently satisfy a named property. It is the single sanctioned predicate-bearing relation — NOT an
+// ad-hoc-comparator hatch (I1): it compares the two outcomes to NEITHER, only asserting a per-backend
+// property, so it cannot weaken an equality compare into a sloppy one. The soundness that earns it — pred MUST
+// run on BOTH backends, else a moncko-only violation slips through — is pinned by
+// TestSeqPropertyCheckAssertsBothBackends.
+func propertyCheck[O any](pred func(t failer, label string, out O)) func(t failer, oracle, moncko O) {
+	return func(t failer, oracle, moncko O) {
+		pred(t, "oracle", oracle)
+		pred(t, "moncko", moncko)
+	}
+}
+
+// propertyProbe is a symmetric Probe (I2) whose relation is a per-backend property, not a cross-backend
+// compare: run the aggregate on both backends, assert pred on each. The caller's pipeline imposes any order
+// it needs (a property over a result sequence — e.g. "≥2 distinct values" — is order-insensitive, so unlike
+// an ordered equality compare it requires no total sort).
+func propertyProbe(coll string, pipeline bson.A, pred func(t failer, label string, out findResult)) Check {
+	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     propertyCheck(pred),
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -235,5 +264,40 @@ func TestSeqInjectsSortTiebreak(t *testing.T) {
 	}
 	if got := withIDTiebreak(bson.D{bE("_id", int32(-1))}); len(got) != 1 {
 		t.Fatalf("withIDTiebreak must not double-add _id, got %v", got)
+	}
+}
+
+// TestSeqPropertyCheckAssertsBothBackends pins the §4.2 property relation's soundness invariant: pred runs on
+// EACH backend independently and the outcomes are compared to NEITHER. A violation on EITHER backend must be
+// caught (so a moncko-only $rand bug cannot slip), and a satisfying pair must pass. The pairs DISCRIMINATE —
+// one outcome in [0,1), the other 5.0 — so a builder that ran pred on only one backend would miss the
+// violation on the other side and this test would fail (mutation: drop the moncko pred call → moncko-violates
+// survives).
+func TestSeqPropertyCheckAssertsBothBackends(t *testing.T) {
+	pred := func(t failer, label string, out findResult) {
+		for _, d := range out.docs {
+			if f, ok := d.Lookup("r").DoubleOK(); !ok || !(f >= 0 && f < 1) {
+				t.Errorf("%s: result %s outside the property [0,1)", label, d.String())
+			}
+		}
+	}
+	cmp := propertyCheck(pred)
+	good := findResult{docs: []bson.Raw{docWithID(0, bE("r", 0.5))}}
+	bad := findResult{docs: []bson.Raw{docWithID(0, bE("r", 5.0))}}
+	for _, c := range []struct {
+		name           string
+		oracle, moncko findResult
+		wantErr        bool
+	}{
+		{"both-good", good, good, false},
+		{"moncko-violates", good, bad, true}, // caught only if pred ran on the moncko side
+		{"oracle-violates", bad, good, true}, // caught only if pred ran on the oracle side
+		{"both-violate", bad, bad, true},
+	} {
+		rec := &recordingFailer{}
+		cmp(rec, c.oracle, c.moncko)
+		if (rec.errors > 0) != c.wantErr {
+			t.Errorf("%s: propertyCheck errors=%d, wantErr=%v (pred must run on both backends, compare neither)", c.name, rec.errors, c.wantErr)
+		}
 	}
 }

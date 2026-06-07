@@ -157,7 +157,7 @@ func cmdProbe(db string, cmd bson.D, spec bsoncompare.Spec) Check
 | `shape` | `Shape(paths…)` |
 | `oracleOKMonckoUnsupported` | the fail-loud asymmetry helper |
 
-**`propertyCheck(pred)` — the one non-equality compare.** `$rand`/`$sample` are non-deterministic: the
+**`propertyCheck(pred)` — the one non-equality compare** (realizes `testing.md` §5 `property`)**.** `$rand`/`$sample` are non-deterministic: the
 backends do not match each other; each must independently satisfy a property (value ∈ [0,1), the right
 cardinality). `propertyCheck(pred func(t failer, label string, out O))` is a named builder whose `cmp`
 runs `pred` on each backend's outcome — the single sanctioned predicate-bearing relation. It is named and

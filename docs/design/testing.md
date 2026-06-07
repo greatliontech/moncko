@@ -98,6 +98,14 @@ Compare modes (refines `wire-command-store.md` §8 decision #4):
   MongoDB-valid surface is classified as explicitly unimplemented rather than silently succeeding or
   degrading to unknown/malformed. Use small deterministic fixtures unless a constrained valid-shape
   generator is needed for one unsupported family.
+- **`property`** — for a **non-deterministic operator under test** (`$rand`, `$sample`), whose value is
+  non-deterministic *by contract*: the two backends draw independently and do **not** match each other, so a
+  cross-backend equality is meaningless. Instead each backend's outcome must independently satisfy a **named
+  property** (a `$rand` result is a `double` in `[0,1)`; a non-folded `$rand` yields ≥2 distinct values over
+  many documents; an N-doc `$sample` returns N distinct corpus docs). It is the **one non-equality relation**
+  — it asserts the property on **both** backends and compares them to neither — never a relaxation of an
+  equality compare (those stay `byteExact`/`logical`). It realizes the "nondeterministic generators … where
+  they are under test" case noted below; in the harness it is `propertyCheck` (`differential-core.md` §4.2).
 - **envelope strip** (always) — cursor `id`, `$clusterTime`, `operationTime`, `topologyVersion`.
 
 **Never** generic payload normalization or blanket numeric fuzziness (it masks divergences). Inputs are
