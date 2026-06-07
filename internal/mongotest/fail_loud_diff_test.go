@@ -7,25 +7,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/greatliontech/moncko/internal/mongoerr"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
-
-func assertOracleOKMonckoUnsupportedOnDB(t *testing.T, b *backends, db, label string, cmd bson.D) {
-	t.Helper()
-	_, oc, ook := runCmdOnDB(t, b.oracle, db, cmd)
-	if !ook {
-		t.Fatalf("%s: oracle rejected fail-loud fixture with code %d; command=%v", label, oc, cmd)
-	}
-	_, mc, mok := runCmdOnDB(t, b.moncko, db, cmd)
-	if mok {
-		t.Fatalf("%s: moncko succeeded; expected loud unimplemented code %d; command=%v", label, mongoerr.CodeCommandNotSupported, cmd)
-	}
-	if mc != int32(mongoerr.CodeCommandNotSupported) {
-		t.Fatalf("%s: moncko error code=%d, want %d; command=%v", label, mc, mongoerr.CodeCommandNotSupported, cmd)
-	}
-}
 
 // runBothRejectPayload drives the EvidenceBothReject contract through the typed core: seed the fixture (if
 // any), then a bothRejectProbe asserts BOTH backends reject the command — moncko with the loud
@@ -95,7 +79,10 @@ func runFailLoudPayload(t *testing.T, b *backends, payload failLoudPayload) {
 	default:
 		t.Fatalf("%s: unknown fail-loud setup %q", payload.label, payload.setup)
 	}
-	assertOracleOKMonckoUnsupportedOnDB(t, b, payload.database(), payload.label, payload.cmd(coll))
+	// The setup above is deliberately asymmetric for the geo/text fixtures (createOracleIndex builds the
+	// index on the oracle only), so it cannot use runSeq's symmetric seed; runChecks runs the asymmetry
+	// Probe over the fixture this body already established.
+	runChecks(t, b, []Check{failLoudProbe(payload.database(), payload.cmd(coll))})
 }
 
 // createOracleIndex creates an index on the ORACLE only — the index a geo-near / $text fail-loud fixture

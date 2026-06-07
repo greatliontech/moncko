@@ -69,6 +69,15 @@ func runSeq(t failer, b *backends, coll string, corpus []bson.Raw, steps []Check
 	if len(corpus) > 0 {
 		insertBoth(t, b, coll, corpus)
 	}
+	runChecks(t, b, steps)
+}
+
+// runChecks threads two per-backend states (I5) through the steps over an ALREADY-established fixture — the
+// seedless core of runSeq. A family whose fixture is ASYMMETRIC (the fail-loud geo/text runners create an
+// index on the oracle only, which insertBoth's symmetric seed cannot express) sets it up itself, then runs
+// its Probes here; runSeq is the common case that seeds a symmetric corpus first.
+func runChecks(t failer, b *backends, steps []Check) {
+	t.Helper()
 	var oracle, moncko seqState
 	for _, s := range steps {
 		s.check(t, b, &oracle, &moncko)
@@ -279,6 +288,32 @@ func bothRejectProbe(db string, cmd bson.D) Check {
 	}
 }
 
+// compareCmdOracleOKMonckoUnsupported is the §5 oracleOKMonckoUnsupported asymmetry relation (NOT parity):
+// the oracle must accept the command and moncko must reject it with the loud CommandNotSupported (115). It
+// proves a MongoDB-valid surface is classified as explicitly unimplemented rather than silently succeeding
+// or degrading. A rejecting oracle is fatal — it means a broken fixture, not a moncko divergence.
+func compareCmdOracleOKMonckoUnsupported(t failer, oracle, moncko cmdOutcome) {
+	t.Helper()
+	if !oracle.ok {
+		t.Fatalf("oracle rejected a fail-loud fixture with code %d; expected success", oracle.code)
+	}
+	if moncko.ok {
+		t.Fatalf("moncko accepted a fail-loud fixture; expected loud unimplemented code %d", mongoerr.CodeCommandNotSupported)
+	}
+	if moncko.code != int32(mongoerr.CodeCommandNotSupported) {
+		t.Fatalf("moncko error code=%d, want %d", moncko.code, mongoerr.CodeCommandNotSupported)
+	}
+}
+
+// failLoudProbe runs cmd on both backends in db and asserts the oracle accepts it while moncko loud-rejects
+// it (compareCmdOracleOKMonckoUnsupported).
+func failLoudProbe(db string, cmd bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     compareCmdOracleOKMonckoUnsupported,
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -442,11 +477,31 @@ func TestSeqCmdRelations(t *testing.T) {
 		{"bothReject/moncko-accepts", compareCmdBothReject, fail73, ok, true},
 		{"bothReject/moncko-wrong-code", compareCmdBothReject, fail73, fail5, true},
 		{"bothReject/oracle-accepts", compareCmdBothReject, ok, loud, true},
+		// asymmetry: oracle must accept, moncko must reject with the loud code.
+		{"asym/oracle-ok-moncko-loud", compareCmdOracleOKMonckoUnsupported, ok, loud, false},
+		{"asym/moncko-accepts", compareCmdOracleOKMonckoUnsupported, ok, ok, true},
+		{"asym/moncko-wrong-code", compareCmdOracleOKMonckoUnsupported, ok, fail5, true},
+		{"asym/oracle-rejects", compareCmdOracleOKMonckoUnsupported, fail5, loud, true},
 	} {
 		rec := &recordingFailer{}
 		c.cmp(rec, c.oracle, c.moncko)
 		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
 			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
 		}
+	}
+}
+
+// TestSeqRunChecksRunsEveryStep pins that runChecks drives EVERY step. A vacuous loop that ran none would
+// make every differential (parity and asymmetry alike) pass silently — the worst failure mode, undetectable
+// by any parity test. The fake step's advance ignores its nil client; its cmp counts invocations. Oracle-free.
+func TestSeqRunChecksRunsEveryStep(t *testing.T) {
+	var ran int
+	step := move[int]{
+		advance: func(_ failer, _ *mongo.Client, _ *seqState) int { return 0 },
+		cmp:     func(_ failer, _, _ int) { ran++ },
+	}
+	runChecks(&recordingFailer{}, &backends{}, []Check{step, step, step})
+	if ran != 3 {
+		t.Fatalf("runChecks ran %d/3 steps", ran)
 	}
 }
