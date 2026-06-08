@@ -135,28 +135,41 @@ non-fix.)
 
 ```go
 // findResult relations (the doc-bearing §5 modes) — compareResults stays in mongotest (it is findResult-
-// bound), delegating the document relation to bsoncompare.EqualBySeq.
-func compareFind(spec bsoncompare.Spec) func(t failer, o, m findResult)
+// bound), delegating the document relation to bsoncompare.DocsEqual/SeqEqual. findCmp wraps it from a closed
+// bsoncompare.Spec; parseError composes it with a per-backend expected-code ground truth (both reject).
+func findCmp(spec bsoncompare.Spec) func(t failer, o, m findResult)
+func parseError(expected int32) func(t failer, o, m findResult)
 
-// aggProbe ties an aggregate (→ findResult) to a findResult relation. A cmdReply relation here is a
-// COMPILE error (I4). constructed is the per-probe projection policy (§4.4). aggProbe CANNOT inject the
-// tiebreak — the sort's position depends on the pipeline's stages (a $group, say, must sort AFTER it) —
-// so for an ordered spec the CALLER's pipeline must impose a total sort (a $sort including _id, effectively
-// last; projectPipeline does). Only findProbe injects (its sort is unambiguous). (I6)
-func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec, constructed []string) Check
+// aggProbe ties an aggregate (→ findResult) to a findResult relation. A command relation here is a COMPILE
+// error (I4). aggProbe CANNOT inject the tiebreak — the sort's position depends on the pipeline's stages (a
+// $group must sort AFTER it) — so for an ordered spec the CALLER's pipeline must impose a total sort
+// (projectPipeline does); only findProbe injects (its sort is unambiguous). The per-probe constructed-path
+// policy (§4.4) rides the spec (spec.WithConstructed). (I6)
+func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec) Check
 func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check
-func cmdProbe(db string, cmd bson.D, spec bsoncompare.Spec) Check
-// ... one builder per (run verb × outcome type); the verb set is closed (differential-algebra.md §2).
+
+// command-outcome relations — a command's outcome is the (reply, code, ok) envelope the findResult arm
+// cannot express. They are NAMED closed relations over cmdOutcome (NOT bsoncompare.Spec values): the
+// reply-DOCUMENT part, where a mode needs one, delegates to a closed bsoncompare.Spec, while the OK/code
+// envelope and moncko's loud-code policy stay in the test machinery (the §3 boundary). A findResult relation
+// on a command probe is a COMPILE error (I4). Likewise the name-set relations over nameSetOutcome, where
+// only the projected name set is contractual (listCollections/listDatabases — the full reply docs differ).
+func cmdReply(spec bsoncompare.Spec) func(t failer, o, m cmdOutcome) // parity + on-success reply by spec
+func compareCmdBothOK / compareCmdBothReject / compareCmdOracleOKMonckoUnsupported func(failer, o, m cmdOutcome)
+func nameSetEquals(want []string) / nameSetContains(must []string, absent string) func(failer, o, m nameSetOutcome)
+// ... one named relation + probe per (run verb × outcome type); the verb set is closed (differential-algebra.md §2).
 ```
 
-| §5 mode (`testing.md` §5) | `bsoncompare.Spec` |
+| §5 mode (`testing.md` §5) | realization |
 |---|---|
-| `byteExact` | `ByteExact()` |
-| `logicalOrdered` / `logicalSet` | `Logical(order, paths…)` |
-| `boundedDoubleApprox` | `BoundedDouble(paths…)` |
-| `commandOutcome` / `errorCode` | `Outcome()` / `Code()` |
-| `shape` | `Shape(paths…)` |
-| `oracleOKMonckoUnsupported` | the fail-loud asymmetry helper |
+| `byteExact` | `bsoncompare.ByteExact()` |
+| `logicalOrdered` / `logicalSet` | `bsoncompare.Logical()` / `LogicalSet()` |
+| `boundedDoubleApprox` | `bsoncompare.BoundedDouble(paths…)` |
+| `commandOutcome` / `errorCode` | named `cmdOutcome` relations (`cmdReply(spec)`, `compareCmdBothOK`, the parity+code projection); reply-doc rides a closed `bsoncompare.Spec` |
+| `oracleOKMonckoUnsupported` / both-reject | `compareCmdOracleOKMonckoUnsupported` / `compareCmdBothReject` (the loud-code policy is test-machinery, not bsoncompare) |
+| name-set (listCollections/listDatabases) | `nameSetEquals(want)` / `nameSetContains(must, absent)` over `nameSetOutcome` |
+
+(`testing.md` §5 `shape` is **not** realized: no class-iv runner needed per-field type/constraint comparison — the reply-subset cases, e.g. `drop`, are byte-stable and use `ByteExact` — so `bsoncompare.Shape` was not built.)
 
 **`propertyCheck(pred)` — the one non-equality compare** (realizes `testing.md` §5 `property`)**.** `$rand`/`$sample` are non-deterministic: the
 backends do not match each other; each must independently satisfy a property (value ∈ [0,1), the right
@@ -199,9 +212,12 @@ the package split (§3) depends on.
 
 ## 5. Project invariants (the correctness contract)
 
-Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 2: **I1, I2, I4, I6
-are enforced** — the typed core + its oracle-free self-tests landed in chunks 1–2 (the closed
-`bsoncompare.Spec`/`propertyCheck` relations, the `move[O]`/Probe shape, the `_id` tiebreak). **I3**'s
+Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 4: **I1, I2, I4, I6
+are enforced** — the typed core + every arm landed through chunk 4 with its oracle-free self-tests: the
+closed `bsoncompare.Spec`/`propertyCheck` relations + the `move[O]`/Probe shape + the `_id` tiebreak (chunks
+1–2), then the command-outcome arm (`cmdOutcome` + `cmdReply`/`compareCmdBothOK`/`compareCmdBothReject`/
+`compareCmdOracleOKMonckoUnsupported`), the name-set relations, and `parseError` (chunk 4) — so I1's
+no-ad-hoc-comparator and I4's typed linkage now hold across the whole class-iv command surface. **I3**'s
 protection is enforced (`guardOracle` gates every verdict) with its latch-home upgrade landing in chunk 5.
 **I5**'s two-`seqState` provenance is structural in `runSeq` (pinned by a self-test) with its carried-state
 consumers (cursors) landing in chunk 5.
@@ -242,11 +258,21 @@ consumers (cursors) landing in chunk 5.
 |---|---|---|
 | (i) single-probe independent | ~30 | `Seq` of one Probe via a `projectTrial`/`findTrial` builder (this is `TestDiffRegions` today) |
 | (ii) coupled / multi-arm | 3 | a Trial closure — convert draws `in` once (coupling); hashed returns 2 Probes; rand branches + `propertyCheck` |
-| (iv) fixed-fixture (payload runners) | 13 | a Trial whose corpus+steps are table-driven — `payloadExecutor` already is this |
+| (iv) fixed-fixture (payload runners) | 13 | a Trial whose corpus+steps are table-driven, run via `runChecks` over the bespoke fixture — migrated in chunk 4 (see the carve note below) |
 | (v) mutation + post-state | 4 | a Seq of 2 Probes (reply + `runFindAllByID`) — no carry |
 | (iii) stateful sequence | 9 | a `Seq` — 8 are Probe sequences; cursors carry `seqState.cursorID` |
 
 The 3 bespoke region drivers and `$rand` collapse into class (ii)/(iii): **zero exiles.**
+
+**Chunk-4 carve (refined during implementation).** Of the 13 class-(iv) runners, chunk 4 migrated **10** onto
+the command-outcome / name-set / `parseError` arms via `runChecks` — failLoud, bothReject, lenient, create,
+rename, drop, listCollections, listDatabases, and stage/metaParseError. **3 deferred to chunk 5:**
+`dropDatabaseOutcome` (its post-state is a cross-database collection-count, a class-(iii) stateful-family
+concern, not the command-reply model) and the two cursor-carried runners `cursorBatch` and `commandError`
+(their getMore arms read each backend's own server cursor id — the `seqState.cursorID` carried-handle case).
+The structural seam is **carried handle / cross-resource state**, not operation name: the §4.3 prose grouped
+"the DDL replies, dropDatabase, rename" together, but rename/create/drop are single-command reply differentials
+with no carried state (chunk 4), while dropDatabase's cross-db post-state and the cursors are class (iii).
 
 ## 7. Migration plan (chunked; checkpoint each — decision D3)
 
@@ -264,12 +290,17 @@ The 3 bespoke region drivers and `$rand` collapse into class (ii)/(iii): **zero 
   self-contained stopping point.
 - **Chunk 3 — single-probe families (class i tail + v).** Migrate the rapid parity differentials and the
   mutation+post-state writes onto Trials; retire `seedAndCompareIn` (it becomes a `findTrial`).
-- **Chunk 4 — fixed-fixture runners (class iv).** Re-express `payloadExecutor`/`payloadChecker` as the
-  table-driven Trial family, preserving the hermetic/conformance split + the `RunnerDef` contract.
-- **Chunk 5 — carried state (class iii).** Migrate the 8 identical-command stateful families as Probe
-  sequences and cursors as a `seqState.cursorID` Seq; encode I5. Cut the oracle-down latch from the package
-  global onto `Backends` (I3): with the legacy families collapsed onto the core, the cutover threads the
-  latch handle through `move.check` + the few remaining helpers (~10 sites), not the whole suite.
+- **Chunk 4 — fixed-fixture runners (class iv). _Done._** Re-expressed `payloadExecutor`/`payloadChecker` as
+  the table-driven Trial family over `runChecks`, preserving the hermetic/conformance split + the `RunnerDef`
+  contract. Built the command-outcome arm (`cmdOutcome` + the named relations) + the name-set relations +
+  `parseError`, and migrated 10 of the 13 runners; `dropDatabaseOutcome` + the 2 cursor runners deferred to
+  chunk 5 (the §6 carve note).
+- **Chunk 5 — carried state (class iii).** Migrate the identical-command stateful families as Probe
+  sequences — including `dropDatabaseOutcome` and the two cursor-carried class-(iv) runners (`cursorBatch`,
+  `commandError`) deferred from chunk 4 — and cursors (find→getMore→killCursors) as a `seqState.cursorID`
+  Seq; encode I5. Cut the oracle-down latch from the package global onto `Backends` (I3): with the legacy
+  families collapsed onto the core, the cutover threads the latch handle through `move.check` + the few
+  remaining helpers (~10 sites), not the whole suite.
 - **Chunk 6 — close-out.** Promote the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
   realization); update `architecture.md`'s package graph for `bsoncompare`; delete
   `differential-algebra.md` (promoted).
