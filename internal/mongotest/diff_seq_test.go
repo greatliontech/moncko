@@ -225,6 +225,17 @@ func propertyProbe(coll string, pipeline bson.A, pred func(t failer, label strin
 // compile error. The mutation mutates the shared server-side collection on both backends in lockstep (a
 // symmetric Probe, I2), and runSeq's step order guarantees the readback observes the post-mutation state.
 
+// insertProbe runs one insert command on both backends and compares the insert outcome (inserted count +
+// per-statement write errors) — a move over insertOutcome.
+func insertProbe(coll string, docs []bson.Raw, ordered bool) Check {
+	return move[insertOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) insertOutcome {
+			return runInsert(t, c, coll, docs, ordered)
+		},
+		cmp: compareInsertOutcome,
+	}
+}
+
 // updateProbe runs one update command on both backends and compares the write outcome (n / nModified /
 // upserted / write-errors) — a move over updateOutcome, not findResult.
 func updateProbe(coll string, updates bson.A) Check {

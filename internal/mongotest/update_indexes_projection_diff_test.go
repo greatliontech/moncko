@@ -705,14 +705,6 @@ func listIndexesProbe(coll string) Check {
 	}
 }
 
-// compareListIndexes is the imperative composition of listIndexesProbe's pieces (run both backends, compare via
-// compareIndexList) — retained for the unique/partial index tests still on the imperative form; it folds into
-// listIndexesProbe when they migrate (chunk 5.5).
-func compareListIndexes(t failer, b *backends, coll string) {
-	t.Helper()
-	compareIndexList(t, runIndexList(t, b.oracle, coll), runIndexList(t, b.moncko, coll))
-}
-
 // indexDropOutcome is the contract-relevant projection of a dropIndexes reply: success/failure + nIndexesWas.
 type indexDropOutcome struct {
 	failed bool
@@ -840,12 +832,6 @@ func uniqueSpec(name string, key bson.D) bson.A {
 	return bson.A{bD(bE("key", key), bE("name", name), bE("unique", true))}
 }
 
-// compareInsertBoth seeds an insert on both backends and compares the outcome.
-func compareInsertBoth(t failer, b *backends, coll string, docs []bson.Raw) {
-	t.Helper()
-	compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, false), runInsert(t, b.moncko, coll, docs, false))
-}
-
 // TestDiffUniqueIndexes: unique-index enforcement parity (ENUMERATED, bounded DDL — index builds churn
 // the oracle's WiredTiger). A unique index rejects duplicate keys on insert / update / build (code
 // 11000), treats a missing field as a null key (two missing → dup) and collides values across numeric
@@ -857,7 +843,6 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	// Materialize the collection on both so createIndexes always reports createdCollectionAutomatically=false.
 	insertBoth(t, b, coll, []bson.Raw{uDoc(99, 999)})
 	reset := func() {
@@ -866,36 +851,44 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	}
 	single := uniqueSpec("u_1", bD(bE("u", int32(1))))
 
+	// Each scenario is a Probe sequence over the reused collection: reset() + any bare index/seed setup
+	// establishes the (symmetric) fixture, then the compared steps run as Probes via runChecks. A bare
+	// runCreateIndexes pair is fixture setup (the create reply is not the assertion); a createIndexesProbe is
+	// where the create reply IS compared (build-over-duplicates / conflict). findProbe imposes the {_id:1}
+	// total sort (I6) the old explicit byID sort supplied.
+
 	// 1. insert with a duplicate scalar value → the duplicate is a 11000 write error.
 	reset()
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
-	compareListIndexes(t, b, coll) // echoes unique:true
-	compareInsertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2)), uDoc(2, int32(1))})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, single),
+		listIndexesProbe(coll), // echoes unique:true
+		insertProbe(coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2)), uDoc(2, int32(1))}, false),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+	})
 
 	// 2. cross-type collision: 1 (int) and 1.0 (double) are the same key.
 	reset()
 	runCreateIndexes(t, b.oracle, coll, single)
 	runCreateIndexes(t, b.moncko, coll, single)
-	compareInsertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, float64(1.0))})
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, float64(1.0))}, false)})
 
 	// 3. a missing field is indexed as null → two documents missing it collide.
 	reset()
 	runCreateIndexes(t, b.oracle, coll, single)
 	runCreateIndexes(t, b.moncko, coll, single)
-	compareInsertBoth(t, b, coll, []bson.Raw{noUDoc(0), noUDoc(1)})
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{noUDoc(0), noUDoc(1)}, false)})
 
 	// 4. building a unique index over a collection that already holds duplicates fails (11000).
 	reset()
 	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(5)), uDoc(1, int32(5))})
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
+	runChecks(t, b, []Check{createIndexesProbe(coll, single)})
 
 	// 5. a compound unique index keys on the (a, b) tuple.
 	reset()
 	compound := uniqueSpec("a_1_b_1", bD(bE("a", int32(1)), bE("b", int32(1))))
 	runCreateIndexes(t, b.oracle, coll, compound)
 	runCreateIndexes(t, b.moncko, coll, compound)
-	compareInsertBoth(t, b, coll, []bson.Raw{abDoc2(0, 1, 1), abDoc2(1, 1, 2), abDoc2(2, 1, 1)}) // doc2 dups doc0
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{abDoc2(0, 1, 1), abDoc2(1, 1, 2), abDoc2(2, 1, 1)}, false)}) // doc2 dups doc0
 
 	// 6. an update that would create a duplicate is rejected (11000).
 	reset()
@@ -903,8 +896,10 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	runCreateIndexes(t, b.moncko, coll, single)
 	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2))})
 	upd := bson.A{bD(bE("q", bD(bE("_id", int32(1)))), bE("u", bD(bE("$set", bD(bE("u", int32(1)))))), bE("multi", false), bE("upsert", false))}
-	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
+	runChecks(t, b, []Check{
+		updateProbe(coll, upd),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+	})
 
 	abArr := func(id int, a, bv any) bson.Raw {
 		return docWithID(id, bE("a", a), bE("bv", bv))
@@ -915,47 +910,47 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	reset()
 	runCreateIndexes(t, b.oracle, coll, single)
 	runCreateIndexes(t, b.moncko, coll, single)
-	compareInsertBoth(t, b, coll, []bson.Raw{
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
 		uDoc(0, bson.A{1, 2}), // {1,2}
 		uDoc(1, bson.A{2, 3}), // shares 2 → 11000
 		uDoc(2, bson.A{4, 5}), // disjoint → ok
 		uDoc(3, bson.A{6, 6}), // within-doc repeat → key {6}, ok
 		uDoc(4, int32(6)),     // scalar 6 collides with doc3's element 6 → 11000
 		uDoc(5, float64(4.0)), // 4.0 collides with doc2's element 4 (cross-type) → 11000
-	})
+	}, false)})
 
 	// 8. empty array → undefined (two collide), distinct from a missing field → null.
 	reset()
 	runCreateIndexes(t, b.oracle, coll, single)
 	runCreateIndexes(t, b.moncko, coll, single)
-	compareInsertBoth(t, b, coll, []bson.Raw{
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
 		uDoc(0, bson.A{}),    // undefined
 		noUDoc(1),            // null — distinct from undefined → ok
 		uDoc(2, bson.A{}),    // undefined again → collides with doc0 → 11000
 		uDoc(3, bson.A{nil}), // [null] → key null → collides with doc1's missing→null → 11000
-	})
+	}, false)})
 
 	// 9. compound multikey with ONE array field keys on the (element, scalar) tuples.
 	reset()
 	compoundAB := uniqueSpec("a_1_bv_1", bD(bE("a", int32(1)), bE("bv", int32(1))))
 	runCreateIndexes(t, b.oracle, coll, compoundAB)
 	runCreateIndexes(t, b.moncko, coll, compoundAB)
-	compareInsertBoth(t, b, coll, []bson.Raw{
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
 		abArr(0, bson.A{1, 2}, 9), // {(1,9),(2,9)}
 		abArr(1, 2, 9),            // (2,9) → collides → 11000
 		abArr(2, 2, 8),            // (2,8) → disjoint → ok
-	})
+	}, false)})
 
 	// 10. compound index with TWO array fields in one document → CannotIndexParallelArrays (171).
 	reset()
 	runCreateIndexes(t, b.oracle, coll, compoundAB)
 	runCreateIndexes(t, b.moncko, coll, compoundAB)
-	compareInsertBoth(t, b, coll, []bson.Raw{abArr(0, bson.A{1, 2}, bson.A{3, 4})})
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{abArr(0, bson.A{1, 2}, bson.A{3, 4})}, false)})
 
 	// 11. building a unique index over a collection whose array values share an element fails (11000).
 	reset()
 	insertBoth(t, b, coll, []bson.Raw{uDoc(0, bson.A{1, 2}), uDoc(1, bson.A{2, 3})})
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, single), runCreateIndexes(t, b.moncko, coll, single))
+	runChecks(t, b, []Check{createIndexesProbe(coll, single)})
 
 	axyDoc := func(id int, a any) bson.Raw {
 		return docWithID(id, bE("a", a))
@@ -969,11 +964,13 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	// collides.
 	reset()
 	axy := uniqueSpec("a.x_1_a.y_1", bD(bE("a.x", int32(1)), bE("a.y", int32(1))))
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, axy), runCreateIndexes(t, b.moncko, coll, axy))
-	compareInsertBoth(t, b, coll, []bson.Raw{
-		axyDoc(0, bson.A{xy(1, 2), xy(3, 4)}), // {(1,2),(3,4)}
-		axyDoc(1, bson.A{xy(1, 4)}),           // (1,4) disjoint under correlation → ok
-		axyDoc(2, bson.A{xy(3, 4)}),           // (3,4) → collides with doc0 → 11000
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, axy),
+		insertProbe(coll, []bson.Raw{
+			axyDoc(0, bson.A{xy(1, 2), xy(3, 4)}), // {(1,2),(3,4)}
+			axyDoc(1, bson.A{xy(1, 4)}),           // (1,4) disjoint under correlation → ok
+			axyDoc(2, bson.A{xy(3, 4)}),           // (3,4) → collides with doc0 → 11000
+		}, false),
 	})
 
 	// 13. {a.x:1, a.y:1} where `a` is an OBJECT whose members x and y are themselves arrays → a.x and a.y
@@ -984,7 +981,7 @@ func TestDiffUniqueIndexes(t *testing.T) {
 	objAB := func(id int) bson.Raw {
 		return docWithID(id, bE("a", bD(bE("x", bson.A{1, 2}), bE("y", bson.A{3, 4}))))
 	}
-	compareInsertBoth(t, b, coll, []bson.Raw{objAB(0)})
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{objAB(0)}, false)})
 }
 
 // TestDiffHint: an index `hint` is validated against the collection's indexes — a hint that resolves to
