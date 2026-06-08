@@ -3,7 +3,6 @@
 package mongotest
 
 import (
-	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
@@ -13,59 +12,23 @@ import (
 // and the "non-integer error" region. Each run's generators emit ONLY that region's kinds, so the region's
 // declared strength is exactly what is proven (mirroring the math family's success/null/error split).
 
-// genBitIntLong draws an int/long bitwise operand value — the operable kinds, full-range to exercise the
-// int∘int→int vs any-long→long result-type rule and sign-extension into the int64 fold.
-func genBitIntLong(t *rapid.T) value.Value {
-	if rapid.Bool().Draw(t, "bil") {
-		return value.Int32(rapid.Int32().Draw(t, "bi"))
-	}
-	return value.Int64(rapid.Int64().Draw(t, "bl"))
-}
-
-// genBitNonInteger draws a non-int/long operand a bitwise op rejects — a double (TypeMismatch 14) or a
-// non-numeric string/bool (TypeMismatch 14 for the variadic ops, 28765 for $bitNot's numeric() check) — the
-// {double, other} error-region kinds.
-func genBitNonInteger(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 2).Draw(t, "bni") {
-	case 0:
-		return value.Double(genFloat(t))
-	case 1:
-		return value.Str("x")
-	default:
-		return value.Bool(rapid.Bool().Draw(t, "bnb"))
-	}
-}
-
-// genBitwiseSuccessDoc seeds {_id, a, b, c} all int/long — the "int/long" success region (every bitwise op
-// produces a byte-exact int/long result). The success run carries the multi-operand richness; the null/error
-// runs drive a single operand (their guarantee holds per-operand).
+// genBitwiseSuccessDoc seeds {_id, a, b, c} all int/long from the genBitIntLong SOURCE via regionFieldDoc (so
+// the corpus cannot emit a non-int/long operand — the generator⊆Domain enforcement). The success run carries the
+// multi-operand richness; the null/error runs drive a single operand (their guarantee holds per-operand).
 func genBitwiseSuccessDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	for _, f := range []string{"a", "b", "c"} {
-		d.Set(f, genBitIntLong(t))
-	}
-	return mustRawDoc(d)
+	return regionFieldDoc(t, id, genBitIntLong, "a", "b", "c")
 }
 
-// genBitwiseNullDoc seeds {_id, a} nullish (null or missing) — the "null" region: a nullish operand makes any
-// bitwise op return null (byte-exact on both backends). Only $a is referenced by genBitwiseNullSpec.
+// genBitwiseNullDoc seeds {_id, a} from the genBitNullishV source (a Missing draw is dropped → $a resolves
+// missing) — the "null" region: a nullish operand makes any bitwise op return null (byte-exact).
 func genBitwiseNullDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	if rapid.Bool().Draw(t, "bnull") {
-		d.Set("a", value.Null{})
-	} // else $a is missing (also nullish)
-	return mustRawDoc(d)
+	return regionFieldDoc(t, id, genBitNullishV, "a")
 }
 
-// genBitwiseErrorDoc seeds {_id, a} non-int/long (double or non-numeric) — the "non-integer error" region: a
-// field operand makes the op raise an eval-time error and both backends reject with the same code.
+// genBitwiseErrorDoc seeds {_id, a} from the genBitNonInteger source (double or non-numeric) — the "non-integer
+// error" region: the field operand makes the op raise an eval-time error and both backends agree on the code.
 func genBitwiseErrorDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	d.Set("a", genBitNonInteger(t))
-	return mustRawDoc(d)
+	return regionFieldDoc(t, id, genBitNonInteger, "a")
 }
 
 // genBitSuccessOperand draws an int/long success operand: a corpus field path ($a/$b/$c, all int/long in the

@@ -42,6 +42,9 @@ func kindRegionRuns() []kindRegionRun {
 		{family: "math", label: "trig int-long-double", atom: "$sin", region: "int/long/double", operand: genTrigNum},
 		{family: "math", label: "null", atom: "$abs", region: "null", operand: genMathNullishV},
 		{family: "math", label: "non-numeric error", atom: "$abs", region: "non-numeric error", operand: genNonNumeric},
+		{family: "bitwise", label: "int/long", atom: "$bitAnd", region: "int/long", operand: genBitIntLong},
+		{family: "bitwise", label: "null", atom: "$bitAnd", region: "null", operand: genBitNullishV},
+		{family: "bitwise", label: "non-integer error", atom: "$bitAnd", region: "non-integer error", operand: genBitNonInteger},
 	}
 }
 
