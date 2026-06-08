@@ -1,11 +1,15 @@
 # Domain as a predicate algebra — the region input-characterization, fixed at the root (design)
 
-> **Status: APPROVED — implementing.** The `Domain` **abstraction redesign** (§2–§5, §7) — making a region
-> honestly characterize *value-level* and *positional* input boundaries instead of escape-hatching them per
-> family — is approved; the four §8 decisions are resolved. It lands as the **foundation slice** (§7 steps 2–4:
-> abstraction + meta-tests + behavior-preserving math/bitwise migration), then the value-level families one per
-> slice (§7 step 5). §6's agreement-differential restoration already landed (bitwise). The model amends
-> `surface.md` §3.1 and promotes into it at close-out; this doc stays the kept-current rationale (like
+> **Status: IMPLEMENTING — foundation landed.** The `Domain` **abstraction redesign** (§2–§5, §7) — making a
+> region honestly characterize *value-level* and *positional* input boundaries instead of escape-hatching them
+> per family — is approved (the four §8 decisions are resolved), and the **foundation slice** (§7 steps 2–4:
+> the predicate algebra + the test-side `satisfies` evaluator/registry + the meta-tests over it +
+> behaviour-preserving migration of every family to `KindAt{AllArgs}`) has **landed** (`refactor(surface):
+> Domain becomes a predicate algebra …`), conformance-green with no differential change. §6's
+> agreement-differential restoration also landed (bitwise). **Remaining (§7 step 5):** the structural
+> `mightOverlap` refinement + the value-level/positional families one per slice (`$range` first — it forces the
+> refinement, the value tokens, and `And`/`AnyArg` use) + the generator⊆Domain honesty check (§5). The model
+> amends `surface.md` §3.1 and promotes into it at close-out; this doc stays the kept-current rationale (like
 > `differential-core.md`).
 
 ## 1. The problem — a recurring abstraction gap, not a per-family quirk
