@@ -628,45 +628,64 @@ func compareIndexCreate(t failer, oracle, moncko indexCreateOutcome) {
 	}
 }
 
-// listIndexNames projects listIndexes to a name→spec map (the cursor envelope is excluded).
-func listIndexNames(t failer, c *mongo.Client, coll string) (failed bool, code int32, byName map[string]bson.Raw) {
+// --- index DDL arm (differential-core.md §6 class iii: Probe sequences over a server-side-stateful fixture) ---
+//
+// createIndexes / listIndexes / dropIndexes are symmetric Probes (I2): the same command runs on both backends
+// and a CLOSED named relation compares the two projected outcomes (I1), typed to the run by move[O] (I4). The
+// carried state is the collection's server-side index set, not a seqState handle, so I5 is trivial — every
+// advance ignores st. The relations preserve the exact projected-subset comparisons the bespoke compares used.
+
+// createIndexesProbe runs createIndexes on both backends and compares the createIndexes outcome
+// (numIndexesBefore/After, createdCollectionAutomatically, note presence) via compareIndexCreate.
+func createIndexesProbe(coll string, specs bson.A) Check {
+	return move[indexCreateOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexCreateOutcome {
+			return runCreateIndexes(t, c, coll, specs)
+		},
+		cmp: compareIndexCreate,
+	}
+}
+
+// indexListOutcome is the contract-relevant projection of a listIndexes reply: success/failure + the
+// name→spec map (the cursor envelope is excluded).
+type indexListOutcome struct {
+	failed bool
+	code   int32
+	byName map[string]bson.Raw
+}
+
+// runIndexList projects listIndexes to an indexListOutcome.
+func runIndexList(t failer, c *mongo.Client, coll string) indexListOutcome {
 	t.Helper()
 	res, code, ok := runCmd(t, c, bD(bE("listIndexes", coll)))
 	if !ok {
-		return true, code, nil
+		return indexListOutcome{failed: true, code: code}
 	}
 	cur, _ := res.Lookup("cursor").DocumentOK()
 	fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
 	elems, _ := bson.Raw(fb).Elements()
-	byName = make(map[string]bson.Raw, len(elems))
+	byName := make(map[string]bson.Raw, len(elems))
 	for _, e := range elems {
 		d, _ := e.Value().DocumentOK()
 		name, _ := bson.Raw(d).Lookup("name").StringValueOK()
 		byName[name] = bson.Raw(d)
 	}
-	return false, 0, byName
+	return indexListOutcome{byName: byName}
 }
 
-func compareListIndexes(t failer, b *backends, coll string) {
+// compareIndexList is the listIndexes relation: success/failure + code parity, then on success BOTH backends
+// return the same set of index names, each name's spec doc compared logically (field order is non-contractual).
+func compareIndexList(t failer, oracle, moncko indexListOutcome) {
 	t.Helper()
-	of, oc, om := listIndexNames(t, b.oracle, coll)
-	mf, mc, mm := listIndexNames(t, b.moncko, coll)
-	if of != mf {
-		t.Errorf("listIndexes success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
+	if compareCommandFailure(t, "listIndexes", oracle.failed, oracle.code, moncko.failed, moncko.code) {
 		return
 	}
-	if of {
-		if oc != mc {
-			t.Errorf("listIndexes error code differs: oracle=%d moncko=%d", oc, mc)
-		}
+	if len(oracle.byName) != len(moncko.byName) {
+		t.Errorf("listIndexes count differs: oracle=%d moncko=%d", len(oracle.byName), len(moncko.byName))
 		return
 	}
-	if len(om) != len(mm) {
-		t.Errorf("listIndexes count differs: oracle=%d moncko=%d", len(om), len(mm))
-		return
-	}
-	for name, od := range om {
-		md, ok := mm[name]
+	for name, od := range oracle.byName {
+		md, ok := moncko.byName[name]
 		if !ok {
 			t.Errorf("listIndexes: index %q present on oracle, absent on moncko", name)
 			continue
@@ -677,32 +696,57 @@ func compareListIndexes(t failer, b *backends, coll string) {
 	}
 }
 
-func runDropIndexes(t failer, c *mongo.Client, coll string, index any) (failed bool, code int32, nWas int32) {
+// listIndexesProbe runs listIndexes on both backends and compares the index-name set + per-name spec
+// (compareIndexList).
+func listIndexesProbe(coll string) Check {
+	return move[indexListOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexListOutcome { return runIndexList(t, c, coll) },
+		cmp:     compareIndexList,
+	}
+}
+
+// compareListIndexes is the imperative composition of listIndexesProbe's pieces (run both backends, compare via
+// compareIndexList) — retained for the unique/partial index tests still on the imperative form; it folds into
+// listIndexesProbe when they migrate (chunk 5.5).
+func compareListIndexes(t failer, b *backends, coll string) {
+	t.Helper()
+	compareIndexList(t, runIndexList(t, b.oracle, coll), runIndexList(t, b.moncko, coll))
+}
+
+// indexDropOutcome is the contract-relevant projection of a dropIndexes reply: success/failure + nIndexesWas.
+type indexDropOutcome struct {
+	failed bool
+	code   int32
+	nWas   int32
+}
+
+// runIndexDrop projects dropIndexes to an indexDropOutcome.
+func runIndexDrop(t failer, c *mongo.Client, coll string, index any) indexDropOutcome {
 	t.Helper()
 	res, code, ok := runCmd(t, c, bD(bE("dropIndexes", coll), bE("index", index)))
 	if !ok {
-		return true, code, 0
+		return indexDropOutcome{failed: true, code: code}
 	}
-	nWas, _ = res.Lookup("nIndexesWas").Int32OK()
-	return false, 0, nWas
+	nWas, _ := res.Lookup("nIndexesWas").Int32OK()
+	return indexDropOutcome{nWas: nWas}
 }
 
-func compareDropIndexes(t failer, b *backends, coll string, index any) {
+// compareIndexDrop is the dropIndexes relation: success/failure + code parity, then on success nIndexesWas parity.
+func compareIndexDrop(t failer, oracle, moncko indexDropOutcome) {
 	t.Helper()
-	of, oc, on := runDropIndexes(t, b.oracle, coll, index)
-	mf, mc, mn := runDropIndexes(t, b.moncko, coll, index)
-	if of != mf {
-		t.Errorf("dropIndexes success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
+	if compareCommandFailure(t, "dropIndexes", oracle.failed, oracle.code, moncko.failed, moncko.code) {
 		return
 	}
-	if of {
-		if oc != mc {
-			t.Errorf("dropIndexes error code differs: oracle=%d moncko=%d", oc, mc)
-		}
-		return
+	if oracle.nWas != moncko.nWas {
+		t.Errorf("dropIndexes nIndexesWas differs: oracle=%d moncko=%d", oracle.nWas, moncko.nWas)
 	}
-	if on != mn {
-		t.Errorf("dropIndexes nIndexesWas differs: oracle=%d moncko=%d", on, mn)
+}
+
+// dropIndexesProbe runs dropIndexes(index) on both backends and compares the outcome (compareIndexDrop).
+func dropIndexesProbe(coll string, index any) Check {
+	return move[indexDropOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexDropOutcome { return runIndexDrop(t, c, coll, index) },
+		cmp:     compareIndexDrop,
 	}
 }
 
@@ -740,7 +784,6 @@ func TestDiffIndexes(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
 	defer dropColl(b, coll)
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	clearAndSeedColl(t, b, coll, []bson.Raw{idDoc(0), idDoc(1), idDoc(2)})
 
 	scenarios := []struct {
@@ -756,23 +799,28 @@ func TestDiffIndexes(t *testing.T) {
 		{bson.A{idxSpec1("a", 1)}, "no_such_1"},                                                // IndexNotFound
 		{bson.A{idxSpec1("a", 1)}, bD(bE("z", int32(1)))},                                      // drop by an unknown key → IndexNotFound
 	}
+	// Each scenario is a Probe sequence over the reused collection: resetIndexes establishes the (symmetric)
+	// fixture, then create → list → find (a secondary index never changes results, ByteExact) → re-create
+	// (no-op note) → drop → list run as symmetric Probes via runChecks. findProbe imposes the {_id:1} total
+	// sort (I6) the old explicit byID sort supplied.
 	for _, sc := range scenarios {
 		resetIndexes(t, b, coll)
-		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs))
-		compareListIndexes(t, b, coll)
-		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
-		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, sc.specs), runCreateIndexes(t, b.moncko, coll, sc.specs)) // re-create → no-op note
-		compareDropIndexes(t, b, coll, sc.drop)
-		compareListIndexes(t, b, coll)
+		runChecks(t, b, []Check{
+			createIndexesProbe(coll, sc.specs),
+			listIndexesProbe(coll),
+			findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+			createIndexesProbe(coll, sc.specs), // re-create → no-op note
+			dropIndexesProbe(coll, sc.drop),
+			listIndexesProbe(coll),
+		})
 	}
 
 	// Conflict: an existing index name with a different key → IndexKeySpecsConflict.
 	resetIndexes(t, b, coll)
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}),
-		runCreateIndexes(t, b.moncko, coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}))
-	conflict := bson.A{bD(bE("key", bD(bE("b", int32(1)))), bE("name", "x"))}
-	compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, conflict), runCreateIndexes(t, b.moncko, coll, conflict))
-
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}),
+		createIndexesProbe(coll, bson.A{bD(bE("key", bD(bE("b", int32(1)))), bE("name", "x"))}), // conflict → IndexKeySpecsConflict
+	})
 }
 
 // --- unique indexes differential ---

@@ -733,3 +733,78 @@ func TestSeqNameSetRelations(t *testing.T) {
 		}
 	}
 }
+
+// TestSeqIndexRelations pins the index DDL relations (createIndexes / listIndexes / dropIndexes) on
+// discriminating outcome pairs. compareIndexCreate compares the full projected outcome
+// (before/after/created/note); compareIndexList compares the index-name set + each name's spec by Logical;
+// compareIndexDrop compares nIndexesWas. Each relation delegates its success/failure + code parity to
+// compareCommandFailure, so an ok-vs-fail or both-fail-different-code pair fails. A relation that dropped any
+// projected field would pass a case this table marks wantFail. Oracle-free.
+func TestSeqIndexRelations(t *testing.T) {
+	// createIndexes
+	cOK := indexCreateOutcome{before: 1, after: 2}
+	for _, c := range []struct {
+		name           string
+		oracle, moncko indexCreateOutcome
+		wantFail       bool
+	}{
+		{"create/both-equal", cOK, cOK, false},
+		{"create/before-differs", cOK, indexCreateOutcome{before: 0, after: 2}, true},
+		{"create/after-differs", cOK, indexCreateOutcome{before: 1, after: 3}, true},
+		{"create/created-differs", indexCreateOutcome{after: 2, created: true}, indexCreateOutcome{after: 2}, true},
+		{"create/note-differs", indexCreateOutcome{after: 2, hasNote: true}, indexCreateOutcome{after: 2}, true},
+		{"create/ok-vs-fail", cOK, indexCreateOutcome{failed: true, code: 5}, true},
+		{"create/both-fail-same", indexCreateOutcome{failed: true, code: 5}, indexCreateOutcome{failed: true, code: 5}, false},
+		{"create/both-fail-diff", indexCreateOutcome{failed: true, code: 5}, indexCreateOutcome{failed: true, code: 6}, true},
+	} {
+		rec := &recordingFailer{}
+		compareIndexCreate(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+
+	// listIndexes
+	specA1 := rawDoc(bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1")))
+	specA2 := rawDoc(bD(bE("key", bD(bE("a", int32(-1)))), bE("name", "a_1"))) // same name, different key direction
+	specB := rawDoc(bD(bE("key", bD(bE("b", int32(1)))), bE("name", "b_1")))
+	lOK := indexListOutcome{byName: map[string]bson.Raw{"a_1": specA1}}
+	for _, c := range []struct {
+		name           string
+		oracle, moncko indexListOutcome
+		wantFail       bool
+	}{
+		{"list/both-equal", lOK, indexListOutcome{byName: map[string]bson.Raw{"a_1": specA1}}, false},
+		{"list/count-differs", lOK, indexListOutcome{byName: map[string]bson.Raw{"a_1": specA1, "b_1": specB}}, true},
+		{"list/name-mismatch", lOK, indexListOutcome{byName: map[string]bson.Raw{"b_1": specB}}, true}, // same count, a_1 absent on moncko
+		{"list/spec-differs", lOK, indexListOutcome{byName: map[string]bson.Raw{"a_1": specA2}}, true}, // same name, spec not Logical-equal
+		{"list/ok-vs-fail", lOK, indexListOutcome{failed: true, code: 5}, true},
+		{"list/both-fail-diff", indexListOutcome{failed: true, code: 5}, indexListOutcome{failed: true, code: 6}, true},
+	} {
+		rec := &recordingFailer{}
+		compareIndexList(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+
+	// dropIndexes
+	dOK := indexDropOutcome{nWas: 3}
+	for _, c := range []struct {
+		name           string
+		oracle, moncko indexDropOutcome
+		wantFail       bool
+	}{
+		{"drop/both-equal", dOK, dOK, false},
+		{"drop/nWas-differs", dOK, indexDropOutcome{nWas: 2}, true},
+		{"drop/ok-vs-fail", dOK, indexDropOutcome{failed: true, code: 5}, true},
+		{"drop/both-fail-same", indexDropOutcome{failed: true, code: 5}, indexDropOutcome{failed: true, code: 5}, false},
+		{"drop/both-fail-diff", indexDropOutcome{failed: true, code: 5}, indexDropOutcome{failed: true, code: 6}, true},
+	} {
+		rec := &recordingFailer{}
+		compareIndexDrop(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+}
