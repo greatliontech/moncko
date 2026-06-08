@@ -1032,9 +1032,8 @@ func TestDiffHint(t *testing.T) {
 	}
 
 	// count / aggregate / findAndModify valid-hint wiring: count/findAndModify compare the command outcome
-	// parity (cmdParityProbe — the old cmpCode), aggregate compares the result docs (aggCmdProbe carries the
-	// hint as a command field). All run over one setup; findAndModify mutates last so it does not perturb the
-	// prior reads.
+	// parity (cmdParityProbe), aggregate compares the result docs (aggCmdProbe carries the hint as a command
+	// field). All run over one setup; findAndModify mutates last so it does not perturb the prior reads.
 	setup()
 	h := "a_1"
 	runChecks(t, b, []Check{

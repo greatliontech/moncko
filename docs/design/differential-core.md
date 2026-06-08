@@ -277,7 +277,9 @@ concern, not the command-reply model) and the two cursor-carried runners `cursor
 (their getMore arms read each backend's own server cursor id — the `seqState.cursorID` carried-handle case).
 The structural seam is **carried handle / cross-resource state**, not operation name: the §4.3 prose grouped
 "the DDL replies, dropDatabase, rename" together, but rename/create/drop are single-command reply differentials
-with no carried state (chunk 4), while dropDatabase's cross-db post-state and the cursors are class (iii).
+with no carried state (chunk 4), while dropDatabase's cross-db post-state and the cursors are class (iii). All
+three deferred runners landed in chunk 5: the two cursor runners as a `seqState.cursorID` Seq (5.2), and
+`dropDatabaseOutcome` as a `cmdParityProbe` plus the cross-db post-state read via `findProbeOnDB` (5.4).
 
 ## 7. Migration plan (chunked; checkpoint each — decision D3)
 
@@ -300,13 +302,26 @@ with no carried state (chunk 4), while dropDatabase's cross-db post-state and th
   contract. Built the command-outcome arm (`cmdOutcome` + the named relations) + the name-set relations +
   `parseError`, and migrated 10 of the 13 runners; `dropDatabaseOutcome` + the 2 cursor runners deferred to
   chunk 5 (the §6 carve note).
-- **Chunk 5 — carried state (class iii).** Migrate the identical-command stateful families as Probe
-  sequences — including `dropDatabaseOutcome` and the two cursor-carried class-(iv) runners (`cursorBatch`,
-  `commandError`) deferred from chunk 4 — and cursors (find→getMore→killCursors) as a `seqState.cursorID`
-  Seq; encode I5. _The cursors landed (5.2: `cursorOpenProbe`/`getMoreBatchProbe`/`getMoreErrorProbe` +
-  `TestSeqCarriesCursorID`)._ The chunk-4-era plan to cut the oracle-down latch onto `Backends` is **dropped**
-  — the process-wide package global is the correct home (a per-test `backends` latch regresses cross-test
-  fast-fail with no I3-enforcement gain; see §5 I3).
+- **Chunk 5 — carried state (class iii). _Done._** Migrated every identical-command stateful family onto Probe
+  sequences over `runChecks`/`runSeq`:
+  - **5.2 — cursors** (find→getMore) as a `seqState.cursorID` Seq: `cursorOpenProbe` carries each backend's own
+    server cursor id, `getMoreBatchProbe`/`getMoreErrorProbe` read it back (I5, pinned by
+    `TestSeqCarriesCursorID`); this absorbed the two cursor-carried class-(iv) runners (`cursorBatch`,
+    `commandError`) deferred from chunk 4.
+  - **5.3 — I3.** The chunk-4-era plan to cut the oracle-down latch onto `Backends` is **dropped** — the
+    process-wide package global is the correct home (a per-test `backends` latch regresses cross-test fast-fail
+    with no I3-enforcement gain; see §5 I3).
+  - **5.4 — `dropDatabaseOutcome`** (the third chunk-4 deferral): a `cmdParityProbe` (success/failure + code
+    parity, reply non-contractual) over the cross-database seed, with the empty post-state read back via the
+    db-parameterized `findProbeOnDB`.
+  - **5.5 — the index DDL families** (`TestDiffIndexes`/`UniqueIndexes`/`PartialIndexes`/`Hint`;
+    `NumericIndexPath` was already a `findProbe` Seq): a new index arm (`createIndexesProbe`/`listIndexesProbe`/
+    `dropIndexesProbe` over closed projected-outcome relations) plus the `insertProbe`/`deleteProbe`/
+    `findHintProbe`/`aggCmdProbe` write/hint probes. (A vacuous-assertion bug in the partial-index membership
+    scenario, pre-existing and surfaced during the migration, was fixed in the same chunk.)
+  - **5.6 — `$out`/`$merge`** (class v: mutation + post-state): the write stage via `aggCmdProbe`, the target
+    read back via `collectionByIDProbe` (`aggProbe` with a leading `$sort{_id:1}`, Logical), the `$merge` 'on'
+    index via `createIndexesProbe`.
 - **Chunk 6 — close-out.** Promote the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
   realization); update `architecture.md`'s package graph for `bsoncompare`; delete
   `differential-algebra.md` (promoted).
