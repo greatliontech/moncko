@@ -928,11 +928,11 @@ func TestDiffDocumentsRapid(t *testing.T) {
 	})
 }
 
-// compareCollectionByID reads a collection back (sorted by _id) on both backends and asserts equality —
-// used to verify a write stage's effect on the target collection.
-func compareCollectionByID(t failer, b *backends, coll string) {
-	rb := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()))
-	compareResults(t, runAggregate(t, b.oracle, rb), runAggregate(t, b.moncko, rb), bsoncompare.Logical())
+// collectionByIDProbe reads a collection back (aggregate [$sort {_id:1}]) and compares it Logically — the
+// post-state Probe for a write stage ($out/$merge) whose written docs have a non-contractual field order. The
+// leading $sort on _id is the total-sort tiebreak (I6) the ordered Logical compare needs.
+func collectionByIDProbe(coll string) Check {
+	return aggProbe(coll, bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}, bsoncompare.Logical())
 }
 
 // --- $out differential. $out replaces the entire target collection with the pipeline output (mongod
@@ -955,14 +955,16 @@ func TestDiffOut(t *testing.T) {
 		}
 		return bson.Raw(raw)
 	}
-	// run executes a $out pipeline on both backends and compares the (empty) cursor result / error code;
-	// readback (when set) is the collection whose post-$out contents are then compared.
+	// run executes a $out pipeline on both backends as a class-v Seq: the write stage (aggCmdProbe compares the
+	// empty cursor result / error code), then — when readback is set — the post-$out target read back
+	// (collectionByIDProbe). The seed is per-subtest (asymmetric src/target), so the Probes run via runChecks.
 	run := func(t *testing.T, src string, pipeline bson.A, readback string) {
 		cmd := bD(bE("aggregate", src), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		steps := []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())}
 		if readback != "" {
-			compareCollectionByID(t, b, readback)
+			steps = append(steps, collectionByIDProbe(readback))
 		}
+		runChecks(t, b, steps)
 	}
 
 	t.Run("replace-string", func(t *testing.T) {
@@ -1031,7 +1033,8 @@ func TestDiffMerge(t *testing.T) {
 	srcStd := []bson.Raw{doc(1, bE("a", int32(10)), bE("b", int32(20))), doc(2, bE("a", int32(11)), bE("b", int32(21))), doc(5, bE("a", int32(50)))}
 	tgtStd := []bson.Raw{doc(1, bE("a", int32(1)), bE("c", int32(100))), doc(2, bE("a", int32(2)), bE("c", int32(200))), doc(9, bE("a", int32(9)))}
 
-	// merged runs a $merge built by mk(tgt) over seeded src/tgt and compares the resulting target.
+	// merged runs a $merge built by mk(tgt) over seeded src/tgt as a class-v Seq (the $merge write stage, then
+	// the resulting target read back). The seed is per-call (asymmetric src/tgt), so the Probes run via runChecks.
 	merged := func(t *testing.T, srcDocs, tgtDocs []bson.Raw, mk func(tgt string) bson.D) {
 		src, tgt := freshColl(), freshColl()
 		defer dropColl(b, src)
@@ -1043,16 +1046,14 @@ func TestDiffMerge(t *testing.T) {
 			insertBoth(t, b, tgt, tgtDocs)
 		}
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
-		compareCollectionByID(t, b, tgt)
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact()), collectionByIDProbe(tgt)})
 	}
 	mergeStage := func(tgt string, opts ...bson.E) bson.D {
 		return bD(bE("$merge", append(bson.D{bE("into", tgt)}, opts...)))
 	}
-	createUnique := func(t *testing.T, coll, name string, key bson.D) {
-		t.Helper()
+	createUniqueProbe := func(coll, name string, key bson.D) Check {
 		spec := bson.A{bD(bE("key", key), bE("name", name), bE("unique", true))}
-		compareIndexCreate(t, runCreateIndexes(t, b.oracle, coll, spec), runCreateIndexes(t, b.moncko, coll, spec))
+		return createIndexesProbe(coll, spec)
 	}
 	mergedIndexed := func(t *testing.T, srcDocs, tgtDocs []bson.Raw, key bson.D, mk func(tgt string) bson.D) {
 		src, tgt := freshColl(), freshColl()
@@ -1064,10 +1065,12 @@ func TestDiffMerge(t *testing.T) {
 		if len(tgtDocs) > 0 {
 			insertBoth(t, b, tgt, tgtDocs)
 		}
-		createUnique(t, tgt, "merge_on_unique", key)
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
-		compareCollectionByID(t, b, tgt)
+		runChecks(t, b, []Check{
+			createUniqueProbe(tgt, "merge_on_unique", key),
+			aggCmdProbe(cmd, bsoncompare.ByteExact()),
+			collectionByIDProbe(tgt),
+		})
 	}
 
 	t.Run("merge-insert", func(t *testing.T) {
@@ -1084,9 +1087,8 @@ func TestDiffMerge(t *testing.T) {
 		insertBoth(t, b, tgt, tgtStd)
 		spec := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_partial_unique"), bE("unique", true),
 			bE("partialFilterExpression", bD(bE("a", bD(bE("$exists", true))))))}
-		compareIndexCreate(t, runCreateIndexes(t, b.oracle, tgt, spec), runCreateIndexes(t, b.moncko, tgt, spec))
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mergeStage(tgt, bE("on", "a"))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{createIndexesProbe(tgt, spec), aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 	t.Run("replace-insert", func(t *testing.T) {
 		merged(t, srcStd, tgtStd, func(tgt string) bson.D { return mergeStage(tgt, bE("whenMatched", "replace")) })
@@ -1161,7 +1163,7 @@ func TestDiffMerge(t *testing.T) {
 			insertBoth(t, b, tgt, tgtDocs)
 		}
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mk(src, tgt)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	}
 	t.Run("whenNotMatched-fail-unmatched", func(t *testing.T) { // a source _id absent from target → 13113
 		errCase(t, srcStd, tgtStd, func(_, tgt string) bson.D { return mergeStage(tgt, bE("whenNotMatched", "fail")) })
@@ -1180,23 +1182,21 @@ func TestDiffMerge(t *testing.T) {
 		defer dropColl(b, tgt)
 		insertBoth(t, b, src, []bson.Raw{doc(101, bE("k", int32(1)), bE("v", int32(7)))})
 		insertBoth(t, b, tgt, []bson.Raw{doc(1, bE("k", int32(1)))})
-		createUnique(t, tgt, "merge_on_unique", bD(bE("k", int32(1))))
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mergeStage(tgt,
 			bE("on", "k"),
 			bE("whenNotMatched", "discard"),
 			bE("let", bD(bE("v", "$v"))),
 			bE("whenMatched", bson.A{bD(bE("$set", bD(bE("bad", "$$new.v"))))}),
 		)}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{createUniqueProbe(tgt, "merge_on_unique", bD(bE("k", int32(1)))), aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 	t.Run("merge-on-runtime-errors-use-fieldpath-set-order", func(t *testing.T) {
 		src, tgt := freshColl(), freshColl()
 		defer dropColl(b, src)
 		defer dropColl(b, tgt)
 		insertBoth(t, b, src, []bson.Raw{doc(101, bE("a", nil), bE("b", bson.A{int32(1)}))})
-		createUnique(t, tgt, "merge_on_unique", bD(bE("b", int32(1)), bE("a", int32(1))))
 		cmd := bD(bE("aggregate", src), bE("pipeline", bson.A{mergeStage(tgt, bE("on", bson.A{"b", "a"}))}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{createUniqueProbe(tgt, "merge_on_unique", bD(bE("b", int32(1)), bE("a", int32(1)))), aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 }
 
