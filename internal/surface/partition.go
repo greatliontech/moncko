@@ -21,28 +21,76 @@ const (
 // coverage proof ranges. A new kind is added here.
 var AllOperandKinds = []OperandKind{OperandInt, OperandLong, OperandDouble, OperandDecimal, OperandNullish, OperandOther}
 
-// Domain is a region's input-space characterization (docs/design/surface.md §3.1) — a CLOSED SUM of the three
-// forms, exactly one of which a region carries. The sealed interface makes the illegal "two forms at once"
-// state UNREPRESENTABLE (the prior two-field Kinds/Classifier encoding admitted it and caught it with a runtime
-// panic in Partition.Rows). It stays data-only: each variant carries only data; a ClassifierToken's predicate
-// lives in internal/mongotest, joined by the token, exactly as Exec and runners are.
+// Domain characterizes a SUBSET of an atom's argument-tuple input space — the inputs on which a region's
+// strength holds (docs/design/domain-algebra.md). It is a CLOSED predicate algebra over the tuple: a KindAt
+// leaf tests a selected argument's BSON-type-class (statically decidable); a ValueAt leaf tests a selected
+// argument's value against a named, parameterized predicate bound test-side; Wildcard is the whole space. It
+// stays data-only — a ValueAt names a test-side predicate constructor, joined by the token exactly as Exec and
+// runners are. (Composition And/Or/Not and the WholeTuple selector are additive — they land with the first
+// family that needs them, per docs/design/domain-algebra.md §7.)
 type Domain interface{ isDomain() }
 
-// KindSet is the TYPE-BASED form: a generic OperandKind evaluator routes (decimal vs double …); it claims a set
-// of BSON-type-class kinds — exactly the inputs on which the region's strength holds.
+// Selector picks which argument(s) of the tuple a leaf constrains.
+type Selector interface{ isSelector() }
+
+// Pos selects the argument at this position (0-based).
+type Pos int
+
+// AllArgs selects every argument (∀ — variadic-symmetric; the single-operand case collapses to ∀ over a
+// 1-tuple, which is what every pre-algebra single-operand region uses).
+type AllArgs struct{}
+
+// AnyArg selects some argument (∃).
+type AnyArg struct{}
+
+func (Pos) isSelector()     {}
+func (AllArgs) isSelector() {}
+func (AnyArg) isSelector()  {}
+
+// KindSet is a set of BSON-type-class kinds — the data a KindAt leaf tests against.
 type KindSet []OperandKind
 
-// ClassifierToken is the VALUE/STRUCTURAL form: a token bound to a predicate function in internal/mongotest (a
-// negative operand, a divergent double, an out-of-bounds $merge spec) where the boundary is not type-decidable.
-type ClassifierToken string
+// KindAt is the TYPE-BASED leaf: the selected arg(s)' BSON-type-class ∈ Kinds. Statically decidable (the kind
+// enum is finite), so coverage/consistency reason about it without evaluation.
+type KindAt struct {
+	Sel   Selector
+	Kinds KindSet
+}
 
-// Wildcard is the whole-input-space form: the weakest layer of a concern (§3.1), the region a stronger nested
+// ValueParam is a data-only parameter to a ValueAt token (inRange's bounds, convertibleTo's target).
+type ValueParam interface{ isValueParam() }
+
+// IntParam is a numeric parameter a ValueAt token carries on the spine (inRange's bounds; the predicate that
+// consumes it is test-side). A string/type param form is additive — it lands with the first token that needs it
+// (e.g. convertibleTo's target), keeping the foundation free of unexercised surface.
+type IntParam int64
+
+func (IntParam) isValueParam() {}
+
+// ValueAt is the VALUE-BASED leaf: the selected arg(s) satisfy a named, PARAMETERIZED predicate
+// (docs/design/domain-algebra.md §2, decision 3). The token name + its data Params live on the spine; the
+// predicate is a function, so it binds test-side to a constructor `name → func(params) pred`, and its truth is
+// confirmed dynamically (coverage/consistency treat a ValueAt leaf as opaque).
+type ValueAt struct {
+	Sel    Selector
+	Token  string
+	Params []ValueParam
+}
+
+// Wildcard is the whole-input-space leaf — the weakest layer of a concern (§3.1), the region a stronger nested
 // region refines.
 type Wildcard struct{}
 
-func (KindSet) isDomain()         {}
-func (ClassifierToken) isDomain() {}
-func (Wildcard) isDomain()        {}
+func (KindAt) isDomain()   {}
+func (ValueAt) isDomain()  {}
+func (Wildcard) isDomain() {}
+
+// KindsAll builds the common single/symmetric-operand leaf — every argument's kind ∈ kinds. It is the form
+// every pre-algebra single-operand region collapses to (AllArgs over a 1-tuple is just that operand); the
+// value-level/positional families build KindAt/ValueAt with explicit Pos/AnyArg selectors instead.
+func KindsAll(kinds []OperandKind) KindAt {
+	return KindAt{Sel: AllArgs{}, Kinds: kinds}
+}
 
 // Region is one layer of an atom's input-space partition (docs/design/surface.md §3.1): a guarantee of a
 // definite strength, the Domain of inputs it claims, and the runner contract that shapes its derived row. The
@@ -50,7 +98,7 @@ func (Wildcard) isDomain()        {}
 // A region is built into a Guarantee row through its runner contract (Partition.Rows), so it cannot drift.
 type Region struct {
 	Name      string
-	Domain    Domain // closed sum: KindSet | ClassifierToken | Wildcard
+	Domain    Domain // a predicate over the argument tuple (KindAt | ValueAt | Wildcard)
 	Runner    EvidenceRunner
 	Compare   Compare // within the runner's permitted set (exprParity varies compare by region)
 	Placement Placement
@@ -80,16 +128,16 @@ func (p Partition) Rows(atom Atom) []Guarantee {
 	return rows
 }
 
-// Kinds returns the union of input kinds the partition's KindSet regions claim, deduplicated, in declaration
-// order. Wildcard and ClassifierToken regions contribute no statically-enumerable kinds.
+// Kinds returns the union of input kinds the partition's KindAt leaves claim, deduplicated, in declaration
+// order. ValueAt and Wildcard leaves contribute no statically-enumerable kinds.
 func (p Partition) Kinds() []OperandKind {
 	var out []OperandKind
 	for _, r := range p.Regions {
-		ks, ok := r.Domain.(KindSet)
+		ka, ok := r.Domain.(KindAt)
 		if !ok {
 			continue
 		}
-		for _, k := range ks {
+		for _, k := range ka.Kinds {
 			if !slices.Contains(out, k) {
 				out = append(out, k)
 			}
@@ -131,10 +179,10 @@ func regionImplies(a, b Region) bool {
 // Consistent reports whether the partition's overlapping regions are strength-consistent (docs/design/
 // surface.md §3.1, §8): any two regions that could claim a common input must be strength-comparable — one
 // guarantee implies the other — so no input carries contradictory claims. Overlap is judged conservatively
-// by mightOverlap (type-based regions overlap iff they share a kind; wildcard and token regions are treated
-// as possibly-overlapping). It does not check coverage (no gaps), which needs a generator over the domain
-// (the §8 coverage meta-test); for token regions, true overlap is value-dependent and is confirmed
-// dynamically in mongotest. Returns the first inconsistency, or nil.
+// by mightOverlap (two AllArgs KindAt leaves overlap iff they share a kind; ValueAt, Wildcard, and
+// positional/AnyArg leaves are treated as possibly-overlapping). It does not check coverage (no gaps), which
+// needs a generator over the domain (the §8 coverage meta-test); for ValueAt leaves, true overlap is
+// value-dependent and is confirmed dynamically in mongotest. Returns the first inconsistency, or nil.
 func (p Partition) Consistent() error {
 	for i := range p.Regions {
 		for j := i + 1; j < len(p.Regions); j++ {
@@ -150,18 +198,26 @@ func (p Partition) Consistent() error {
 	return nil
 }
 
-// mightOverlap reports, conservatively, whether two regions could claim a common input. Two KindSets overlap
-// iff they share a kind; otherwise — any Wildcard (claims everything) or ClassifierToken (membership opaque to
-// the spine) — the regions are treated as possibly-overlapping. The conservative direction is safe for
-// Consistent: it never misses a real inconsistency. Same-compare regions always imply each other, so this only
-// constrains genuinely different-strength regions, which should be strength-comparable anyway.
+// mightOverlap reports, conservatively, whether two regions could claim a common input. Two AllArgs KindAt
+// leaves overlap iff their kind sets share a kind (the every-pre-algebra single/symmetric-operand case — the
+// same heuristic as before the algebra); any other leaf combination — a ValueAt (value membership opaque to
+// the spine), a Wildcard (claims everything), or a positional/AnyArg selector whose disjointness needs
+// structural reasoning — is treated as possibly-overlapping. The conservative direction is safe for Consistent:
+// it never misses a real inconsistency. (The structural reasoning that distinguishes, e.g., a Pos-0 vs Pos-1
+// constraint, or an integral vs non-integral ValueAt, is added with the first family that needs the
+// disjointness — docs/design/domain-algebra.md §5/§7.)
 func mightOverlap(a, b Region) bool {
-	ka, aKinds := a.Domain.(KindSet)
-	kb, bKinds := b.Domain.(KindSet)
-	if aKinds && bKinds {
-		return sharesKind(ka, kb)
+	ka, aok := a.Domain.(KindAt)
+	kb, bok := b.Domain.(KindAt)
+	if aok && bok && isAllArgs(ka.Sel) && isAllArgs(kb.Sel) {
+		return sharesKind(ka.Kinds, kb.Kinds)
 	}
 	return true
+}
+
+func isAllArgs(s Selector) bool {
+	_, ok := s.(AllArgs)
+	return ok
 }
 
 func sharesKind(a, b KindSet) bool {

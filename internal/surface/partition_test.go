@@ -7,9 +7,9 @@ import (
 
 func TestPartitionRowsDerivation(t *testing.T) {
 	p := Partition{Regions: []Region{
-		{Name: "int/long/double", Domain: KindSet{OperandInt, OperandLong, OperandDouble},
+		{Name: "int/long/double", Domain: KindsAll([]OperandKind{OperandInt, OperandLong, OperandDouble}),
 			Runner: EvidenceExprParity, Compare: CompareLogicalOrdered, Placement: PlacementEvalTime},
-		{Name: "decimal", Domain: KindSet{OperandDecimal},
+		{Name: "decimal", Domain: KindsAll([]OperandKind{OperandDecimal}),
 			Runner: EvidenceFailLoud, Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime,
 			Issue: "docs/issues/decimal-math-ops.md"},
 	}}
@@ -34,29 +34,31 @@ func TestPartitionRowsDerivation(t *testing.T) {
 	}
 }
 
-// (The prior TestRegionWildcard and TestPartitionRowsRejectsBothCharacterizations are gone: the Domain sum type
-// makes "neither/both characterization" a compile concern, not a runtime predicate/panic to test — a region's
-// form is now KindSet | ClassifierToken | Wildcard by construction.)
+// The Domain predicate algebra makes "neither/both characterization" a compile concern, not a runtime
+// predicate/panic — a region's form is KindAt | ValueAt | Wildcard by construction (docs/design/domain-algebra.md).
 
-// TestPartitionKinds: only KindSet regions contribute to Kinds(); a Wildcard or ClassifierToken claims kinds
-// that are not statically enumerable, so they add nothing.
+// TestPartitionKinds: only KindAt leaves contribute to Kinds(); a Wildcard or ValueAt leaf claims kinds that
+// are not statically enumerable, so they add nothing.
 func TestPartitionKinds(t *testing.T) {
 	p := Partition{Regions: []Region{
-		{Name: "a", Domain: KindSet{OperandInt, OperandLong}},
-		{Name: "b", Domain: KindSet{OperandLong, OperandDecimal}}, // OperandLong repeated
-		{Name: "w", Domain: Wildcard{}},                           // no statically-enumerable kinds
-		{Name: "t", Domain: ClassifierToken("tok")},               // no statically-enumerable kinds
+		{Name: "a", Domain: KindsAll([]OperandKind{OperandInt, OperandLong})},
+		{Name: "b", Domain: KindsAll([]OperandKind{OperandLong, OperandDecimal})}, // OperandLong repeated
+		{Name: "w", Domain: Wildcard{}},                                           // no statically-enumerable kinds
+		{Name: "v", Domain: ValueAt{Sel: AllArgs{}, Token: "tok"}},                // no statically-enumerable kinds
 	}}
 	got := p.Kinds()
 	want := []OperandKind{OperandInt, OperandLong, OperandDecimal}
 	if !slices.Equal(got, want) {
-		t.Fatalf("Kinds() = %v, want %v (KindSet only, deduped, declaration order)", got, want)
+		t.Fatalf("Kinds() = %v, want %v (KindAt only, deduped, declaration order)", got, want)
 	}
 }
 
 func TestPartitionConsistent(t *testing.T) {
-	exprP := func(name string, kinds KindSet, cmp Compare) Region {
-		return Region{Name: name, Domain: kinds, Runner: EvidenceExprParity, Compare: cmp, Placement: PlacementEvalTime}
+	exprP := func(name string, kinds []OperandKind, cmp Compare) Region {
+		return Region{Name: name, Domain: KindsAll(kinds), Runner: EvidenceExprParity, Compare: cmp, Placement: PlacementEvalTime}
+	}
+	valP := func(name, token string, cmp Compare, runner EvidenceRunner) Region {
+		return Region{Name: name, Domain: ValueAt{Sel: AllArgs{}, Token: token}, Runner: runner, Compare: cmp, Placement: PlacementEvalTime}
 	}
 	cases := []struct {
 		name string
@@ -66,24 +68,24 @@ func TestPartitionConsistent(t *testing.T) {
 		{
 			name: "disjoint kinds are trivially consistent",
 			p: Partition{Regions: []Region{
-				exprP("int/long/double", KindSet{OperandInt, OperandLong, OperandDouble}, CompareLogicalOrdered),
-				exprP("decimal", KindSet{OperandDecimal}, CompareByteExact),
+				exprP("int/long/double", []OperandKind{OperandInt, OperandLong, OperandDouble}, CompareLogicalOrdered),
+				exprP("decimal", []OperandKind{OperandDecimal}, CompareByteExact),
 			}},
 			ok: true,
 		},
 		{
 			name: "overlapping but strength-ordered is consistent (byteExact ⊂ approx)",
 			p: Partition{Regions: []Region{
-				exprP("decimal byte-exact subset", KindSet{OperandDecimal}, CompareByteExact),
-				exprP("decimal approx", KindSet{OperandDecimal}, CompareBoundedDoubleApprox),
+				exprP("decimal byte-exact subset", []OperandKind{OperandDecimal}, CompareByteExact),
+				exprP("decimal approx", []OperandKind{OperandDecimal}, CompareBoundedDoubleApprox),
 			}},
 			ok: true,
 		},
 		{
 			name: "overlapping but not strength-comparable is inconsistent",
 			p: Partition{Regions: []Region{
-				exprP("decimal byte-exact", KindSet{OperandDecimal}, CompareByteExact),
-				{Name: "decimal fail-loud", Domain: KindSet{OperandDecimal}, Runner: EvidenceFailLoud,
+				exprP("decimal byte-exact", []OperandKind{OperandDecimal}, CompareByteExact),
+				{Name: "decimal fail-loud", Domain: KindsAll([]OperandKind{OperandDecimal}), Runner: EvidenceFailLoud,
 					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
 			}},
 			ok: false,
@@ -92,24 +94,23 @@ func TestPartitionConsistent(t *testing.T) {
 			name: "wildcard weakest layer with a stronger nested region is consistent",
 			p: Partition{Regions: []Region{
 				{Name: "all approx", Domain: Wildcard{}, Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime},
-				exprP("decimal byte-exact subset", KindSet{OperandDecimal}, CompareByteExact),
+				exprP("decimal byte-exact subset", []OperandKind{OperandDecimal}, CompareByteExact),
 			}},
 			ok: true,
 		},
 		{
-			name: "wildcard overlapping a non-comparable token region is inconsistent",
+			name: "wildcard overlapping a non-comparable value region is inconsistent",
 			p: Partition{Regions: []Region{
 				{Name: "all approx", Domain: Wildcard{}, Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime},
-				{Name: "structural fail-loud", Domain: ClassifierToken("someStructuralShape"), Runner: EvidenceFailLoud,
-					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
+				valP("structural fail-loud", "someStructuralShape", CompareOracleOKMonckoUnsupported, EvidenceFailLoud),
 			}},
 			ok: false,
 		},
 		{
-			name: "token regions are possibly-overlapping; same strength is consistent",
+			name: "value regions are possibly-overlapping; same strength is consistent",
 			p: Partition{Regions: []Region{
-				{Name: "structural a", Domain: ClassifierToken("shapeA"), Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
-				{Name: "structural b", Domain: ClassifierToken("shapeB"), Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
+				valP("structural a", "shapeA", CompareByteExact, EvidenceExprParity),
+				valP("structural b", "shapeB", CompareByteExact, EvidenceExprParity),
 			}},
 			ok: true,
 		},

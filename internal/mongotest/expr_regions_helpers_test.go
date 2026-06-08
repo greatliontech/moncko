@@ -44,32 +44,25 @@ func checkPartitionConsistency(t *testing.T, parts map[string]surface.Partition)
 }
 
 // checkPartitionCoverage is the §8 coverage proof: gen roams the claimed operand domain and every sampled
-// operand's kind is claimed by at least one region of the atom's partition — no gaps. Dropping a claimed kind
-// (so gen emits a kind no region claims) fails this, the model demanding the next region be declared.
+// operand is claimed by at least one region of the atom's partition — no gaps. It evaluates each region's
+// Domain predicate over the sampled operand as a 1-tuple (satisfies): a KindAt leaf decides statically by kind,
+// a ValueAt leaf dynamically by its test-side predicate, a Wildcard always claims. Dropping a claimed kind (so
+// gen emits an operand no region's predicate accepts) fails this, the model demanding the next region be
+// declared. (Multi-operand families pass a tuple-valued generator when they migrate; the single-operand
+// families pass a value generator, lifted to a 1-tuple here — AllArgs over a 1-tuple is that operand's kind.)
 func checkPartitionCoverage(t *testing.T, parts map[string]surface.Partition, gen func(*rapid.T) value.Value) {
 	t.Helper()
 	for name, p := range parts {
-		claimed := map[surface.OperandKind]bool{}
-		for _, r := range p.Regions {
-			switch d := r.Domain.(type) {
-			case surface.KindSet:
-				for _, k := range d {
-					claimed[k] = true
-				}
-			case surface.Wildcard:
-				for _, k := range surface.AllOperandKinds {
-					claimed[k] = true
-				}
-				// A ClassifierToken's membership is not statically decidable (§3.1): coverage for a classifier
-				// region falls back to generator-fires + the differential, not this static kind check.
-			}
-		}
 		t.Run(name, func(t *testing.T) {
 			rapid.Check(t, func(t *rapid.T) {
 				v := gen(t)
-				if k := operandKind(v); !claimed[k] {
-					t.Fatalf("%s: operand kind %q (value %#v) is claimed by no region; partition does not cover it", name, k, v)
+				args := []value.Value{v}
+				for _, r := range p.Regions {
+					if satisfies(r.Domain, args) {
+						return
+					}
 				}
+				t.Fatalf("%s: operand %#v (kind %q) is claimed by no region; partition does not cover it", name, v, operandKind(v))
 			})
 		})
 	}
