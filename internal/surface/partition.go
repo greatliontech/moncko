@@ -61,7 +61,9 @@ type Region struct {
 // Partition is an atom's input-space partition: a strength-ordered, possibly-overlapping **layered cover**
 // of its domain (docs/design/surface.md §3.1), not a flat no-overlap tiling. Each region claims as much of
 // the space as its strength survives; the weakest region of a concern covers its whole sub-space. Rows
-// derives one guarantee row per region; Consistent checks that overlapping regions are strength-consistent.
+// derives one guarantee row per region; consistency (overlapping regions are strength-comparable) and
+// coverage (no gaps) are confirmed DYNAMICALLY by property tests over per-region predicates in
+// internal/mongotest (CompareImplies supplies the strength order) — the data-only spine reasons about neither.
 type Partition struct {
 	Regions []Region
 }
@@ -116,66 +118,18 @@ func guaranteeStrength(c Compare) (int, bool) {
 	}
 }
 
-// regionImplies reports whether region a's guarantee implies region b's — a is at least as strong as b, so
-// a result that satisfies a trivially satisfies b. Within the ordered parity compares it is the strength
-// order; otherwise the guarantees imply each other only when identical.
-func regionImplies(a, b Region) bool {
-	ra, oka := guaranteeStrength(a.Compare)
-	rb, okb := guaranteeStrength(b.Compare)
+// CompareImplies reports whether strength a implies b — a is at least as strong, so a result satisfying a
+// trivially satisfies b. Within the ordered parity compares it is the strength order (byteExact ⟹
+// logicalOrdered ⟹ boundedDoubleApprox); a non-parity compare (error, fail-loud, command-outcome, logical-set)
+// is its own singleton class — it implies only an identical compare. It is the strength order the test-side
+// consistency property test uses (docs/design/domain-algebra.md): two regions that both claim a common input
+// must be strength-comparable, and overlap is confirmed DYNAMICALLY (a property test over per-region
+// predicates) rather than reasoned about statically on the data-only spine.
+func CompareImplies(a, b Compare) bool {
+	ra, oka := guaranteeStrength(a)
+	rb, okb := guaranteeStrength(b)
 	if oka && okb {
 		return ra >= rb
 	}
-	return a.Compare == b.Compare
-}
-
-// Consistent reports whether the partition's overlapping regions are strength-consistent (docs/design/
-// surface.md §3.1, §8): any two regions that could claim a common input must be strength-comparable — one
-// guarantee implies the other — so no input carries contradictory claims. Overlap is judged conservatively
-// by mightOverlap (type-based regions overlap iff they share a kind; wildcard and token regions are treated
-// as possibly-overlapping). It does not check coverage (no gaps), which needs a generator over the domain
-// (the §8 coverage meta-test); for token regions, true overlap is value-dependent and is confirmed
-// dynamically in mongotest. Returns the first inconsistency, or nil.
-func (p Partition) Consistent() error {
-	for i := range p.Regions {
-		for j := i + 1; j < len(p.Regions); j++ {
-			a, b := p.Regions[i], p.Regions[j]
-			if !mightOverlap(a, b) {
-				continue
-			}
-			if !regionImplies(a, b) && !regionImplies(b, a) {
-				return &PartitionError{A: a.Name, B: b.Name}
-			}
-		}
-	}
-	return nil
-}
-
-// mightOverlap reports, conservatively, whether two regions could claim a common input. Two KindSets overlap
-// iff they share a kind; otherwise — any Wildcard (claims everything) or ClassifierToken (membership opaque to
-// the spine) — the regions are treated as possibly-overlapping. The conservative direction is safe for
-// Consistent: it never misses a real inconsistency. Same-compare regions always imply each other, so this only
-// constrains genuinely different-strength regions, which should be strength-comparable anyway.
-func mightOverlap(a, b Region) bool {
-	ka, aKinds := a.Domain.(KindSet)
-	kb, bKinds := b.Domain.(KindSet)
-	if aKinds && bKinds {
-		return sharesKind(ka, kb)
-	}
-	return true
-}
-
-func sharesKind(a, b KindSet) bool {
-	for _, k := range a {
-		if slices.Contains(b, k) {
-			return true
-		}
-	}
-	return false
-}
-
-// PartitionError reports two overlapping regions whose guarantees are not strength-comparable.
-type PartitionError struct{ A, B string }
-
-func (e *PartitionError) Error() string {
-	return "surface: regions " + e.A + " and " + e.B + " overlap but their guarantees are not strength-comparable"
+	return a == b
 }

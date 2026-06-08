@@ -1,6 +1,7 @@
 package mongotest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/surface"
@@ -28,48 +29,101 @@ func genNumericKindsOperand(t *rapid.T) value.Value {
 	}
 }
 
-// checkPartitionConsistency pins that every atom's partition in parts is strength-consistent (§3.1, §8):
-// overlapping regions are strength-comparable. Single-region partitions satisfy it trivially; the mechanism
-// is exercised non-trivially by the multi-region math partitions.
-func checkPartitionConsistency(t *testing.T, parts map[string]surface.Partition) {
+// regionPred returns the test-side predicate for a region's Domain — the closure form of "which inputs this
+// region claims" (docs/design/domain-algebra.md). A KindSet claims a (non-empty) tuple iff every arg's kind is
+// in the set (the single/symmetric-operand form; for a 1-tuple it is that operand's kind). A ClassifierToken's
+// predicate is value-level and bound test-side by name (classifierPred). A Wildcard claims everything. The
+// data-only spine holds only the Domain DATA; the predicate that realizes "which inputs" lives here, exactly as
+// Exec and the runner tokens do — so there is no AST to evaluate (and no evaluator to separately test): a kind
+// check is a one-liner, a value-level check is a closure that mirrors the production eval.
+func regionPred(r surface.Region) func([]value.Value) bool {
+	switch d := r.Domain.(type) {
+	case surface.KindSet:
+		return func(args []value.Value) bool {
+			if len(args) == 0 {
+				return false
+			}
+			for _, v := range args {
+				if !slices.Contains(d, operandKind(v)) {
+					return false
+				}
+			}
+			return true
+		}
+	case surface.ClassifierToken:
+		return classifierPred(string(d))
+	case surface.Wildcard:
+		return func([]value.Value) bool { return true }
+	default:
+		panic("mongotest: unknown Domain variant in regionPred")
+	}
+}
+
+// classifierPred binds a ClassifierToken to its value-level predicate — the closure form of the boundary §3.1's
+// widening discipline establishes by value, not by kind (e.g. $range's integral-int32 validity). It GROWS as
+// value-level families land; today no family declares a ClassifierToken, so any token is a wiring error.
+func classifierPred(token string) func([]value.Value) bool {
+	switch token {
+	default:
+		panic("mongotest: no predicate bound for classifier token " + token)
+	}
+}
+
+// checkPartitionConsistency pins that no input is claimed by two strength-INCOMPARABLE regions of an atom's
+// partition (§3.1, §8) — confirmed DYNAMICALLY: gen roams the family's operand domain, and for each sampled
+// operand (as a 1-tuple) any two regions that both claim it must be strength-comparable (CompareImplies). The
+// data-only spine no longer reasons about overlap statically (docs/design/domain-algebra.md); a value-level
+// (ClassifierToken) region's true overlap is only decidable by evaluating its predicate, which this does.
+func checkPartitionConsistency(t *testing.T, parts map[string]surface.Partition, gen func(*rapid.T) value.Value) {
 	t.Helper()
 	if len(parts) == 0 {
 		t.Fatal("empty partition map")
 	}
 	for name, p := range parts {
-		if err := p.Consistent(); err != nil {
-			t.Errorf("%s partition inconsistent: %v", name, err)
-		}
-	}
-}
-
-// checkPartitionCoverage is the §8 coverage proof: gen roams the claimed operand domain and every sampled
-// operand's kind is claimed by at least one region of the atom's partition — no gaps. Dropping a claimed kind
-// (so gen emits a kind no region claims) fails this, the model demanding the next region be declared.
-func checkPartitionCoverage(t *testing.T, parts map[string]surface.Partition, gen func(*rapid.T) value.Value) {
-	t.Helper()
-	for name, p := range parts {
-		claimed := map[surface.OperandKind]bool{}
-		for _, r := range p.Regions {
-			switch d := r.Domain.(type) {
-			case surface.KindSet:
-				for _, k := range d {
-					claimed[k] = true
-				}
-			case surface.Wildcard:
-				for _, k := range surface.AllOperandKinds {
-					claimed[k] = true
-				}
-				// A ClassifierToken's membership is not statically decidable (§3.1): coverage for a classifier
-				// region falls back to generator-fires + the differential, not this static kind check.
-			}
+		preds := make([]func([]value.Value) bool, len(p.Regions))
+		for i, r := range p.Regions {
+			preds[i] = regionPred(r)
 		}
 		t.Run(name, func(t *testing.T) {
 			rapid.Check(t, func(t *rapid.T) {
-				v := gen(t)
-				if k := operandKind(v); !claimed[k] {
-					t.Fatalf("%s: operand kind %q (value %#v) is claimed by no region; partition does not cover it", name, k, v)
+				args := []value.Value{gen(t)}
+				for i := range p.Regions {
+					if !preds[i](args) {
+						continue
+					}
+					for j := i + 1; j < len(p.Regions); j++ {
+						if !preds[j](args) {
+							continue
+						}
+						ci, cj := p.Regions[i].Compare, p.Regions[j].Compare
+						if !surface.CompareImplies(ci, cj) && !surface.CompareImplies(cj, ci) {
+							t.Fatalf("%s: operand %#v claimed by strength-incomparable regions %q (%s) and %q (%s)",
+								name, args[0], p.Regions[i].Name, ci, p.Regions[j].Name, cj)
+						}
+					}
 				}
+			})
+		})
+	}
+}
+
+// checkPartitionCoverage is the §8 coverage proof: gen roams the operand domain and every sampled operand (as a
+// 1-tuple) is claimed by at least one region's predicate — no gaps. Dropping a claimed kind (so gen emits an
+// operand no region's predicate accepts) fails this, the model demanding the next region be declared.
+func checkPartitionCoverage(t *testing.T, parts map[string]surface.Partition, gen func(*rapid.T) value.Value) {
+	t.Helper()
+	for name, p := range parts {
+		preds := make([]func([]value.Value) bool, len(p.Regions))
+		for i, r := range p.Regions {
+			preds[i] = regionPred(r)
+		}
+		t.Run(name, func(t *testing.T) {
+			rapid.Check(t, func(t *rapid.T) {
+				args := []value.Value{gen(t)}
+				if slices.ContainsFunc(preds, func(pred func([]value.Value) bool) bool { return pred(args) }) {
+					return
+				}
+				t.Fatalf("%s: operand %#v (kind %q) is claimed by no region; partition does not cover it", name, args[0], operandKind(args[0]))
 			})
 		})
 	}

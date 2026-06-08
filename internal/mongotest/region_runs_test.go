@@ -360,11 +360,14 @@ func allRegionBoundedPaths() map[string][]string {
 }
 
 // TestRegionPartitionsConsistent pins that every registered family's partition is strength-consistent
-// (docs/design/surface.md §3.1, §8): overlapping regions are strength-comparable. The generic collapse of the
-// per-family TestXPartitionConsistency clones.
+// (docs/design/surface.md §3.1, §8): no input is claimed by two strength-incomparable regions. Confirmed
+// dynamically over per-region predicates (the family's coverage generator supplies the inputs). The generic
+// collapse of the per-family TestXPartitionConsistency clones.
 func TestRegionPartitionsConsistent(t *testing.T) {
 	for _, fam := range regionFamilies() {
-		checkPartitionConsistency(t, fam.parts)
+		t.Run(fam.name, func(t *testing.T) {
+			checkPartitionConsistency(t, fam.parts, fam.coverage)
+		})
 	}
 }
 

@@ -54,75 +54,27 @@ func TestPartitionKinds(t *testing.T) {
 	}
 }
 
-func TestPartitionConsistent(t *testing.T) {
-	exprP := func(name string, kinds KindSet, cmp Compare) Region {
-		return Region{Name: name, Domain: kinds, Runner: EvidenceExprParity, Compare: cmp, Placement: PlacementEvalTime}
-	}
-	cases := []struct {
-		name string
-		p    Partition
-		ok   bool
+// TestCompareImplies pins the strength order the test-side consistency property test uses (the spine no
+// longer reasons about overlap statically; docs/design/domain-algebra.md): byteExact ⟹ logicalOrdered ⟹
+// boundedDoubleApprox within parity, and a non-parity compare is its own singleton class.
+func TestCompareImplies(t *testing.T) {
+	for _, c := range []struct {
+		a, b Compare
+		want bool
 	}{
-		{
-			name: "disjoint kinds are trivially consistent",
-			p: Partition{Regions: []Region{
-				exprP("int/long/double", KindSet{OperandInt, OperandLong, OperandDouble}, CompareLogicalOrdered),
-				exprP("decimal", KindSet{OperandDecimal}, CompareByteExact),
-			}},
-			ok: true,
-		},
-		{
-			name: "overlapping but strength-ordered is consistent (byteExact ⊂ approx)",
-			p: Partition{Regions: []Region{
-				exprP("decimal byte-exact subset", KindSet{OperandDecimal}, CompareByteExact),
-				exprP("decimal approx", KindSet{OperandDecimal}, CompareBoundedDoubleApprox),
-			}},
-			ok: true,
-		},
-		{
-			name: "overlapping but not strength-comparable is inconsistent",
-			p: Partition{Regions: []Region{
-				exprP("decimal byte-exact", KindSet{OperandDecimal}, CompareByteExact),
-				{Name: "decimal fail-loud", Domain: KindSet{OperandDecimal}, Runner: EvidenceFailLoud,
-					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
-			}},
-			ok: false,
-		},
-		{
-			name: "wildcard weakest layer with a stronger nested region is consistent",
-			p: Partition{Regions: []Region{
-				{Name: "all approx", Domain: Wildcard{}, Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime},
-				exprP("decimal byte-exact subset", KindSet{OperandDecimal}, CompareByteExact),
-			}},
-			ok: true,
-		},
-		{
-			name: "wildcard overlapping a non-comparable token region is inconsistent",
-			p: Partition{Regions: []Region{
-				{Name: "all approx", Domain: Wildcard{}, Runner: EvidenceExprParity, Compare: CompareBoundedDoubleApprox, Placement: PlacementEvalTime},
-				{Name: "structural fail-loud", Domain: ClassifierToken("someStructuralShape"), Runner: EvidenceFailLoud,
-					Compare: CompareOracleOKMonckoUnsupported, Placement: PlacementEvalTime},
-			}},
-			ok: false,
-		},
-		{
-			name: "token regions are possibly-overlapping; same strength is consistent",
-			p: Partition{Regions: []Region{
-				{Name: "structural a", Domain: ClassifierToken("shapeA"), Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
-				{Name: "structural b", Domain: ClassifierToken("shapeB"), Runner: EvidenceExprParity, Compare: CompareByteExact, Placement: PlacementEvalTime},
-			}},
-			ok: true,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			err := c.p.Consistent()
-			if c.ok && err != nil {
-				t.Fatalf("Consistent() = %v, want nil", err)
-			}
-			if !c.ok && err == nil {
-				t.Fatalf("Consistent() = nil, want an inconsistency error")
-			}
-		})
+		{CompareByteExact, CompareByteExact, true},
+		{CompareByteExact, CompareLogicalOrdered, true}, // stronger ⟹ weaker
+		{CompareByteExact, CompareBoundedDoubleApprox, true},
+		{CompareLogicalOrdered, CompareBoundedDoubleApprox, true},
+		{CompareLogicalOrdered, CompareByteExact, false}, // weaker ⋫ stronger
+		{CompareBoundedDoubleApprox, CompareLogicalOrdered, false},
+		{CompareByteExact, CompareErrorCode, false}, // parity ⋫ non-parity
+		{CompareErrorCode, CompareErrorCode, true},  // singleton class implies itself
+		{CompareErrorCode, CompareByteExact, false},
+		{CompareOracleOKMonckoUnsupported, CompareErrorCode, false},
+	} {
+		if got := CompareImplies(c.a, c.b); got != c.want {
+			t.Errorf("CompareImplies(%s, %s) = %v, want %v", c.a, c.b, got, c.want)
+		}
 	}
 }

@@ -1,16 +1,43 @@
 # Domain as a predicate algebra — the region input-characterization, fixed at the root (design)
 
-> **Status: IMPLEMENTING — foundation landed.** The `Domain` **abstraction redesign** (§2–§5, §7) — making a
-> region honestly characterize *value-level* and *positional* input boundaries instead of escape-hatching them
-> per family — is approved (the four §8 decisions are resolved), and the **foundation slice** (§7 steps 2–4:
-> the predicate algebra + the test-side `satisfies` evaluator/registry + the meta-tests over it +
-> behaviour-preserving migration of every family to `KindAt{AllArgs}`) has **landed** (`refactor(surface):
-> Domain becomes a predicate algebra …`), conformance-green with no differential change. §6's
-> agreement-differential restoration also landed (bitwise). **Remaining (§7 step 5):** the structural
-> `mightOverlap` refinement + the value-level/positional families one per slice (`$range` first — it forces the
-> refinement, the value tokens, and `And`/`AnyArg` use) + the generator⊆Domain honesty check (§5). The model
-> amends `surface.md` §3.1 and promotes into it at close-out; this doc stays the kept-current rationale (like
-> `differential-core.md`).
+> **Status: IMPLEMENTING — encoding chosen (closures); the data-AST reverted.** The §1 diagnosis stands: a
+> region's domain is a **predicate over the argument tuple**, and value-level/positional boundaries must be
+> first-class. The §2–§5/§7 **data-AST encoding** (`KindAt`/`ValueAt`/`And`/`Selector` + a `satisfies`
+> evaluator + a static structural-overlap engine) was built and **reverted** — it was *more complex than the
+> production eval and needed its own test* (`TestDomainSatisfies` tested the evaluator; a SAT-lite would have
+> been needed for consistency). **Chosen encoding (see the section below; it supersedes §2's data-AST):** the
+> spine keeps the simple `KindSet | ClassifierToken | Wildcard` data, a region's predicate is a
+> `func([]value.Value) bool` **test-side closure**, and consistency/coverage are **dynamic property tests** over
+> those closures. **Landed:** that dynamic-closure refactor (behaviour-preserving — the static
+> `Partition.Consistent`/`mightOverlap` deleted, `CompareImplies` supplies the strength order). §6's
+> agreement-differential restoration also landed (bitwise). **Next:** `$range` declares its value-level
+> success/error via a `ClassifierToken`→closure pair. The model promotes into `surface.md` §3.1 at close-out.
+
+## 0. Chosen encoding — a test-side closure (supersedes the §2 data-AST)
+
+A region's "which inputs" is a **predicate**, and a predicate is a **closure**, so encode it as one — test-side,
+joined to the spine region by its `Domain` token, exactly as `Exec` and the runner tokens are. Concretely:
+
+- **Spine stays simple data.** `Region.Domain` remains `KindSet | ClassifierToken | Wildcard`. `KindSet` is the
+  honest kind-claim declared on the ledger (no AST). `ClassifierToken` names a **value-level** predicate
+  (integral-int32 validity, valid-UUID …) bound test-side. `Wildcard` is the whole space. No `KindAt`/`ValueAt`/
+  `And`/`Selector`/`ValueParam` — that was the over-build.
+- **The predicate is a test-side closure.** `regionPred(r) → func([]value.Value) bool`: a `KindSet` → a
+  one-line kind check; a `ClassifierToken` → `classifierPred(token)`, a closure that **mirrors the production
+  eval** (e.g. `$range`'s `rangeInt` validity); `Wildcard` → `true`. There is **no AST to evaluate and no
+  evaluator to separately test** — the smell the data-AST introduced is gone.
+- **Consistency/coverage are dynamic property tests over the closures** (`internal/mongotest`): coverage = every
+  sampled input satisfies some region's closure; consistency = no sampled input is claimed by two
+  strength-**incomparable** regions (`surface.CompareImplies` is the strength order). The data-only spine
+  reasons about neither — so no static structural-overlap engine, and a value-level region's overlap is decided
+  by *evaluating its closure*, which is exactly what a property test does.
+- **`$range` falls out trivially:** `success = ClassifierToken("rangeValid")` (byteExact), `error =
+  ClassifierToken("rangeInvalid")` = its negation (errorCode). They are disjoint *by construction*, so the
+  dynamic consistency passes with no SAT-engine, yet the value-level guarantee is **declared**.
+
+The analysis below (§1 the recurring gap, §3 the demonstrated predicate shapes, §6 regions ⊥ agreement, and the
+`$range` findings) stands; only the **encoding** changed from a data-AST to a closure. §2/§5/§7's data-AST
+mechanics are retained for the record but are **not** the implementation.
 
 ## 1. The problem — a recurring abstraction gap, not a per-family quirk
 
