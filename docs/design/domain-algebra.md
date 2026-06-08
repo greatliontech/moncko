@@ -1,11 +1,12 @@
 # Domain as a predicate algebra — the region input-characterization, fixed at the root (design)
 
-> **Status: design for review.** The `Domain` **abstraction redesign** (§2–§5, §7) — making a region honestly
-> characterize *value-level* and *positional* input boundaries instead of escape-hatching them per family — has
-> **no code yet**; it lands only on your approval. The lone exception is §6's agreement-differential
-> restoration, which repays a coverage debt the per-family splits *already* created (bitwise's landed now); it
-> stands alone and does not presuppose the algebra. It amends `surface.md` §3.1; on approval the model promotes
-> into §3.1 and this doc becomes its design rationale (kept-current, like `differential-core.md`).
+> **Status: APPROVED — implementing.** The `Domain` **abstraction redesign** (§2–§5, §7) — making a region
+> honestly characterize *value-level* and *positional* input boundaries instead of escape-hatching them per
+> family — is approved; the four §8 decisions are resolved. It lands as the **foundation slice** (§7 steps 2–4:
+> abstraction + meta-tests + behavior-preserving math/bitwise migration), then the value-level families one per
+> slice (§7 step 5). §6's agreement-differential restoration already landed (bitwise). The model amends
+> `surface.md` §3.1 and promotes into it at close-out; this doc stays the kept-current rationale (like
+> `differential-core.md`).
 
 ## 1. The problem — a recurring abstraction gap, not a per-family quirk
 
@@ -41,10 +42,10 @@ compose. It stays **data-only**: a `Value` leaf names a test-side predicate (a t
 runner tokens, and the old `ClassifierToken` do.
 
 ```
-Domain := KindAt(sel, KindSet)   // the selected arg(s)' BSON-type-class ∈ set     [statically decidable]
-        | ValueAt(sel, token)    // the selected arg(s) satisfy a named predicate  [dynamic, test-side token]
+Domain := KindAt(sel, KindSet)        // the selected arg(s)' BSON-type-class ∈ set            [statically decidable]
+        | ValueAt(sel, token(params…)) // the selected arg(s) satisfy a named PARAMETERIZED predicate [dynamic, test-side]
         | And[Domain…] | Or[Domain…] | Not(Domain)
-        | Wildcard               // true — the whole input space (the weakest layer)
+        | Wildcard                     // true — the whole input space (the weakest layer)
 
 sel  := Pos(i)        // the argument at position i
       | AllArgs       // every argument           (∀ — variadic-symmetric)
@@ -53,11 +54,17 @@ sel  := Pos(i)        // the argument at position i
 ```
 
 A `KindSet` is finite and lives in the data-only enum, so `KindAt` is **statically decidable** on the spine.
-A `Value` token's predicate is a **function** → it cannot live on the data-only spine → it stays a token bound
-test-side (a `token → func(args) bool` registry in `internal/mongotest`), and its truth is **confirmed
-dynamically**. This is not new: §3.1 already says token-region overlap "is value-dependent and confirmed
-dynamically in mongotest." The algebra **generalizes that one mechanism compositionally** instead of adding
-new ones.
+A `Value` leaf names a **parameterized** predicate — a token *name* plus a small **data** payload of params
+(`inRange(-20,100)`, `integral` (niladic), `convertibleTo(int)`, `validUUID` (niladic)). The params are data,
+so the leaf stays spine-hostable; the *predicate* is a **function** → it cannot live on the data-only spine →
+the token name binds test-side to a **predicate constructor** `name → func(params) func(arg) bool`
+(`internal/mongotest`), and its truth is **confirmed dynamically**. Parameterization (chosen over flat tokens)
+avoids a token explosion when the same shape recurs with different bounds (`$round` precision `[-20,100]`, array
+indices int32-range, `convertibleTo(<each target>)`), and *opens the door* to smarter static reasoning later
+(e.g. interval-disjointness of two `inRange`s) without requiring it — the baseline treats every `Value` leaf as
+opaque. This is not new in kind: §3.1 already says token-region overlap "is value-dependent and confirmed
+dynamically in mongotest." The algebra **generalizes that one mechanism compositionally** instead of adding new
+ones.
 
 ### 2.1 It subsumes today's three variants exactly
 
@@ -173,15 +180,19 @@ over-engineering — but the mixed space is **covered**, not abandoned.
 5. **The payoff** — give the value-level/positional families honest partitions on the algebra:
    `$range`, `$round`-precision, `$arrayElemAt`/`$slice`/`$indexOfArray`, `$convert`, `$toUUID` — each a slice.
 
-## 8. Open decisions for you
+## 8. Resolved decisions
 
-- **Doc home** — keep the model here and promote into `surface.md` §3.1 at close-out, or write it straight into
-  §3.1 now and keep this as rationale only? (Lean: design here, promote at close-out — `differential-core.md` pattern.)
-- **First implementation slice scope** — land steps 2–4 (abstraction + meta-tests + behavior-preserving
-  math/bitwise migration) as the *foundation* slice, then step 5 per family? (Lean: yes — never use the new
-  abstraction for new honesty until it is green on the old.)
-- **`Value`-token granularity** — a flat token registry (`integralInt32`, `nonZero`, `inRange32`, `validUUID`,
-  `convertible`), or typed/parameterized tokens (`inRange(-20,100)`)? (Lean: start flat; parameterize only if a
-  second range appears — avoid speculative generality.)
-- **Confirm decision-#2 supersession** — the algebra unifies kind-refinement and classifiers; OK to retire the
-  "refine `OperandKind` vs `Classifier`" open question in favor of `KindAt ∧ ValueAt`?
+1. **Doc home — design here, promote at close-out.** The model stays in this doc and promotes into
+   `surface.md` §3.1 when the algebra lands and stabilizes (`differential-core.md` pattern); this doc remains
+   the kept-current rationale.
+2. **First slice = the foundation (steps 2–4).** The abstraction (`partition.go`) + the meta-test
+   evaluator/registry + a **behavior-preserving** migration of the landed math/bitwise families, green at
+   `CHECKS=1000` with no differential change. The value-level/positional families (step 5) follow one per
+   slice — the new abstraction is never used for *new* honesty until it is proven on the *old*.
+3. **`Value` leaves are PARAMETERIZED** (`inRange(-20,100)`, `convertibleTo(int)`), not flat. The token name +
+   a data param payload live on the spine; the name binds test-side to a predicate *constructor* over the
+   params. Avoids a token explosion as the same shape recurs with different bounds, and leaves room for static
+   reasoning over params later without mandating it.
+4. **Decision-#2 retired.** "Refine `OperandKind` vs add a `Classifier`" is superseded — kind-refinement and
+   classifiers unify as `KindAt ∧ ValueAt` in this one model. The region-outcome-split issue doc records the
+   supersession.

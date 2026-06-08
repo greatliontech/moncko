@@ -65,12 +65,14 @@ framing assumed — looking closely, each non-math family carries real structure
    stage/$meta/command-only), coexisting with the atom's region partition. This refines the original "Scope of
    the fix" step 2 below: a region characterizes the *operand*; arity is *expression-shape* validation — they
    are different guarantee axes and must not both be "regions". `Classifier` is NOT used for structural errors.
-2. **`Classifier` reserved for R3's within-`other` VALUE/kind boundaries** (string-vs-non-string for `$concat`,
-   array-vs-non-array, …). **Leaning: refine `OperandKind`** (split `other` into string/array/object/date/
-   timestamp) so those success/error boundaries stay kind-disjoint — which avoids the `Consistent()`
-   classifier-overlap problem (two classifier regions of different strength are flagged maybe-overlapping but
-   not strength-comparable) and needs no classifier-predicate machinery. NOT yet committed — decide at the
-   first R3 (string/array/date) family.
+2. **RETIRED — superseded by the Domain predicate algebra** (`docs/design/domain-algebra.md`). The original
+   open question ("refine `OperandKind` *vs* add a `Classifier`" for within-`other` value boundaries) is moot:
+   the algebra unifies kind-refinement and classifiers as `KindAt ∧ ValueAt` (a region's `Domain` is a
+   predicate over the argument tuple — kind tests *and* parameterized value-predicate leaves, positionally
+   selected). Value-level boundaries (`$range`/`$round`-precision integrality, `$toUUID` validity) and
+   positional asymmetry (which `$range`/`$arrayElemAt` forced) are first-class in that model, not escape
+   hatches. This was the root fix the per-family splits kept bolting around; the algebra lands as its own
+   foundation slice then the value-level families migrate onto it.
 
 **Corrected remaining plan:**
 
