@@ -187,7 +187,7 @@ func surfaceExecutors() []surfaceExecutor {
 			},
 			run: func(t *testing.T, b *backends, env any, row surface.Guarantee, p listDatabasesOutcomePayload) {
 				e := env.(listDatabasesExecEnv)
-				runListDatabasesOutcomePayload(t, b, context.Background(), row, p, e.dbs, e.absent)
+				runListDatabasesOutcomePayload(t, b, row, p, e.dbs, e.absent)
 			},
 		},
 		payloadExecutor[listCollectionsReplyPayload]{
@@ -202,7 +202,7 @@ func surfaceExecutors() []surfaceExecutor {
 				return db
 			},
 			run: func(t *testing.T, b *backends, env any, row surface.Guarantee, p listCollectionsReplyPayload) {
-				runListCollectionsReplyPayload(t, b, context.Background(), env.(string), row, p)
+				runListCollectionsReplyPayload(t, b, env.(string), row, p)
 			},
 		},
 		payloadExecutor[renameCommandReplyPayload]{

@@ -466,42 +466,100 @@ func seedListCollectionsReplyDB(t *testing.T, b *backends, ctx context.Context, 
 	}
 }
 
-func runListCollectionsReplyPayload(t *testing.T, b *backends, ctx context.Context, db string, row surface.Guarantee, payload listCollectionsReplyPayload) {
+// --- name-set commands: listCollections / listDatabases (differential-core.md §6 class iv) ---
+//
+// listCollections and listDatabases reply with documents whose only CONTRACTUAL projection is the set of
+// names — the full per-entry docs (listCollections type/options/info/idIndex, listDatabases sizeOnDisk)
+// legitimately differ between backends. So the advance projects the name set into a nameSetOutcome and a
+// CLOSED relation compares the projection (I1): nameSetEquals for listCollections (each backend returns
+// exactly the fixture set), nameSetContains for listDatabases (each backend's set contains the required dbs
+// and excludes the never-created one — the unmodeled system dbs vary, so it is membership, not equality).
+type nameSetOutcome struct {
+	names []string
+	code  int32
+	ok    bool
+}
+
+// nameSetEquals is the listCollections relation: success/failure + code parity, then on success BOTH backends
+// return exactly the fixture's expected (sorted) name set. Each backend matching the fixture also pins
+// cross-backend agreement (the oracle is correct), so no separate oracle==moncko check is needed.
+func nameSetEquals(want []string) func(t failer, oracle, moncko nameSetOutcome) {
+	return func(t failer, oracle, moncko nameSetOutcome) {
+		if compareCommandFailure(t, "listCollections", !oracle.ok, oracle.code, !moncko.ok, moncko.code) {
+			return
+		}
+		if !slices.Equal(oracle.names, want) {
+			t.Errorf("oracle collection names = %v, want %v", oracle.names, want)
+		}
+		if !slices.Equal(moncko.names, want) {
+			t.Errorf("moncko collection names = %v, want %v", moncko.names, want)
+		}
+	}
+}
+
+// nameSetContains is the listDatabases relation: success/failure + code parity, then on success BOTH backends'
+// name set contains every required db and excludes the never-created one.
+func nameSetContains(must []string, absent string) func(t failer, oracle, moncko nameSetOutcome) {
+	return func(t failer, oracle, moncko nameSetOutcome) {
+		if compareCommandFailure(t, "listDatabases", !oracle.ok, oracle.code, !moncko.ok, moncko.code) {
+			return
+		}
+		for _, s := range []struct {
+			label string
+			out   nameSetOutcome
+		}{{"oracle", oracle}, {"moncko", moncko}} {
+			for _, m := range must {
+				if !slices.Contains(s.out.names, m) {
+					t.Errorf("%s listDatabases missing %q (got %v)", s.label, m, s.out.names)
+				}
+			}
+			if slices.Contains(s.out.names, absent) {
+				t.Errorf("%s listDatabases lists never-created db %q (got %v)", s.label, absent, s.out.names)
+			}
+		}
+	}
+}
+
+// listCollectionsProbe runs listCollections on db and asserts both backends return exactly want (nameSetEquals).
+func listCollectionsProbe(db string, cmd bson.D, want []string) Check {
+	return move[nameSetOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) nameSetOutcome {
+			return listCollectionNameSet(t, c, db, cmd)
+		},
+		cmp: nameSetEquals(want),
+	}
+}
+
+// listDatabasesProbe runs listDatabases on admin and asserts both backends contain must and exclude absent
+// (nameSetContains).
+func listDatabasesProbe(nameOnly bool, must []string, absent string) Check {
+	return move[nameSetOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) nameSetOutcome {
+			return listDatabasesNameSet(t, c, nameOnly)
+		},
+		cmp: nameSetContains(must, absent),
+	}
+}
+
+func runListCollectionsReplyPayload(t *testing.T, b *backends, db string, row surface.Guarantee, payload listCollectionsReplyPayload) {
 	t.Helper()
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
-	o, oc, ook := listCollectionNameSet(t, b.oracle, ctx, db, payload.cmd)
-	m, mc, mok := listCollectionNameSet(t, b.moncko, ctx, db, payload.cmd)
-	if ook != mok || oc != mc {
-		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
-		return
-	}
-	if !ook {
-		return
-	}
-	if !slices.Equal(o, payload.wantNames) {
-		t.Errorf("%s oracle collection names differ from fixture: got=%v want=%v", payload.label, o, payload.wantNames)
-	}
-	if !slices.Equal(m, payload.wantNames) {
-		t.Errorf("%s moncko collection names differ from fixture: got=%v want=%v", payload.label, m, payload.wantNames)
-	}
-	if !slices.Equal(o, m) {
-		t.Errorf("%s collection names differ: oracle=%v moncko=%v", payload.label, o, m)
-	}
+	runChecks(t, b, []Check{listCollectionsProbe(db, payload.cmd, payload.wantNames)})
 }
 
-func listCollectionNameSet(t failer, c *mongo.Client, ctx context.Context, db string, cmd bson.D) ([]string, int32, bool) {
+func listCollectionNameSet(t failer, c *mongo.Client, db string, cmd bson.D) nameSetOutcome {
 	t.Helper()
 	guardOracle(t)
-	res, err := c.Database(db).RunCommand(ctx, cmd).Raw()
+	res, err := c.Database(db).RunCommand(context.Background(), cmd).Raw()
 	if err != nil {
 		var ce mongo.CommandError
 		if errors.As(err, &ce) {
-			return nil, ce.Code, false
+			return nameSetOutcome{code: ce.Code}
 		}
 		fatalOp(t, "listCollections", err)
-		return nil, 0, false
+		return nameSetOutcome{}
 	}
 	cur, ok := res.Lookup("cursor").DocumentOK()
 	if !ok {
@@ -528,52 +586,29 @@ func listCollectionNameSet(t failer, c *mongo.Client, ctx context.Context, db st
 		out = append(out, n)
 	}
 	slices.Sort(out)
-	return out, 0, true
+	return nameSetOutcome{names: out, ok: true}
 }
 
-func runListDatabasesOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload listDatabasesOutcomePayload, dbs []string, absent string) {
+func runListDatabasesOutcomePayload(t *testing.T, b *backends, row surface.Guarantee, payload listDatabasesOutcomePayload, dbs []string, absent string) {
 	t.Helper()
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
 	}
-	oracle := runListDatabasesOutcome(t, b.oracle, ctx, payload.nameOnly)
-	moncko := runListDatabasesOutcome(t, b.moncko, ctx, payload.nameOnly)
-	if oracle.outcome.ok != moncko.outcome.ok || oracle.outcome.code != moncko.outcome.code {
-		t.Errorf("%s listDatabases: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, oracle.outcome.ok, oracle.outcome.code, moncko.outcome.ok, moncko.outcome.code)
-		return
-	}
-	if !oracle.outcome.ok {
-		return
-	}
-	for _, db := range append([]string{"admin", "config", "local"}, dbs...) {
-		if !slices.Contains(oracle.names, db) {
-			t.Errorf("%s oracle listDatabases missing %q (got %v)", payload.label, db, oracle.names)
-		}
-		if !slices.Contains(moncko.names, db) {
-			t.Errorf("%s moncko listDatabases missing %q (got %v)", payload.label, db, moncko.names)
-		}
-	}
-	if slices.Contains(oracle.names, absent) || slices.Contains(moncko.names, absent) {
-		t.Errorf("%s never-created db %q listed: oracle=%v moncko=%v", payload.label, absent, slices.Contains(oracle.names, absent), slices.Contains(moncko.names, absent))
-	}
+	must := append([]string{"admin", "config", "local"}, dbs...)
+	runChecks(t, b, []Check{listDatabasesProbe(payload.nameOnly, must, absent)})
 }
 
-type listDatabasesOutcome struct {
-	names   []string
-	outcome commandOutcome
-}
-
-func runListDatabasesOutcome(t failer, c *mongo.Client, ctx context.Context, nameOnly bool) listDatabasesOutcome {
+func listDatabasesNameSet(t failer, c *mongo.Client, nameOnly bool) nameSetOutcome {
 	t.Helper()
 	guardOracle(t)
-	res, err := c.Database("admin").RunCommand(ctx, bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
+	res, err := c.Database("admin").RunCommand(context.Background(), bD(bE("listDatabases", 1), bE("nameOnly", nameOnly))).Raw()
 	if err != nil {
 		var ce mongo.CommandError
 		if errors.As(err, &ce) {
-			return listDatabasesOutcome{outcome: commandOutcome{code: ce.Code}}
+			return nameSetOutcome{code: ce.Code}
 		}
 		fatalOp(t, "listDatabases", err)
-		return listDatabasesOutcome{}
+		return nameSetOutcome{}
 	}
 	arr, ok := res.Lookup("databases").ArrayOK()
 	if !ok {
@@ -595,7 +630,7 @@ func runListDatabasesOutcome(t failer, c *mongo.Client, ctx context.Context, nam
 		}
 		out = append(out, n)
 	}
-	return listDatabasesOutcome{names: out, outcome: commandOutcome{ok: true}}
+	return nameSetOutcome{names: out, ok: true}
 }
 
 // runUpdate sends a raw update command and projects the reply, distinguishing a command-level error

@@ -538,3 +538,45 @@ func TestSeqRunChecksRunsEveryStep(t *testing.T) {
 		t.Fatalf("runChecks ran %d/3 steps", ran)
 	}
 }
+
+// TestSeqNameSetRelations pins the name-set command relations (listCollections / listDatabases) on
+// discriminating nameSetOutcome pairs. nameSetEquals requires BOTH backends to equal the fixture set;
+// nameSetContains requires BOTH to contain every required name AND exclude the absent one (extra names are
+// allowed — it is membership, not equality) — so a mis-wired relation that checks only one backend or drops
+// the membership/exclusion changes a verdict and is caught. Oracle-free.
+func TestSeqNameSetRelations(t *testing.T) {
+	ab := nameSetOutcome{names: []string{"a", "b"}, ok: true}
+	abc := nameSetOutcome{names: []string{"a", "b", "c"}, ok: true}
+	a := nameSetOutcome{names: []string{"a"}, ok: true}
+	abz := nameSetOutcome{names: []string{"a", "b", "z"}, ok: true}
+	fail5 := nameSetOutcome{code: 5}
+	fail6 := nameSetOutcome{code: 6}
+	for _, c := range []struct {
+		name           string
+		cmp            func(failer, nameSetOutcome, nameSetOutcome)
+		oracle, moncko nameSetOutcome
+		wantFail       bool
+	}{
+		// nameSetEquals(want={a,b}): both must equal the fixture set exactly.
+		{"equals/both-match", nameSetEquals([]string{"a", "b"}), ab, ab, false},
+		{"equals/moncko-extra", nameSetEquals([]string{"a", "b"}), ab, abc, true},
+		{"equals/oracle-extra", nameSetEquals([]string{"a", "b"}), abc, ab, true},
+		{"equals/ok-vs-fail", nameSetEquals([]string{"a", "b"}), ab, fail5, true},
+		{"equals/both-fail-same", nameSetEquals([]string{"a", "b"}), fail5, fail5, false},
+		{"equals/both-fail-diff", nameSetEquals([]string{"a", "b"}), fail5, fail6, true},
+		// nameSetContains(must={a,b}, absent="z"): both must contain a,b and exclude z; extras allowed.
+		{"contains/both-ok-extras", nameSetContains([]string{"a", "b"}, "z"), ab, abc, false},
+		{"contains/moncko-missing", nameSetContains([]string{"a", "b"}, "z"), ab, a, true},
+		{"contains/oracle-missing", nameSetContains([]string{"a", "b"}, "z"), a, ab, true},
+		{"contains/moncko-has-absent", nameSetContains([]string{"a", "b"}, "z"), ab, abz, true},
+		{"contains/oracle-has-absent", nameSetContains([]string{"a", "b"}, "z"), abz, ab, true},
+		{"contains/ok-vs-fail", nameSetContains([]string{"a", "b"}, "z"), ab, fail5, true},
+		{"contains/both-fail-same", nameSetContains([]string{"a", "b"}, "z"), fail5, fail5, false},
+	} {
+		rec := &recordingFailer{}
+		c.cmp(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+}
