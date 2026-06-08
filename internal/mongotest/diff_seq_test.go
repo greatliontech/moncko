@@ -42,7 +42,7 @@ type Check interface {
 
 func (m move[O]) check(t failer, b *backends, os, ms *seqState) {
 	t.Helper()
-	guardOracle(t) // I3: a verdict is asserted only when the oracle is up (latch-home moves onto Backends in chunk 5, §5 I3)
+	guardOracle(t) // I3: a verdict is asserted only when the oracle is up (the oracle-down latch is a process-wide global — §5 I3)
 	m.cmp(t, m.advance(t, b.oracle, os), m.advance(t, b.moncko, ms))
 }
 

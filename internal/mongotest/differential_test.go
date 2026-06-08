@@ -47,7 +47,10 @@ func freshColl() string { return "diff_" + strconv.FormatInt(collSeq.Add(1), 10)
 // ~0 time, so a dead oracle surfaces in seconds with a clear message instead of stacking 30s
 // server-selection timeouts into a -timeout hang (with rapid re-running the property against the
 // corpse while it shrinks). It is never reset: the oracle is shared via TestMain, so once it is down
-// it stays down for the process.
+// it stays down for the process. It is deliberately a process-wide package global, NOT a per-test
+// backends field — one oracle container per process means one latch; a per-backends latch would
+// re-discover a dead oracle once per test (~5s each across ~111 tests), reintroducing exactly the
+// stacked timeouts it prevents (differential-core.md §5 I3).
 var oracleDown atomic.Bool
 
 // isServerError reports whether err is a genuine reply from a live server — any error implementing

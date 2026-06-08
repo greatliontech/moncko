@@ -97,7 +97,7 @@ type Check interface {
 
 func (m move[O]) check(t failer, b backends, os, ms *seqState) {
 	t.Helper()
-	guardOracle(t, b) // I3: assert only when the oracle is up (latch-on-Backends form — lands chunk 5, §5 I3)
+	guardOracle(t) // I3: assert only when the oracle is up — reads the process-wide oracle-down latch (§5 I3)
 	m.cmp(t, m.advance(t, b.oracle, os), m.advance(t, b.moncko, ms))
 }
 
@@ -206,21 +206,24 @@ Today `runAggregate` parses the pipeline (`$set`/`$project`/`$replaceRoot`/`$rep
 document paths are *server-constructed* (so byte field-order on them is a documented non-contract). That is
 **MongoDB operator knowledge** and must not live in the run helper as `$`-operator dispatch. Instead the
 **builder/family supplies the constructed-path set per probe** (the spec knows the stage it built), and the
-run helper takes it as data. `bsoncompare.EqualBySeq` consumes the path set; it never inspects an operator.
+run helper takes it as data. `bsoncompare.DocsEqual`/`SeqEqual` consume the path set (carried on the `Spec`);
+they never inspect an operator.
 This keeps operator knowledge in the family specs and the compare oracle operator-agnostic — the boundary
 the package split (§3) depends on.
 
 ## 5. Project invariants (the correctness contract)
 
-Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 4: **I1, I2, I4, I6
-are enforced** — the typed core + every arm landed through chunk 4 with its oracle-free self-tests: the
-closed `bsoncompare.Spec`/`propertyCheck` relations + the `move[O]`/Probe shape + the `_id` tiebreak (chunks
-1–2), then the command-outcome arm (`cmdOutcome` + `cmdReply`/`compareCmdBothOK`/`compareCmdBothReject`/
+Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 5: **all six (I1–I6)
+are enforced.** The typed core + every arm landed through chunk 4 with its oracle-free self-tests: the closed
+`bsoncompare.Spec`/`propertyCheck` relations + the `move[O]`/Probe shape + the `_id` tiebreak (chunks 1–2),
+then the command-outcome arm (`cmdOutcome` + `cmdReply`/`compareCmdBothOK`/`compareCmdBothReject`/
 `compareCmdOracleOKMonckoUnsupported`), the name-set relations, and `parseError` (chunk 4) — so I1's
-no-ad-hoc-comparator and I4's typed linkage now hold across the whole class-iv command surface. **I3**'s
-protection is enforced (`guardOracle` gates every verdict) with its latch-home upgrade landing in chunk 5.
-**I5**'s two-`seqState` provenance is structural in `runSeq` (pinned by a self-test) with its carried-state
-consumers (cursors) landing in chunk 5.
+no-ad-hoc-comparator and I4's typed linkage hold across the whole class-iv command surface. **I5**'s
+two-`seqState` provenance is structural in `runSeq`, and its carried-state consumers — the cursors — landed
+in chunk 5 (`cursorOpenProbe` stores each backend's own cursor id, `getMoreBatchProbe`/`getMoreErrorProbe`
+read it; pinned by `TestSeqCarriesCursorID`). **I3**'s protection is enforced (`guardOracle` gates every
+verdict); its oracle-down latch is a **process-wide package global** — the correct home for a process-wide
+shared oracle (see I3; the chunk-5 plan to move it onto per-test `Backends` was dropped as a regression).
 
 - **I1 — contract-relevant projection** *(clause-explicit, §5)*. A divergence is reported iff the
   contract-relevant projection differs — no more, no less. *violation:* byte-comparing a server-constructed
@@ -231,16 +234,18 @@ consumers (cursors) landing in chunk 5.
   identical command on both backends; a carried Step differs only by *each backend's own* handle. The only
   asymmetry is the dialer + per-backend handles, never the logic (one `advance` function). **Lands: ch.1.**
 - **I3 — infrastructure boundary** *(entailed)*. A verdict is asserted only when both backends genuinely
-  replied. *enforce:* `guardOracle` rides `move.check` and the run helpers — **already enforced**: the core
-  gates every verdict on oracle-up (`move.check` calls `guardOracle` before any `cmp`). What re-sequences is
-  only the latch's *home*: it moves from a package global onto `Backends` (oracle-session state) in **chunk
-  5**, not chunk 1. The reason is the seam — the run helpers latch from inside the `advance` closures, which
-  by I2 hold only their own client `c`, never `b`, so the latch must be threaded as a handle alongside `c`.
-  A faithful cutover therefore touches **every** run-helper call site: ~150 across the legacy suite now, vs
-  ~10 once the families have collapsed onto the core (`move.check` threads the handle once). The package
-  global is behaviorally correct meanwhile (one oracle per process via `TestMain`, never reset), so this
-  re-sequences a structural upgrade — it is not a present hole, and the core is I3-enforced throughout.
-  **Lands: chunk 5.**
+  replied. *enforce:* `guardOracle` rides `move.check` and the run helpers — the core gates every verdict on
+  oracle-up (`move.check` calls `guardOracle` before any `cmp`). The oracle-down latch (`oracleDown
+  atomic.Bool`) is a **process-wide package global, and that is the correct home**: there is exactly one
+  oracle container per process (via `TestMain`, never reset), while `backends` is **per-test** (a fresh
+  oracle client per `dialBackends`, ~111 instances). A process-wide global latches once on the first
+  infrastructure error, and every later test's `guardOracle` then aborts in ~0 time; a per-`backends` latch
+  would re-discover a dead oracle once per test (~5s server-selection each, ~111×), reintroducing exactly the
+  stacked timeouts the latch exists to prevent. I3's *enforcement* is invariant to the latch's home (the
+  global gates every verdict either way), so moving it onto per-test `backends` would regress cross-test
+  fast-fail with **no** enforcement gain. The earlier plan to "cut the latch onto `Backends` in chunk 5" rested
+  on a flawed premise (`backends` ≠ the oracle session) and is **dropped**; the global stays.
+  **Enforced (chunk 1; the global is the correct home).**
 - **I4 — run↔compare type linkage** *(entailed; the structural win)*. A probe's run-output type *is* its
   compare-input type. *enforce:* `move[O]` + the typed builders (`aggProbe` → `findResult`); a mismatched
   `O` is a **compile error**. **Lands: ch.1.**
@@ -298,9 +303,10 @@ with no carried state (chunk 4), while dropDatabase's cross-db post-state and th
 - **Chunk 5 — carried state (class iii).** Migrate the identical-command stateful families as Probe
   sequences — including `dropDatabaseOutcome` and the two cursor-carried class-(iv) runners (`cursorBatch`,
   `commandError`) deferred from chunk 4 — and cursors (find→getMore→killCursors) as a `seqState.cursorID`
-  Seq; encode I5. Cut the oracle-down latch from the package global onto `Backends` (I3): with the legacy
-  families collapsed onto the core, the cutover threads the latch handle through `move.check` + the few
-  remaining helpers (~10 sites), not the whole suite.
+  Seq; encode I5. _The cursors landed (5.2: `cursorOpenProbe`/`getMoreBatchProbe`/`getMoreErrorProbe` +
+  `TestSeqCarriesCursorID`)._ The chunk-4-era plan to cut the oracle-down latch onto `Backends` is **dropped**
+  — the process-wide package global is the correct home (a per-test `backends` latch regresses cross-test
+  fast-fail with no I3-enforcement gain; see §5 I3).
 - **Chunk 6 — close-out.** Promote the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
   realization); update `architecture.md`'s package graph for `bsoncompare`; delete
   `differential-algebra.md` (promoted).
