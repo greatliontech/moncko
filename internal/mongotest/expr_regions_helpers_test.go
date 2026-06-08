@@ -51,8 +51,17 @@ func checkPartitionCoverage(t *testing.T, parts map[string]surface.Partition, ge
 	for name, p := range parts {
 		claimed := map[surface.OperandKind]bool{}
 		for _, r := range p.Regions {
-			for _, k := range r.Kinds {
-				claimed[k] = true
+			switch d := r.Domain.(type) {
+			case surface.KindSet:
+				for _, k := range d {
+					claimed[k] = true
+				}
+			case surface.Wildcard:
+				for _, k := range surface.AllOperandKinds {
+					claimed[k] = true
+				}
+				// A ClassifierToken's membership is not statically decidable (§3.1): coverage for a classifier
+				// region falls back to generator-fires + the differential, not this static kind check.
 			}
 		}
 		t.Run(name, func(t *testing.T) {

@@ -143,7 +143,7 @@ func TestDiffRegions(t *testing.T) {
 				var trial Trial
 				switch {
 				case region.Runner == surface.EvidenceExprEvalError:
-					trial = projectErrorTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec)
+					trial = projectErrorTrial(ndocs, g.genDoc, g.genSpec)
 				case g.trial != nil:
 					trial = g.trial(compareSpecForRegion(t, region))
 				default:
@@ -164,14 +164,12 @@ func TestDiffRegions(t *testing.T) {
 // RunnerDef↔runner bijection analog).
 func TestRegionRunGenBijection(t *testing.T) {
 	metas := map[[2]string]bool{}
-	for _, fam := range regionFamilies() {
-		for _, run := range fam.runs {
-			k := [2]string{fam.name, run.label}
-			if metas[k] {
-				t.Errorf("duplicate region-run meta %v", k)
-			}
-			metas[k] = true
+	for r := range regionRuns() {
+		k := [2]string{r.family, r.run.label}
+		if metas[k] {
+			t.Errorf("duplicate region-run meta %v", k)
 		}
+		metas[k] = true
 	}
 	gens := map[[2]string]bool{}
 	for _, g := range regionRunGens() {

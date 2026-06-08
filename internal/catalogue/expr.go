@@ -163,7 +163,7 @@ var nullishKinds = []surface.OperandKind{surface.OperandNullish}
 var nonNumericKinds = []surface.OperandKind{surface.OperandOther}
 
 func exprParityRegion(name string, kinds []surface.OperandKind, cmp surface.Compare) surface.Region {
-	return surface.Region{Name: name, Kinds: kinds, Runner: surface.EvidenceExprParity, Compare: cmp, Placement: surface.PlacementEvalTime}
+	return surface.Region{Name: name, Domain: surface.KindSet(kinds), Runner: surface.EvidenceExprParity, Compare: cmp, Placement: surface.PlacementEvalTime}
 }
 
 // nullResultRegion is the per-outcome "null" region (docs/design/surface.md §3.1): on a null/missing operand
@@ -178,7 +178,7 @@ func nullResultRegion() surface.Region {
 // region (errorCode is not a parity compare), so it must be kind-disjoint from the success regions — which is
 // exactly the §3.1-honest shape Partition.Consistent enforces.
 func exprEvalErrorRegion(name string, kinds []surface.OperandKind) surface.Region {
-	return surface.Region{Name: name, Kinds: kinds, Runner: surface.EvidenceExprEvalError,
+	return surface.Region{Name: name, Domain: surface.KindSet(kinds), Runner: surface.EvidenceExprEvalError,
 		Compare: surface.CompareErrorCode, Placement: surface.PlacementEvalTime}
 }
 
@@ -202,7 +202,7 @@ func exactMathPartition() surface.Partition {
 func transcendentalPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("int/long/double", intLongDoubleKinds, surface.CompareBoundedDoubleApprox),
-		{Name: "decimal", Kinds: decimalKinds, Runner: surface.EvidenceFailLoud,
+		{Name: "decimal", Domain: surface.KindSet(decimalKinds), Runner: surface.EvidenceFailLoud,
 			Compare: surface.CompareOracleOKMonckoUnsupported, Placement: surface.PlacementEvalTime,
 			Issue: "docs/issues/decimal-math-ops.md"},
 		nullResultRegion(),

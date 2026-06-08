@@ -1,6 +1,7 @@
 package mongotest
 
 import (
+	"iter"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/catalogue"
@@ -291,6 +292,29 @@ func regionFamilies() []regionFamilySpec {
 	}
 }
 
+// regionRun is the flattened (family, run) view of one region-run — the unit the spine meta-tests iterate, so
+// the family→run nesting lives in ONE place (regionRuns) instead of being re-rolled per consumer.
+type regionRun struct {
+	family string
+	run    regionRunMeta
+}
+
+// regionRuns yields every region-run across all families, flattening the family→run nesting (a Go iterator,
+// matching value.Document.All). The evidence/bounded-path/cover-rows meta-tests and the run↔gen bijection range
+// it; the differential driver keeps its own nested t.Run loop because the per-family subtest grouping is
+// load-bearing (it is the evidence label path regionRunEvidenceLabel reconstructs).
+func regionRuns() iter.Seq[regionRun] {
+	return func(yield func(regionRun) bool) {
+		for _, fam := range regionFamilies() {
+			for _, run := range fam.runs {
+				if !yield(regionRun{fam.name, run}) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // regionRunEvidenceLabel is the provenance label for a region-run's parity rows: the generic driver's subtest
 // path. addAllRegionEvidence and TestDiffRegions agree on this format.
 func regionRunEvidenceLabel(family, label string) string {
@@ -301,13 +325,11 @@ func regionRunEvidenceLabel(family, label string) string {
 // (the generic TestDiffRegions subtest), for surfaceEvidence(). The §11.5 inversion: the region/compare are the
 // spine's; the evidence label is the run's.
 func addAllRegionEvidence(m map[string][]string) {
-	for _, fam := range regionFamilies() {
-		for _, run := range fam.runs {
-			label := regionRunEvidenceLabel(fam.name, run.label)
-			for _, op := range run.ops {
-				key := evidenceKey(surface.FamilyExpr, op, run.region)
-				m[key] = append(m[key], label)
-			}
+	for r := range regionRuns() {
+		label := regionRunEvidenceLabel(r.family, r.run.label)
+		for _, op := range r.run.ops {
+			key := evidenceKey(surface.FamilyExpr, op, r.run.region)
+			m[key] = append(m[key], label)
 		}
 	}
 }
@@ -321,13 +343,11 @@ func allRegionBoundedPaths() map[string][]string {
 		rows[row.Key()] = row
 	}
 	m := map[string][]string{}
-	for _, fam := range regionFamilies() {
-		for _, run := range fam.runs {
-			for _, op := range run.ops {
-				key := evidenceKey(surface.FamilyExpr, op, run.region)
-				if rows[key].Compare == surface.CompareBoundedDoubleApprox {
-					m[key] = []string{"r"}
-				}
+	for r := range regionRuns() {
+		for _, op := range r.run.ops {
+			key := evidenceKey(surface.FamilyExpr, op, r.run.region)
+			if rows[key].Compare == surface.CompareBoundedDoubleApprox {
+				m[key] = []string{"r"}
 			}
 		}
 	}
@@ -372,20 +392,18 @@ func TestRegionsCoverDeclaredRegionRows(t *testing.T) {
 		declared[row.Key()] = row
 	}
 	covered := map[string]string{}
-	for _, fam := range regionFamilies() {
-		for _, run := range fam.runs {
-			by := fam.name + "/" + run.label
-			for _, op := range run.ops {
-				key := evidenceKey(surface.FamilyExpr, op, run.region)
-				row, ok := declared[key]
-				if !ok || !isRegionRunner(row.Evidence.Runner) {
-					t.Fatalf("%s: run names undeclared/non-region row %q", by, key)
-				}
-				if prev := covered[key]; prev != "" {
-					t.Fatalf("row %s driven by both %q and %q", describeSurface(row), prev, by)
-				}
-				covered[key] = by
+	for r := range regionRuns() {
+		by := r.family + "/" + r.run.label
+		for _, op := range r.run.ops {
+			key := evidenceKey(surface.FamilyExpr, op, r.run.region)
+			row, ok := declared[key]
+			if !ok || !isRegionRunner(row.Evidence.Runner) {
+				t.Fatalf("%s: run names undeclared/non-region row %q", by, key)
 			}
+			if prev := covered[key]; prev != "" {
+				t.Fatalf("row %s driven by both %q and %q", describeSurface(row), prev, by)
+			}
+			covered[key] = by
 		}
 	}
 	owned := map[string]bool{}

@@ -59,13 +59,28 @@ func genMathNullDoc(t *rapid.T, id int) bson.Raw {
 	return mustRawDoc(d)
 }
 
-// genMathErrorDoc seeds the "non-numeric error" region: $n is a non-numeric scalar (a string), so every math
-// op raises an eval-time type error — both backends reject with the same code (aggBothFailProbe).
+// genMathErrorDoc seeds the "non-numeric error" region: $n is a non-numeric operand (genNonNumeric — string,
+// bool, or array, spanning the {other} kind the region claims), so every math op raises an eval-time type
+// error and both backends reject with the same code (aggBothFailProbe).
 func genMathErrorDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
-	d.Set("n", value.Str(rapid.SampledFrom([]string{"x", "5", "nope"}).Draw(t, "nn")))
+	d.Set("n", genNonNumeric(t))
 	return mustRawDoc(d)
+}
+
+// genNonNumeric draws a non-numeric, non-nullish operand (the {other} kind) — a string, bool, or array — each
+// of which makes a math op raise an eval-time type error. Exercises more of the error region's {other} claim
+// than a string alone (the widening discipline, surface.md §8).
+func genNonNumeric(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 2).Draw(t, "nnk") {
+	case 0:
+		return value.Str(rapid.SampledFrom([]string{"x", "5", "nope"}).Draw(t, "nns"))
+	case 1:
+		return value.Bool(rapid.Bool().Draw(t, "nnb"))
+	default:
+		return value.Array{value.Int32(1)}
+	}
 }
 
 // genMathSpecAny applies a random math atom to $n — unary ($op: $n), or [$n, <numeric literal>] for the binary

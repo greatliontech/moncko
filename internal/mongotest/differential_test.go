@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -677,7 +678,7 @@ func genInvalidExpr(t *rapid.T) bson.D {
 func findBothFailProbe(coll string, filter bson.D) Check {
 	return move[findResult]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter) },
-		cmp:     bothFail,
+		cmp:     bothFailCtx(fmt.Sprintf(" filter=%v", filter)),
 	}
 }
 

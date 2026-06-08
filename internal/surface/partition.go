@@ -17,32 +17,46 @@ const (
 	OperandOther   OperandKind = "other"   // any other BSON type (non-numeric, non-nullish)
 )
 
-// Region is one layer of an atom's input-space partition (docs/design/surface.md §3.1): a guarantee of a
-// definite strength, the characterization of the inputs it claims, and the runner contract that shapes its
-// derived row. The guarantee is realized in internal/mongotest by a per-region generator + compare, joined
-// by the region Name. A region is built into a Guarantee row through its runner contract (Partition.Rows),
-// so a region cannot drift from its runner.
-//
-// The input characterization is the §3.1 classifier in its three forms — and exactly one applies:
-//   - Kinds set, Classifier empty: TYPE-BASED — a generic OperandKind evaluator routes (decimal vs double …).
-//   - Classifier set, Kinds empty: VALUE/STRUCTURAL — a token bound to a predicate function in mongotest
-//     (a negative operand, a divergent double, an out-of-bounds $merge spec). The spine stays data-only: the
-//     predicate lives in the test layer, joined by the token, exactly as Exec and runners are.
-//   - both empty: WILDCARD — claims the whole input space; the weakest layer of a concern (§3.1), the region
-//     a stronger nested region refines.
-type Region struct {
-	Name       string
-	Kinds      []OperandKind // type-based characterization; set ⟺ Classifier == ""
-	Classifier string        // value/structural classifier token (bound in mongotest); set ⟺ len(Kinds) == 0
-	Runner     EvidenceRunner
-	Compare    Compare // within the runner's permitted set (exprParity varies compare by region)
-	Placement  Placement
-	Cases      []EvidenceCase
-	Issue      string
-}
+// AllOperandKinds is every OperandKind — the set a Wildcard region claims, and the closed enumeration the
+// coverage proof ranges. A new kind is added here.
+var AllOperandKinds = []OperandKind{OperandInt, OperandLong, OperandDouble, OperandDecimal, OperandNullish, OperandOther}
 
-// Wildcard reports whether the region claims the whole input space (no type or token characterization).
-func (r Region) Wildcard() bool { return len(r.Kinds) == 0 && r.Classifier == "" }
+// Domain is a region's input-space characterization (docs/design/surface.md §3.1) — a CLOSED SUM of the three
+// forms, exactly one of which a region carries. The sealed interface makes the illegal "two forms at once"
+// state UNREPRESENTABLE (the prior two-field Kinds/Classifier encoding admitted it and caught it with a runtime
+// panic in Partition.Rows). It stays data-only: each variant carries only data; a ClassifierToken's predicate
+// lives in internal/mongotest, joined by the token, exactly as Exec and runners are.
+type Domain interface{ isDomain() }
+
+// KindSet is the TYPE-BASED form: a generic OperandKind evaluator routes (decimal vs double …); it claims a set
+// of BSON-type-class kinds — exactly the inputs on which the region's strength holds.
+type KindSet []OperandKind
+
+// ClassifierToken is the VALUE/STRUCTURAL form: a token bound to a predicate function in internal/mongotest (a
+// negative operand, a divergent double, an out-of-bounds $merge spec) where the boundary is not type-decidable.
+type ClassifierToken string
+
+// Wildcard is the whole-input-space form: the weakest layer of a concern (§3.1), the region a stronger nested
+// region refines.
+type Wildcard struct{}
+
+func (KindSet) isDomain()         {}
+func (ClassifierToken) isDomain() {}
+func (Wildcard) isDomain()        {}
+
+// Region is one layer of an atom's input-space partition (docs/design/surface.md §3.1): a guarantee of a
+// definite strength, the Domain of inputs it claims, and the runner contract that shapes its derived row. The
+// guarantee is realized in internal/mongotest by a per-region generator + compare, joined by the region Name.
+// A region is built into a Guarantee row through its runner contract (Partition.Rows), so it cannot drift.
+type Region struct {
+	Name      string
+	Domain    Domain // closed sum: KindSet | ClassifierToken | Wildcard
+	Runner    EvidenceRunner
+	Compare   Compare // within the runner's permitted set (exprParity varies compare by region)
+	Placement Placement
+	Cases     []EvidenceCase
+	Issue     string
+}
 
 // Partition is an atom's input-space partition: a strength-ordered, possibly-overlapping **layered cover**
 // of its domain (docs/design/surface.md §3.1), not a flat no-overlap tiling. Each region claims as much of
@@ -59,9 +73,6 @@ type Partition struct {
 func (p Partition) Rows(atom Atom) []Guarantee {
 	rows := make([]Guarantee, 0, len(p.Regions))
 	for _, r := range p.Regions {
-		if len(r.Kinds) > 0 && r.Classifier != "" {
-			panic("surface: region " + r.Name + " has both Kinds and Classifier; a region's characterization is one or the other")
-		}
 		g := RowAt(r.Runner, atom, r.Name, r.Compare, r.Placement, r.Cases...)
 		g.Issue = r.Issue
 		rows = append(rows, g)
@@ -69,11 +80,16 @@ func (p Partition) Rows(atom Atom) []Guarantee {
 	return rows
 }
 
-// Kinds returns the union of input kinds the partition's regions claim, deduplicated, in declaration order.
+// Kinds returns the union of input kinds the partition's KindSet regions claim, deduplicated, in declaration
+// order. Wildcard and ClassifierToken regions contribute no statically-enumerable kinds.
 func (p Partition) Kinds() []OperandKind {
 	var out []OperandKind
 	for _, r := range p.Regions {
-		for _, k := range r.Kinds {
+		ks, ok := r.Domain.(KindSet)
+		if !ok {
+			continue
+		}
+		for _, k := range ks {
 			if !slices.Contains(out, k) {
 				out = append(out, k)
 			}
@@ -134,24 +150,23 @@ func (p Partition) Consistent() error {
 	return nil
 }
 
-// mightOverlap reports, conservatively, whether two regions could claim a common input. Type-based regions
-// overlap iff they share a kind; a wildcard claims everything; a value/structural Classifier region's
-// membership is opaque to the spine, so it is treated as possibly-overlapping. The conservative direction is
-// safe for Consistent — it never misses a real inconsistency. Same-compare regions always imply each other,
-// so this only constrains genuinely different-strength regions, which should be strength-comparable anyway.
+// mightOverlap reports, conservatively, whether two regions could claim a common input. Two KindSets overlap
+// iff they share a kind; otherwise — any Wildcard (claims everything) or ClassifierToken (membership opaque to
+// the spine) — the regions are treated as possibly-overlapping. The conservative direction is safe for
+// Consistent: it never misses a real inconsistency. Same-compare regions always imply each other, so this only
+// constrains genuinely different-strength regions, which should be strength-comparable anyway.
 func mightOverlap(a, b Region) bool {
-	if a.Wildcard() || b.Wildcard() {
-		return true
+	ka, aKinds := a.Domain.(KindSet)
+	kb, bKinds := b.Domain.(KindSet)
+	if aKinds && bKinds {
+		return sharesKind(ka, kb)
 	}
-	if a.Classifier != "" || b.Classifier != "" {
-		return true
-	}
-	return sharesKind(a, b)
+	return true
 }
 
-func sharesKind(a, b Region) bool {
-	for _, k := range a.Kinds {
-		if slices.Contains(b.Kinds, k) {
+func sharesKind(a, b KindSet) bool {
+	for _, k := range a {
+		if slices.Contains(b, k) {
 			return true
 		}
 	}

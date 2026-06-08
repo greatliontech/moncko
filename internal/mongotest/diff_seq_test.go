@@ -185,14 +185,12 @@ func projectTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, 
 // projectErrorTrial is the per-outcome ERROR region's lowering (docs/design/surface.md §3.1): seed n corpus
 // docs whose operand is of a kind the atom rejects (genDoc), then one aggregate [$sort, $project] (genSpec)
 // that both backends must REJECT with the same eval-time error code (aggBothFailProbe). The error twin of
-// projectTrial — no compare spec, since an error region asserts failure parity, not a document compare.
-func projectErrorTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, genSpec func(*rapid.T) bson.D) Trial {
+// projectTrial — no compare spec (an error region asserts failure parity, not a document compare), and no
+// emptyOK: an error region needs ≥1 document to error on, so an empty corpus is never valid (it would make the
+// $project trivially succeed and the run vacuous). Always seeds ≥1, by construction.
+func projectErrorTrial(ndocs int, genDoc func(*rapid.T, int) bson.Raw, genSpec func(*rapid.T) bson.D) Trial {
 	return func(t *rapid.T, coll string) ([]bson.Raw, []Check) {
-		lo := 1
-		if emptyOK {
-			lo = 0
-		}
-		n := rapid.IntRange(lo, ndocs).Draw(t, "ndocs")
+		n := rapid.IntRange(1, ndocs).Draw(t, "ndocs")
 		corpus := make([]bson.Raw, n)
 		for i := range corpus {
 			corpus[i] = genDoc(t, i)
@@ -233,19 +231,25 @@ func aggParseErrorProbe(coll string, pipeline bson.A, expected int32) Check {
 	}
 }
 
-// bothFail is the findResult relation for an eval-error region (docs/design/surface.md §3.1): both backends
+// bothFailCtx is the findResult relation for an eval-error region (docs/design/surface.md §3.1): both backends
 // must REJECT, and with the SAME error code — the data-dependent twin of parseError, pinning NO fixed code (the
 // eval error code depends on the operand the atom rejects). The per-backend "must fail" arm rules out both
 // backends silently succeeding (which cross-backend parity alone would pass — both returning the same docs);
-// compareResults supplies the failed-parity + code agreement.
-func bothFail(t failer, oracle, moncko findResult) {
-	if !oracle.failed || !moncko.failed {
-		t.Fatalf("expected both backends to reject: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-			oracle.failed, oracle.code, moncko.failed, moncko.code)
-		return
+// compareResults supplies the failed-parity + code agreement. ctx labels the input that should have errored.
+func bothFailCtx(ctx string) func(t failer, oracle, moncko findResult) {
+	return func(t failer, oracle, moncko findResult) {
+		if !oracle.failed || !moncko.failed {
+			t.Fatalf("expected both backends to reject%s: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+				ctx, oracle.failed, oracle.code, moncko.failed, moncko.code)
+			return
+		}
+		compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
 }
+
+// bothFail is the context-free eval-error relation — the aggBothFailProbe / region error-run case, where the
+// pipeline under test is evident from the run.
+func bothFail(t failer, oracle, moncko findResult) { bothFailCtx("")(t, oracle, moncko) }
 
 // aggBothFailProbe runs an aggregate pipeline on both backends and asserts both reject it with the same
 // data-dependent error code (bothFail) — the per-outcome error region's run in TestDiffRegions.
