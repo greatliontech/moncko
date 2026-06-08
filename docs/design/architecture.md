@@ -239,7 +239,8 @@ internal/pipeline ─ internal/query ─ internal/expr   ← the ASTs (parse / o
 internal/store    (in-memory dbs/colls, raw-BSON docs, single write path, indexes)
 internal/mongoerr (the ONE error-code catalogue — codes named once, §6)
 internal/fault    (deterministic fault injection — moncko-specific)
-internal/mongotest (differential harness + rapid generators, §5) — test-only
+internal/bsoncompare (hermetic compare oracle: closed compare Spec + DocsEqual/SeqEqual; imports only bson + stdlib)
+internal/mongotest (differential harness + typed differential core + rapid generators, §5) — test-only; imports bsoncompare
 ```
 
 Acyclic, same spirit as the POC's clean graph but with the value model and AST as real layers

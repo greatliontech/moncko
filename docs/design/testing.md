@@ -61,6 +61,14 @@ func Differential(t, Case)  // seed both → run Op on both → compare per Comp
 Fresh namespace per case (or symmetric reset, §7). `Op` is any driver call sequence (find, aggregate,
 update, getMore…). The same `Op` runs on both clients; the **only** asymmetry permitted is the dialer.
 
+**Realization (typed core).** [`differential-core.md`](differential-core.md) is the concrete, typed
+realization of this primitive (and of §5 and §7): the illustrative `Case`/`Differential` above is a
+`move[O]{advance, cmp}` over a per-backend `seqState`, run by `runSeq`/`runChecks`, with the compare
+relations as typed builders over the closed `bsoncompare.Spec` (§5). The collapse is **total** (its chunk
+5.8) — *every* differential in `internal/mongotest` runs through that core; no test body calls the
+`compareResults`/`compareX` oracle directly (it survives only inside the relation builders and its own unit
+test). That doc is authoritative for the core's shape; this section is the contract it collapses.
+
 ## 5. The compare oracle — the contract-relevant projection (trust-critical)
 
 The POC's hardest lesson, adopted: **compare exactly the contract-relevant projection — no more, no

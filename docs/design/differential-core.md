@@ -1,10 +1,10 @@
 # differential-core — the typed differential core (`internal/bsoncompare` + `internal/mongotest`)
 
-> **Status: spec (authoritative). Pre-implementation.** The concrete, typed realization of
+> **Status: spec (authoritative). Implemented (chunks 1–6).** The concrete, typed realization of
 > [`testing.md`](testing.md) §4 (the differential primitive), §5 (the compare oracle), and §7
 > (model-based/stateful) — unifying every differential in `internal/mongotest` under one shape. Grounded
-> in the empirical algebra of [`differential-algebra.md`](differential-algebra.md). Code conforms to this
-> doc; this doc is a faithful collapse of `testing.md`, not a competing contract.
+> in an inventory of every differential in the suite (the recovered shape classes are §6). Code conforms
+> to this doc; this doc is a faithful collapse of `testing.md`, not a competing contract.
 >
 > This design was reached through two abandoned attempts (§10 records them so they are not re-attempted).
 > The short version: the comparison relation is **already** closed data (`compareSpec` is a closed enum),
@@ -17,7 +17,7 @@
 `testing.md` §4 specified *one* differential primitive — "seed both, run Op on both, compare per Compare."
 The suite grew ~56 differential family-shapes, and three (`$convert`, `$toHashedIndexKey`, `$rand`) became
 **bespoke drivers** because the region driver (`TestDiffRegions`) hardcoded a single shape (one `$project`,
-independent corpus + spec). The inventory (`differential-algebra.md`) showed the truth: **~84% of all
+independent corpus + spec). An inventory of all ~56 family-shapes showed the truth: **~84% of all
 differentials are one algebra** (`Seed + Probe + Skip`), three already-shipped helpers *were* that algebra
 (the find-parity `seedAndCompareIn` — now retired onto `findProbe`, `TestDiffRegions`, `payloadExecutor`),
 and the algebra breaks at exactly **one** seam
@@ -28,7 +28,14 @@ This core re-states §4's `Op`/`Compare` as typed values so the variation §4 al
 run↔compare linkage is checked by the compiler. It does **not** introduce a new contract; it makes §4
 concrete and type-safe.
 
-## 2. The algebra (recap; full inventory in `differential-algebra.md`)
+The collapse is **total** (completed in chunk 5.8): not only the 3 bespoke drivers but *every* differential
+in the suite now runs through the typed core. No test body calls the `compareResults`/`compareX` oracle
+directly — each differential is a `move[O]` whose relation is a typed builder (I4 everywhere), so the
+run↔compare linkage and the closed compare-spec hold uniformly. The shared `compareResults` survives only
+*inside* the relation builders (`findCmp`, `parseError`, the command-/index-/group-set relations) and its
+own unit test.
+
+## 2. The algebra (recap; the recovered shape classes are §6)
 
 Four operations over a backend pair generate every differential:
 
@@ -52,7 +59,7 @@ package, and it is the one that is *already* hermetic.
 
 - **`internal/bsoncompare` (hermetic, the one extraction).** The pure §5 compare oracle: the closed
   `compareSpec` mode lattice + `docsEqualBySpec`/`rawCompare`/`docLogicalEqual`/`boundedDoubleApproxEqual`.
-  Imports only `bson` + `math` — **no driver, no rapid, no testing**. It is already the only
+  Imports only `bson` + the stdlib (`bytes`/`math`/`strings`) — **no driver, no rapid, no testing**. It is already the only
   non-`conformance` file in this area and is unit-tested in the default hermetic suite. Extracting it is
   *real* separation: the contract-relevant document relation is genuinely independent of backends and
   families. (Optional sibling `internal/bsongen` for the generic value generators — same hermetic
@@ -157,7 +164,7 @@ func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check
 func cmdReply(spec bsoncompare.Spec) func(t failer, o, m cmdOutcome) // parity + on-success reply by spec
 func compareCmdBothOK / compareCmdBothReject / compareCmdOracleOKMonckoUnsupported func(failer, o, m cmdOutcome)
 func nameSetEquals(want []string) / nameSetContains(must []string, absent string) func(failer, o, m nameSetOutcome)
-// ... one named relation + probe per (run verb × outcome type); the verb set is closed (differential-algebra.md §2).
+// ... one named relation + probe per (run verb × outcome type); the verb set is closed (§2).
 ```
 
 | §5 mode (`testing.md` §5) | realization |
@@ -259,7 +266,7 @@ shared oracle (see I3; the chunk-5 plan to move it onto per-test `Backends` was 
 
 ## 6. Family → core mapping (the migration target)
 
-| Class (`differential-algebra.md`) | Count | Lowering |
+| Class (recovered from the suite inventory) | Count | Lowering |
 |---|---|---|
 | (i) single-probe independent | ~30 | `Seq` of one Probe via a `projectTrial`/`findTrial` builder (this is `TestDiffRegions` today) |
 | (ii) coupled / multi-arm | 3 | a Trial closure — convert draws `in` once (coupling); hashed returns 2 Probes; rand branches + `propertyCheck` |
@@ -283,7 +290,9 @@ three deferred runners landed in chunk 5: the two cursor runners as a `seqState.
 
 ## 7. Migration plan (chunked; checkpoint each — decision D3)
 
-- **Chunk 0 — spec + invariants (this doc).** Land `differential-core.md` + `differential-algebra.md`.
+- **Chunk 0 — spec + invariants (this doc).** Land `differential-core.md` and the exploration spike that
+  grounded it (the empirical inventory + seam bake-off; its findings are promoted into §2/§6 and §8/§10, and
+  the spike was deleted in chunk 6).
 - **Chunk 1 — `bsoncompare` + the typed core.** Extract `internal/bsoncompare` (the pure compare oracle;
   re-point `compareSpec`/`docsEqualBySpec` usages — hermetic, behavior-preserving, suite green). Add the
   `move`/`Check`/`runSeq` core + the `findResult` probe builders in `mongotest` (cmp from a closed
@@ -322,9 +331,26 @@ three deferred runners landed in chunk 5: the two cursor runners as a `seqState.
   - **5.6 — `$out`/`$merge`** (class v: mutation + post-state): the write stage via `aggCmdProbe`, the target
     read back via `collectionByIDProbe` (`aggProbe` with a leading `$sort{_id:1}`, Logical), the `$merge` 'on'
     index via `createIndexesProbe`.
-- **Chunk 6 — close-out.** Promote the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
-  realization); update `architecture.md`'s package graph for `bsoncompare`; delete
-  `differential-algebra.md` (promoted).
+  - **5.7 — close-out.** Recorded the full stateful-family collapse in `testing.md`: every class-(iii) family
+    is a `Seq` over `runChecks`/`runSeq`, and the §6 mapping is fully realized.
+- **Chunk 5.8 — full imperative-tail collapse (scope extension; user-requested). _Done._** Chunks 2–5
+  migrated the bespoke drivers and the class (i)–(v) *families*; a robust package-wide scan then found a tail
+  of **standalone imperative differentials** — individual tests (and their non-`Test` helpers) that called the
+  shared `compareResults`/`compareX` oracle directly rather than through a bespoke driver, so they were outside
+  the §6 family inventory. To make I4 total (no differential routes around the core), all were migrated onto the
+  typed core in seven reviewed slices (window/group, aggregate-reshape, pipeline-stages, update/projection,
+  command-CRUD, update-composites, and the scattered expr/query/expr-errors tail). New vocabulary added along
+  the way: `graphLookupProbe` (per-backend closure-array normalization), `findProjProbe`, `fieldTypeProbe`,
+  `updateCheckedProbe`/`findCheckedProbe` (the update/find twins of `aggCmdCheckedProbe`), and
+  `findBothFailProbe` (both-reject with a data-dependent code). The imperative post-state helper
+  `compareFindAllByID` and the one-use `withSeededColl` were promoted onto `findProbe`/`runSeq` and deleted.
+  Two latent defects surfaced and were fixed in-band: a vacuous partial-index assertion (5.5, its own commit)
+  and a `TestDiffGroupSetMergeRapid` partial-migration the original `func Test` scan had masked. End state:
+  **zero imperative two-runner compare sites in the suite.**
+- **Chunk 6 — close-out. _Done._** Promoted the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
+  realization, and the collapse is total); updated `architecture.md`'s package graph for `bsoncompare`; made
+  this doc self-contained (the shape classes live in §6, the algebra in §2) and deleted the exploration spike
+  that grounded chunk 0 — its findings are promoted here and into §8/§10; git holds the file.
 
 ## 8. Decisions (settled)
 
