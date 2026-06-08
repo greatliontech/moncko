@@ -7,9 +7,25 @@ import (
 
 	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/surface"
+	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
+
+// regionFieldDoc builds a kind region run's corpus doc {_id, field: source(t), ...} — every operand field
+// DERIVED from the SAME per-region operand source the generator⊆Domain honesty meta-test asserts (kindRegionRuns,
+// expr_regions_honesty_test.go). The doc therefore cannot emit an operand the source does not: the run's
+// generator and the region's Domain claim read one source, not two that can drift (docs/design/domain-algebra.md
+// §5). A Missing draw is dropped by ToRaw, so that field path resolves missing (nullish) — the field-absent form
+// of a nullish operand.
+func regionFieldDoc(t *rapid.T, id int, source func(*rapid.T) value.Value, fields ...string) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range fields {
+		d.Set(f, source(t))
+	}
+	return mustRawDoc(d)
+}
 
 // regionRunGen is the conformance half of a region-run: the corpus generators that drive the live differential
 // for the run identified by (family, label) in regionFamilies. genDoc builds one corpus doc; genSpec builds the

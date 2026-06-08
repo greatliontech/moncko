@@ -151,33 +151,6 @@ func genDecArithNum(t *rapid.T) value.Value {
 
 // --- math operators ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow) differential ---
 
-// genMathNum draws an int32/int64/double for a math operand (NO decimal — decimal math is loud-
-// unimplemented, docs/issues/decimal-math-ops.md). It spans the edges: int32/int64 min/max (int64 min
-// trips $abs's 28680), NaN/±Inf/-0/fractional doubles, and small positive values (a clean $ln/$log
-// domain) plus negatives (which trip $sqrt 28714 / the log positivity codes).
-func genMathNum(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 8).Draw(t, "mk") {
-	case 0:
-		return value.Int32(int32(rapid.IntRange(-100, 100).Draw(t, "mi")))
-	case 1:
-		return value.Int32(math.MinInt32)
-	case 2:
-		return value.Int64(int64(rapid.IntRange(-100, 100).Draw(t, "ml")))
-	case 3:
-		return value.Int64(math.MinInt64) // $abs → 28680
-	case 4:
-		return value.Int64(math.MaxInt64)
-	case 5:
-		return value.Double(genFloat(t)) // incl NaN/±Inf/-0
-	case 6:
-		return value.Double(float64(rapid.IntRange(-50, 50).Draw(t, "mf")) + 0.5)
-	case 7:
-		return value.Double(float64(rapid.IntRange(1, 20).Draw(t, "mp"))) // positive
-	default:
-		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "ms")))
-	}
-}
-
 // genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
 // (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with bsoncompare.Logical().
 func genMathSpecExact(t *rapid.T) bson.D {
@@ -219,29 +192,6 @@ func genTrigSpec(t *rapid.T) bson.D {
 // plus the shared genMathNullDoc / genMathErrorDoc, in expr_math_regions_diff_test.go).
 
 // --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
-
-func dmDec(s string) value.Value {
-	d, err := bson.ParseDecimal128(s)
-	if err != nil {
-		panic("dmDec " + s)
-	}
-	h, l := d.GetBytes()
-	return value.Decimal{H: h, L: l}
-}
-
-// genDecMathNum draws a decimal operand spanning perfect squares (sqrt exactness), positives (ln/log10
-// domain), negatives/zero (domain errors), and the curated decimalSamples (incl. NaN/±Inf).
-func genDecMathNum(t *rapid.T) value.Value {
-	fixed := []value.Value{
-		dmDec("0"), dmDec("1"), dmDec("2"), dmDec("3"), dmDec("4"), dmDec("16.00"), dmDec("2.25"),
-		dmDec("1.44"), dmDec("100"), dmDec("0.25"), dmDec("10"), dmDec("2.5"), dmDec("0.5"),
-		dmDec("-1"), dmDec("-2.5"), dmDec("625.0000"), dmDec("1.5"), dmDec("1000"),
-	}
-	if rapid.IntRange(0, 2).Draw(t, "dmsrc") == 0 {
-		return rapid.SampledFrom(decimalSamples).Draw(t, "dms")
-	}
-	return rapid.SampledFrom(fixed).Draw(t, "dmf")
-}
 
 // genDecMathSpec applies a decimal-supported math op to $n. Only the EXACT ops ($abs/$ceil/$floor) and
 // correctly-rounded $sqrt are byte-exact; the transcendentals ($exp/$ln/$log10/$pow/$log) and trig are

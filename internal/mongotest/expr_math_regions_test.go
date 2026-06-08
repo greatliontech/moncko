@@ -21,8 +21,8 @@ func operandKind(v value.Value) surface.OperandKind {
 		return surface.OperandDouble
 	case value.Decimal:
 		return surface.OperandDecimal
-	case value.Null, nil:
-		return surface.OperandNullish
+	case value.Null, value.Missing, nil:
+		return surface.OperandNullish // a missing field resolves nullish (the OperandNullish "null or a missing field")
 	default:
 		return surface.OperandOther
 	}
