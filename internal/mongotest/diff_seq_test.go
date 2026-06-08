@@ -405,6 +405,37 @@ func TestSeqMoveThreadsPerBackendState(t *testing.T) {
 	}
 }
 
+// TestSeqCarriesCursorID pins the carried-state CONSUMER across a 2-step Seq — the cursor open→getMore shape
+// (I5): step 2 (getMore) reads the cursor id step 1 (open) stored in its OWN backend's seqState, never the
+// other backend's. The two states are seeded distinctly (oracle 70, moncko 90) and step 1 increments, so a
+// crossing — feeding a getMore the other backend's id — yields the wrong value and is caught. Oracle-free.
+func TestSeqCarriesCursorID(t *testing.T) {
+	open := move[int64]{
+		advance: func(_ failer, _ *mongo.Client, st *seqState) int64 { st.cursorID++; return st.cursorID },
+		cmp:     func(failer, int64, int64) {},
+	}
+	getMore := move[int64]{
+		advance: func(_ failer, _ *mongo.Client, st *seqState) int64 { return st.cursorID },
+		cmp: func(t failer, oracle, moncko int64) {
+			if oracle != 71 {
+				t.Errorf("oracle getMore read cursor id %d, want its own 71 (I5 crossing)", oracle)
+			}
+			if moncko != 91 {
+				t.Errorf("moncko getMore read cursor id %d, want its own 91 (I5 crossing)", moncko)
+			}
+		},
+	}
+	os := seqState{cursorID: 70}
+	ms := seqState{cursorID: 90}
+	b := &backends{}
+	rec := &recordingFailer{}
+	open.check(rec, b, &os, &ms)
+	getMore.check(rec, b, &os, &ms)
+	if rec.errors != 0 {
+		t.Fatalf("cursor-id carry crossed backends or did not persist (I5): %d errors", rec.errors)
+	}
+}
+
 // TestSeqFindCmpPreservesCompareResults pins that the findResult relation builder is a faithful wrapper of
 // the trust-critical compareResults — same verdict for each closed §5 mode. The pairs DISCRIMINATE the
 // modes (fieldReorder separates byteExact from logical; doubleLowBit separates logical from bounded;

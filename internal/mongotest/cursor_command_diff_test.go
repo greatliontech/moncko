@@ -79,50 +79,84 @@ func compareCommandFailureResult(t failer, label string, oracleCode int32, oracl
 	}
 }
 
+// --- cursors: the carried-state Seq (differential-core.md §4.3; the I5 consumer) ---
+//
+// A cursor differential threads each backend's OWN server cursor id across a find→getMore sequence. The id
+// is per-backend (the two backends mint different ids) and is NEVER compared — it is envelope; only the
+// open/closed state + the batch documents are. cursorOpenProbe stores st.cursorID; getMoreBatchProbe reads
+// it. Because runSeq threads two seqStates and move.check feeds each backend its OWN st, a getMore can only
+// read the id its own backend's open stored — I5 is structural (crossing is unrepresentable; pinned by
+// TestSeqCarriesCursorID).
+
+// cursorBatchCmp is the cursor-step relation: cross-backend (compareCursorCommandOutcome — failed parity,
+// open/closed, byte-equal batch) + the per-backend expected open/docs (assertCursorBatchExpectation).
+func cursorBatchCmp(want cursorBatchExpectation) func(t failer, oracle, moncko cursorCommandOutcome) {
+	return func(t failer, oracle, moncko cursorCommandOutcome) {
+		compareCursorCommandOutcome(t, want.batchField, oracle, moncko)
+		assertCursorBatchExpectation(t, want.batchField, "oracle", oracle, want)
+		assertCursorBatchExpectation(t, want.batchField, "moncko", moncko, want)
+	}
+}
+
+// cursorCommandProbe is a SYMMETRIC cursor Probe (no carried state): run the same cursor command on both
+// backends and compare the batch outcome.
+func cursorCommandProbe(cmd bson.D, want cursorBatchExpectation) Check {
+	return move[cursorCommandOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cursorCommandOutcome {
+			return runCursorCommand(t, c, cmd, want.batchField)
+		},
+		cmp: cursorBatchCmp(want),
+	}
+}
+
+// cursorOpenProbe opens an empty find cursor (batchSize 0, sorted by _id) and CARRIES each backend's own
+// server cursor id in its seqState (I5). The id is per-backend and never compared.
+func cursorOpenProbe(coll string) Check {
+	cmd := bD(bE("find", coll), bE("sort", bD(bE("_id", int32(1)))), bE("batchSize", int32(0)))
+	want := cursorBatchExpectation{batchField: "firstBatch", open: true, docs: 0}
+	return move[cursorCommandOutcome]{
+		advance: func(t failer, c *mongo.Client, st *seqState) cursorCommandOutcome {
+			out := runCursorCommand(t, c, cmd, "firstBatch")
+			st.cursorID = out.id // carry THIS backend's own cursor id (I5)
+			return out
+		},
+		cmp: cursorBatchCmp(want),
+	}
+}
+
+// getMoreBatchProbe runs getMore against EACH backend's OWN carried cursor id (st.cursorID) and compares the
+// batch outcome (I5: it reads only its own backend's state).
+func getMoreBatchProbe(coll string, getMoreCmd func(string, int64) bson.D, want cursorBatchExpectation) Check {
+	return move[cursorCommandOutcome]{
+		advance: func(t failer, c *mongo.Client, st *seqState) cursorCommandOutcome {
+			return runCursorCommand(t, c, getMoreCmd(coll, st.cursorID), want.batchField)
+		},
+		cmp: cursorBatchCmp(want),
+	}
+}
+
+// runCursorBatchPayload drives the cursor-batch contract through the typed core. The initial case is a single
+// symmetric cursor Probe; the open-find-cursor case is a 2-step carried-state Seq — cursorOpenProbe stores
+// each backend's cursor id, getMoreBatchProbe reads it back (I5).
 func runCursorBatchPayload(t *testing.T, b *backends, payload cursorBatchPayload) {
 	t.Helper()
 	coll := freshColl()
 	defer dropColl(b, coll)
 	docs := []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2)), vdoc(3, value.Int32(3))}
-	withSeededColl(t, b, coll, docs, func() {
-		switch payload.setup {
-		case cursorBatchSetupInitial:
-			runCursorBatchCommand(t, b, payload.label, payload.cmd(coll), payload.want)
-		case cursorBatchSetupOpenFindCursor:
-			runGetMoreCursorBatchPayload(t, b, coll, payload)
-		default:
-			t.Fatalf("%s: unknown cursor batch setup %q", payload.label, payload.setup)
-		}
-	})
+	switch payload.setup {
+	case cursorBatchSetupInitial:
+		runSeq(t, b, coll, docs, []Check{cursorCommandProbe(payload.cmd(coll), payload.want)})
+	case cursorBatchSetupOpenFindCursor:
+		runSeq(t, b, coll, docs, []Check{
+			cursorOpenProbe(coll),
+			getMoreBatchProbe(coll, payload.getMoreCmd, payload.want),
+		})
+	default:
+		t.Fatalf("%s: unknown cursor batch setup %q", payload.label, payload.setup)
+	}
 }
 
-func runCursorBatchCommand(t *testing.T, b *backends, label string, cmd bson.D, want cursorBatchExpectation) {
-	t.Helper()
-	runCursorBatchCommands(t, b, label, cmd, cmd, want)
-}
-
-func runCursorBatchCommands(t *testing.T, b *backends, label string, oracleCmd, monckoCmd bson.D, want cursorBatchExpectation) {
-	t.Helper()
-	oracle := runCursorCommand(t, b.oracle, oracleCmd, want.batchField)
-	moncko := runCursorCommand(t, b.moncko, monckoCmd, want.batchField)
-	compareCursorCommandOutcome(t, label, oracle, moncko)
-	assertCursorBatchExpectation(t, label, "oracle", oracle, want)
-	assertCursorBatchExpectation(t, label, "moncko", moncko, want)
-}
-
-func runGetMoreCursorBatchPayload(t *testing.T, b *backends, coll string, payload cursorBatchPayload) {
-	t.Helper()
-	zero := bD(bE("find", coll), bE("sort", bD(bE("_id", int32(1)))), bE("batchSize", int32(0)))
-	oracleSetup := runCursorCommand(t, b.oracle, zero, "firstBatch")
-	monckoSetup := runCursorCommand(t, b.moncko, zero, "firstBatch")
-	setupWant := cursorBatchExpectation{batchField: "firstBatch", open: true, docs: 0}
-	compareCursorCommandOutcome(t, payload.label+" setup", oracleSetup, monckoSetup)
-	assertCursorBatchExpectation(t, payload.label+" setup", "oracle", oracleSetup, setupWant)
-	assertCursorBatchExpectation(t, payload.label+" setup", "moncko", monckoSetup, setupWant)
-	runCursorBatchCommands(t, b, payload.label, payload.getMoreCmd(coll, oracleSetup.id), payload.getMoreCmd(coll, monckoSetup.id), payload.want)
-}
-
-func assertCursorBatchExpectation(t *testing.T, label, backend string, got cursorCommandOutcome, want cursorBatchExpectation) {
+func assertCursorBatchExpectation(t failer, label, backend string, got cursorCommandOutcome, want cursorBatchExpectation) {
 	t.Helper()
 	if got.failed {
 		t.Fatalf("%s %s failed; expected cursor reply with %s", label, backend, want.batchField)
