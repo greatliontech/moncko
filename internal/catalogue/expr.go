@@ -86,7 +86,11 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(name, SetOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 	for _, name := range roundTruncAtoms {
-		decls = append(decls, exprAtom(name, RoundTruncPartitions()[name].Rows(surface.Atom{Name: name})...))
+		// $round/$trunc take 1 or 2 args; a 3+-arg form is a parse-time arity error (28667) — a structural
+		// row alongside the "numeric" operand-kind region (region-outcome-split R2a).
+		rows := RoundTruncPartitions()[name].Rows(surface.Atom{Name: name})
+		rows = append(rows, exprParseError(name, "arity", surface.EvidenceCaseExprArity))
+		decls = append(decls, exprAtom(name, rows...))
 	}
 	for _, name := range stringByteExactAtoms {
 		decls = append(decls, exprAtom(name, StringByteExactPartitions()[name].Rows(surface.Atom{Name: name})...))
@@ -896,6 +900,16 @@ func ExprTreeAtoms() []string { return exprTreeAtoms }
 
 func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Row(surface.EvidenceMetaParseError, surface.Atom{Name: "$meta"}, region, evidenceCase)
+}
+
+// exprParseError builds an expr STRUCTURAL-parse-error row for atom (docs/design/surface.md §3.2): a
+// parse-time rejection of a malformed EXPRESSION SHAPE (e.g. an arg count outside [min,max]), declared
+// ALONGSIDE — never inside — the atom's operand-kind region partition, because the structural axis is
+// orthogonal to the kind axis (region-outcome-split): a region characterizes the operand, arity the
+// expression shape. The probed code is derived from the case (mongotest exprParseErrorExpectedCode), the
+// single source, so this row carries only the case.
+func exprParseError(atom, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
+	return surface.Row(surface.EvidenceExprParseError, surface.Atom{Name: atom}, region, evidenceCase)
 }
 
 func unimplementedGuarantees(name string) []surface.Guarantee {

@@ -33,6 +33,18 @@ framing assumed — looking closely, each non-math family carries real structure
   `genNonNumeric` draws string/bool/array; `bothFailCtx` restores the diagnostic.
 - **rename** (`refactor(catalogue): rename numericKinds -> lumpedKinds`): the lumped `{int,long,double,nullish,
   other}` set was misleadingly named; it is the §3.1-dishonest success+null+error claim the split removes.
+- **R2a** (`feat(surface): build the expr structural-parse-error foundation ...`): the **`exprParseError`
+  runner** + `EvidenceCaseExprArity` case — the expr twin of `EvidenceStageParseError`/`MetaParseError`
+  (error/standaloneRejects/errorCode/**parseTime**), the STRUCTURAL-axis analog of `exprEvalError`. Code is
+  single-source (case→code via `exprParseErrorExpectedCode`, the meta-runner discipline; the fixture carries
+  no code). Mechanism: hermetic fixtures (`expr_parse_error_fixtures_test.go`) + `payloadChecker` +
+  `payloadExecutor` + `runExprParseErrorPayload`, driven by the generic `TestDiffSurfaceGuarantees`. First
+  concrete rows: `$round`/`$trunc` **arity** (a 3-arg form → 28667), declared ALONGSIDE — never inside — the
+  roundTrunc operand-kind partition (so `Partition.Consistent/Kinds`/coverage are untouched). §3.2 amended to
+  name the fourth parse-error runner. **Scope is the minimal non-vacuous proof**: arity rows on `$round`/
+  `$trunc` only; the broader arity sweep across the other fixed-arity expr atoms rides the per-family R2b+
+  passes (NOT a §3.2 totality gap — every such atom already carries its region row; the parse-error row is
+  *additional* attribution).
 
 **Settled DECISIONS (do not re-litigate):**
 
@@ -51,9 +63,9 @@ framing assumed — looking closely, each non-math family carries real structure
 
 **Corrected remaining plan:**
 
-- **R2a — expr structural-parse-error foundation.** Ground Spec-first against `surface.md`'s parse-error model,
-  then build the runner + row mechanism so arity/arg-shape errors are declared rows (the structural-axis analog
-  of `exprEvalError`). Mutation-test, fresh-eyes review, conformance gate, commit.
+- **R2a — expr structural-parse-error foundation. — LANDED** (see the R2a entry under "Landed" above): the
+  `exprParseError` runner + `EvidenceCaseExprArity` case + the `$round`/`$trunc` arity rows. The mechanism R2b+
+  extends; remaining structural malformations (range arity, etc.) land as more `exprParseError` rows/cases.
 - **R2b+ — kind-splits of `bitwise`, `range`, `roundTrunc`.** success / `{nullish}` null / error-by-kind, +
   move each family's structural errors onto R2a rows. **Per-family wrinkles:** bitwise & range put **double in
   the *error* region** (`{double,other}` — they reject doubles, TypeMismatch 14); both are **multi-operand**

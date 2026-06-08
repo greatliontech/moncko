@@ -140,6 +140,14 @@ func surfaceExecutors() []surfaceExecutor {
 				runMetaParseErrorPayload(t, b, env.(string), row, p)
 			},
 		},
+		payloadExecutor[exprParseErrorPayload]{
+			runner:   surface.EvidenceExprParseError,
+			payloads: exprParseErrorPayloadsBySurface(),
+			label:    func(p exprParseErrorPayload) string { return p.label },
+			run: func(t *testing.T, b *backends, _ any, row surface.Guarantee, p exprParseErrorPayload) {
+				runExprParseErrorPayload(t, b, row, p)
+			},
+		},
 		payloadExecutor[createCommandReplyPayload]{
 			runner:   surface.EvidenceCreateCommandReply,
 			payloads: createCommandReplyPayloadsBySurface(),

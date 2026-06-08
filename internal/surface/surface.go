@@ -151,6 +151,7 @@ const (
 	EvidenceRenameCommandReply    EvidenceRunner = "renameCommandReply"
 	EvidenceExprParity            EvidenceRunner = "exprParity"
 	EvidenceExprEvalError         EvidenceRunner = "exprEvalError"
+	EvidenceExprParseError        EvidenceRunner = "exprParseError"
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
 	EvidenceQueryTree             EvidenceRunner = "queryTree"
@@ -236,6 +237,11 @@ const (
 	EvidenceCaseMetaScoreFeatureFlag                      EvidenceCase = "metaScoreFeatureFlag"
 	EvidenceCaseMetaScoreDetailsFeatureFlag               EvidenceCase = "metaScoreDetailsFeatureFlag"
 	EvidenceCaseRenameStateMatrix                         EvidenceCase = "renameStateMatrix"
+	// EvidenceCaseExprArity is the expr structural-parse-error case (docs/design/surface.md §3.2): an
+	// expression operator invoked with an argument count outside its declared [min,max] range, rejected at
+	// parse time with CodeRangedArity (28667). The structural axis is orthogonal to a region's operand-kind
+	// axis (region-outcome-split): arity characterizes the EXPRESSION shape, not the operand.
+	EvidenceCaseExprArity EvidenceCase = "exprArity"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
@@ -271,7 +277,7 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
 		EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
 		EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag,
-		EvidenceCaseRenameStateMatrix:
+		EvidenceCaseRenameStateMatrix, EvidenceCaseExprArity:
 		return true
 	default:
 		return false
@@ -461,6 +467,21 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:      OracleStandaloneRejects,
 		Compare:     []Compare{CompareErrorCode},
 		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceExprParseError is the expr STRUCTURAL-parse-error runner (docs/design/surface.md §3.2): an
+	// expression atom's input-validation surface where the malformation is the EXPRESSION SHAPE (an argument
+	// count outside [min,max]) rather than an operand kind — rejected at PARSE time, before any document flows.
+	// It is the expr twin of EvidenceStageParseError/MetaParseError (same error/standaloneRejects/errorCode/
+	// parseTime shape, scoped to FamilyExpr), and the structural-axis analog of EvidenceExprEvalError: the two
+	// error axes are modeled separately (region-outcome-split) — operand kind → regions, structure → these
+	// rows. Case-aware; the case maps 1:1 to the probed code (exprParseErrorExpectedCode), the single source.
+	EvidenceExprParseError: {
+		Name:         EvidenceExprParseError,
+		Expectation:  ExpectationError,
+		Oracle:       OracleStandaloneRejects,
+		Compare:      []Compare{CompareErrorCode},
+		Placement:    []Placement{PlacementParseTime},
+		AllowedCases: []EvidenceCase{EvidenceCaseExprArity},
 	},
 	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/
 	// $const/$expr) — which have no operand-kind partition (the result kind is a sub-expression's, §3.1) —

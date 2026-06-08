@@ -236,6 +236,30 @@ func metaParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCas
 	return evidenceCaseSet(row.Evidence.Cases), true
 }
 
+// exprParseErrorExpectedCode maps an expr structural-parse-error row's single case to the parse-time code
+// both backends must raise — the SINGLE source of the probed code (region-outcome-split R2a): the fixture
+// carries no code, so there is no second representation to diverge. Mirrors metaParseErrorExpectedCode.
+func exprParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	cases, ok := exprParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
+		return 0, false
+	}
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseExprArity:
+			return mongoerr.CodeRangedArity, true
+		}
+	}
+	return 0, false
+}
+
+func exprParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceExprParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
+	}
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
 func renameCommandReplyExpectedStates() map[renameCommandReplyState]bool {
 	states := map[renameCommandReplyState]bool{}
 	for _, srcExists := range []bool{false, true} {
@@ -265,6 +289,7 @@ func surfaceEvidence() map[string][]string {
 	addLenientCommandOutcomeEvidence(m)
 	addStageParseErrorEvidence(m)
 	addMetaParseErrorEvidence(m)
+	addExprParseErrorEvidence(m)
 	addCreateCommandReplyEvidence(m)
 	addDropCommandReplyEvidence(m)
 	addDropDatabaseOutcomeEvidence(m)

@@ -204,6 +204,21 @@ func surfaceCheckers() []surfaceChecker {
 			coverage: func(p metaParseErrorPayload) any { return p.evidenceCase },
 			expected: rowCases,
 		},
+		payloadChecker[exprParseErrorPayload]{
+			runner:   surface.EvidenceExprParseError,
+			payloads: exprParseErrorPayloadsBySurface(),
+			label:    func(p exprParseErrorPayload) string { return p.label },
+			valid: func(t *testing.T, row surface.Guarantee, p exprParseErrorPayload) {
+				if p.pipeline == nil {
+					t.Fatalf("%s: incomplete expr parse error payload %#v", describeSurface(row), p)
+				}
+				if _, ok := exprParseErrorExpectedCode(row); !ok {
+					t.Fatalf("%s: missing expr parse expected code", describeSurface(row))
+				}
+			},
+			coverage: func(p exprParseErrorPayload) any { return p.evidenceCase },
+			expected: rowCases,
+		},
 		payloadChecker[createCommandReplyPayload]{
 			runner:   surface.EvidenceCreateCommandReply,
 			payloads: createCommandReplyPayloadsBySurface(),

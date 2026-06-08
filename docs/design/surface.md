@@ -161,8 +161,11 @@ panic. An atom's row is one of:
   stages on a standalone): both reject, moncko's loud code pinned, the oracle's not matched. Distinguished
   from fail-loud by **probing the oracle, never by name** (mongod recognizes and *runs* many `$_internal*`
   match operators — so most are fail-loud, not both-reject).
-- **parse-error rows** (`EvidenceStageParseError`/`MetaParseError`/`CommandError`) attribute an atom's
-  input-validation surface (a declared error case → a probed code).
+- **parse-error rows** (`EvidenceStageParseError`/`MetaParseError`/`CommandError`/`ExprParseError`)
+  attribute an atom's input-validation surface (a declared error case → a probed code). `ExprParseError` is
+  the expr family's member — an expression's **structural** malformation (an argument count outside its
+  declared `[min,max]`, rejected at parse time with `28667`), the axis orthogonal to a region's
+  operand-kind axis: a region characterizes the operand, an arity error the expression shape.
 
 A region or differential-covered row is the §3 *verified-parity* state; a fail-loud row is *opted-partial*;
 a both-reject row is *unimplemented made loud-and-proven* (the §6 branch-2 `115`, attributed rather than bare).

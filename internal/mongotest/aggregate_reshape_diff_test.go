@@ -98,6 +98,24 @@ func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee,
 	runChecks(t, b, []Check{aggParseErrorProbe(coll, payload.pipeline, int32(expectedCode))})
 }
 
+// runExprParseErrorPayload drives one expr STRUCTURAL-parse-error row (region-outcome-split R2a): both
+// backends must reject the malformed expression with the parse-time code the row's case maps to
+// (exprParseErrorExpectedCode). The malformation is structural (arity), so it fires on a fresh empty
+// collection — no corpus needed. The expr twin of runStageParseErrorPayload/runMetaParseErrorPayload.
+func runExprParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee, payload exprParseErrorPayload) {
+	t.Helper()
+	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
+		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
+	}
+	expectedCode, ok := exprParseErrorExpectedCode(row)
+	if !ok {
+		t.Fatalf("%s: missing expr parse expected code", describeSurface(row))
+	}
+	coll := freshColl()
+	defer dropColl(b, coll)
+	runChecks(t, b, []Check{aggParseErrorProbe(coll, payload.pipeline, int32(expectedCode))})
+}
+
 // TestDiffAggregateSwitchNoDefaultCodes pins mongod's observable split: explicit no-default $switch
 // reports classic 40066 in reshape stages, but 7158303 once evaluated by $group's SBE path.
 func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
