@@ -71,14 +71,6 @@ func compareCursorCommandOutcome(t failer, label string, oracle, moncko cursorCo
 	}
 }
 
-func compareCommandFailureResult(t failer, label string, oracleCode int32, oracleOK bool, monckoCode int32, monckoOK bool) {
-	t.Helper()
-	compareCommandFailure(t, label, !oracleOK, oracleCode, !monckoOK, monckoCode)
-	if oracleOK || monckoOK {
-		t.Errorf("%s succeeded; expected both backends to reject", label)
-	}
-}
-
 // --- cursors: the carried-state Seq (differential-core.md §4.3; the I5 consumer) ---
 //
 // A cursor differential threads each backend's OWN server cursor id across a find→getMore sequence. The id
@@ -166,41 +158,35 @@ func assertCursorBatchExpectation(t failer, label, backend string, got cursorCom
 	}
 }
 
+// getMoreErrorProbe runs a (malformed) getMore against EACH backend's OWN carried cursor id (st.cursorID,
+// stored by cursorOpenProbe — I5) and asserts both reject it with the same code (compareCmdBothFail).
+func getMoreErrorProbe(coll string, getMoreCmd func(string, int64) bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, st *seqState) cmdOutcome {
+			return runCmdOutcome(t, c, "d", getMoreCmd(coll, st.cursorID))
+		},
+		cmp: compareCmdBothFail,
+	}
+}
+
+// runCommandErrorPayload drives the command-error contract through the typed core. The none/seed cases are a
+// single commandErrorProbe (both reject, codes agree). The cursor case is a 2-step carried-state Seq:
+// cursorOpenProbe opens a cursor (storing each backend's id), then getMoreErrorProbe issues a malformed
+// getMore against each backend's OWN id and asserts both reject (I5). cursorOpenProbe additionally compares
+// the open cross-backend — strictly stronger than the old per-backend setup guard.
 func runCommandErrorPayload(t *testing.T, b *backends, payload commandErrorPayload) {
 	t.Helper()
 	coll := freshColl()
 	defer dropColl(b, coll)
+	seed := []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}
 	switch payload.setup {
 	case commandErrorSetupNone:
-		runCommandErrorCommand(t, b, payload.label, payload.cmd(coll))
+		runSeq(t, b, coll, nil, []Check{commandErrorProbe("d", payload.cmd(coll))})
 	case commandErrorSetupSeed:
-		withSeededColl(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}, func() {
-			runCommandErrorCommand(t, b, payload.label, payload.cmd(coll))
-		})
+		runSeq(t, b, coll, seed, []Check{commandErrorProbe("d", payload.cmd(coll))})
 	case commandErrorSetupCursor:
-		withSeededColl(t, b, coll, []bson.Raw{vdoc(1, value.Int32(1)), vdoc(2, value.Int32(2))}, func() {
-			runGetMoreCommandErrorPayload(t, b, coll, payload)
-		})
+		runSeq(t, b, coll, seed, []Check{cursorOpenProbe(coll), getMoreErrorProbe(coll, payload.getMoreCmd)})
 	default:
 		t.Fatalf("%s: unknown command error setup %q", payload.label, payload.setup)
 	}
-}
-
-func runCommandErrorCommand(t *testing.T, b *backends, label string, cmd bson.D) {
-	t.Helper()
-	_, oc, ook := runCmd(t, b.oracle, cmd)
-	_, mc, mok := runCmd(t, b.moncko, cmd)
-	compareCommandFailureResult(t, label, oc, ook, mc, mok)
-}
-
-func runGetMoreCommandErrorPayload(t *testing.T, b *backends, coll string, payload commandErrorPayload) {
-	t.Helper()
-	of := runCursorCommand(t, b.oracle, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-	mf := runCursorCommand(t, b.moncko, bD(bE("find", coll), bE("batchSize", int32(0))), "firstBatch")
-	if of.failed || mf.failed || of.id == 0 || mf.id == 0 {
-		t.Fatalf("%s: setup cursors failed: oracle=%+v moncko=%+v", payload.label, of, mf)
-	}
-	_, oc, ook := runCmd(t, b.oracle, payload.getMoreCmd(coll, of.id))
-	_, mc, mok := runCmd(t, b.moncko, payload.getMoreCmd(coll, mf.id))
-	compareCommandFailureResult(t, payload.label, oc, ook, mc, mok)
 }

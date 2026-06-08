@@ -370,6 +370,28 @@ func cmdReplyProbe(db string, cmd bson.D, spec bsoncompare.Spec) Check {
 	}
 }
 
+// compareCmdBothFail is the command-error relation (surface EvidenceCommandError; the §5 errorCode mode for
+// commands): BOTH backends must reject the command with the SAME error code. Unlike compareCmdBothReject
+// (which pins moncko's loud CommandNotSupported for an internal-only operator), the codes must AGREE
+// cross-backend — genuine error-parity for an operation both backends implement but that the input makes
+// invalid.
+func compareCmdBothFail(t failer, oracle, moncko cmdOutcome) {
+	t.Helper()
+	compareCommandFailure(t, "command error", !oracle.ok, oracle.code, !moncko.ok, moncko.code)
+	if oracle.ok || moncko.ok {
+		t.Errorf("command succeeded; expected both backends to reject (oracle ok=%v moncko ok=%v)", oracle.ok, moncko.ok)
+	}
+}
+
+// commandErrorProbe runs cmd on both backends in db and asserts both reject it with the same code
+// (compareCmdBothFail).
+func commandErrorProbe(db string, cmd bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     compareCmdBothFail,
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -578,6 +600,12 @@ func TestSeqCmdRelations(t *testing.T) {
 		// failures with the same code pass even though their replies differ (drop the early return → this fails).
 		{"cmdReply/both-fail-reply-skipped", cmdReply(bsoncompare.ByteExact()), cmdOutcome{reply: ok.reply, code: 5}, cmdOutcome{reply: okOther.reply, code: 5}, false},
 		{"cmdReply/both-fail-diff", cmdReply(bsoncompare.ByteExact()), fail5, fail73, true},
+		// command error: both must reject with the SAME code (codes agree cross-backend).
+		{"bothFail/both-fail-same", compareCmdBothFail, fail5, fail5, false},
+		{"bothFail/both-fail-diff", compareCmdBothFail, fail5, fail73, true},
+		{"bothFail/oracle-accepts", compareCmdBothFail, ok, fail5, true},
+		{"bothFail/moncko-accepts", compareCmdBothFail, fail5, ok, true},
+		{"bothFail/both-accept", compareCmdBothFail, ok, ok, true},
 	} {
 		rec := &recordingFailer{}
 		c.cmp(rec, c.oracle, c.moncko)
