@@ -585,51 +585,9 @@ func genIdxArg(t *rapid.T) any {
 // generators (genArrayOpDoc / genArrayOpSpec in expr_arrayop_regions_diff_test.go build the doc + $project
 // spec from them).
 
-// --- $range differential ---
-
-// genRangeField draws a $range corpus field: a small number, or a string/null/absent value to exercise
-// the non-numeric (34443/34445/34447) path via a field-path argument.
-func genRangeField(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 5).Draw(t, "rf") {
-	case 0:
-		return value.Null{}
-	case 1:
-		return value.Missing{}
-	case 2:
-		return value.Str("x")
-	case 3:
-		return value.Double(float64(rapid.IntRange(-8, 8).Draw(t, "rfd")))
-	case 4:
-		return value.Int64(int64(rapid.IntRange(-8, 8).Draw(t, "rfl")))
-	default:
-		return value.Int32(int32(rapid.IntRange(-8, 8).Draw(t, "rfi")))
-	}
-}
-
-// genRangeArg draws a $range argument: a field path, a small integer (the common case), a large ±2e9
-// magnitude (so the over-large-result ExceededMemoryLimit guard fires — mongod errors before allocating),
-// or a non-numeric / non-integral constant (the 3444x paths). A small integer can be 0, exercising the
-// non-zero-step check (34449) when drawn for the step argument.
-func genRangeArg(t *rapid.T) any {
-	switch rapid.IntRange(0, 11).Draw(t, "ra") {
-	case 0:
-		return "$a"
-	case 1:
-		return "$b"
-	case 2:
-		return "x" // non-numeric
-	case 3:
-		return 1.5 // non-integral
-	case 4:
-		return rapid.SampledFrom([]int32{-2000000000, 2000000000}).Draw(t, "rabig")
-	default:
-		return int32(rapid.IntRange(-8, 8).Draw(t, "rav"))
-	}
-}
-
-// $range is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
-// single byteExact "int/long" region. genRangeField / genRangeArg are its bound corpus + arg generators
-// (genRangeDoc / genRangeSpec in expr_range_regions_diff_test.go build the doc + $project spec from them).
+// $range is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the value-level
+// "valid"/"invalid" ClassifierToken regions (genRangeValid*/genRangeInvalid* in
+// expr_range_regions_diff_test.go) plus the mixed agreement run (expr_range_agreement_diff_test.go).
 
 // --- $reduce differential ---
 

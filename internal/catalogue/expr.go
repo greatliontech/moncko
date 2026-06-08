@@ -144,7 +144,7 @@ func exprDecls() []surface.AtomDecl {
 }
 
 // lumpedKinds is the §3.1-DISHONEST success claim still used by the families whose per-outcome split has not
-// yet landed (bitwise, arrayOp, range, date, …): int/long/double plus nullish and other lumped under one
+// yet landed (arrayOp, reduce, dateFromParts, …): int/long/double plus nullish and other lumped under one
 // success compare, where the generator roams them and compareResults realizes the per-outcome guarantee —
 // null/missing → a null result, the kinds the op rejects → a matching eval error code. The NAME says only what
 // it is (a lumped set), not "numeric": an arrayOp region claims it though only an array succeeds. The
@@ -508,14 +508,24 @@ func MapFilterPartitions() map[string]surface.Partition {
 	return m
 }
 
-// rangeAtoms is $range — a single byteExact "int/long" region over its integer args (reusing lumpedKinds,
-// no decimal): integer start/end/step produce the byteExact sequence array, a non-integral/non-numeric arg
-// rejects (34443/34445/34447) and a nullish arg yields null, both riding free through compareResults.
+// rangeAtoms is $range — an irreducibly VALUE-LEVEL atom (docs/design/domain-algebra.md §0,
+// region-outcome-split): there is no clean success KIND. step=0 errors an all-int tuple; a non-integral or
+// out-of-int32 double/long errors; a nullish or non-numeric arg errors (NOT a null result — derisked against
+// the oracle: nullish → 34443/34445, not null); an over-large result errors (ExceededMemoryLimit). So its
+// partition is two complementary VALUE-LEVEL ClassifierToken regions — "valid" (byteExact on the success
+// tuples) and "invalid" (its negation, an eval-time error compared by code). The closures (rangeValid /
+// rangeInvalid in internal/mongotest) mirror rangeExpr.Eval (internal/expr/array.go); disjoint by
+// construction, so the dynamic consistency/coverage proofs hold trivially while the value-level guarantee is
+// DECLARED. The mixed / runtime-determined multi-operand space (field-path args of unknown runtime kind,
+// over-large ±2e9) is covered by an agreement differential, not a region (regions ⊥ agreement, §6).
 var rangeAtoms = []string{"$range"}
 
 func rangePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long", lumpedKinds, surface.CompareByteExact),
+		{Name: "valid", Domain: surface.ClassifierToken("rangeValid"),
+			Runner: surface.EvidenceExprParity, Compare: surface.CompareByteExact, Placement: surface.PlacementEvalTime},
+		{Name: "invalid", Domain: surface.ClassifierToken("rangeInvalid"),
+			Runner: surface.EvidenceExprEvalError, Compare: surface.CompareErrorCode, Placement: surface.PlacementEvalTime},
 	}}
 }
 

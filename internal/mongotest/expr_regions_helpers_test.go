@@ -61,13 +61,62 @@ func regionPred(r surface.Region) func([]value.Value) bool {
 
 // classifierPred binds a ClassifierToken to its value-level predicate — the closure form of the boundary §3.1's
 // widening discipline establishes by value, not by kind (e.g. $range's integral-int32 validity). It GROWS as
-// value-level families land; today no family declares a ClassifierToken, so any token is a wiring error.
+// value-level families land; a token with no binding is a wiring error.
 func classifierPred(token string) func([]value.Value) bool {
 	switch token {
+	case "rangeValid":
+		return rangeValid
+	case "rangeInvalid":
+		return rangeInvalid
 	default:
 		panic("mongotest: no predicate bound for classifier token " + token)
 	}
 }
+
+// rangeValid is the test-side closure for $range's byteExact "valid" region's Domain (docs/design/domain-
+// algebra.md §0): a FAITHFUL boolean mirror of rangeExpr.Eval's success path (internal/expr/array.go). A tuple
+// is valid iff it has arity 2 or 3, every arg is numeric AND representable as a 32-bit integer (rangeInt), the
+// step (when present) is non-zero, AND the result clears mongod's 100 MiB internalQueryMaxRangeBytes guard.
+// "invalid" is exactly its negation, so the two regions are disjoint-and-total by construction (§3.1 honesty:
+// the Domain is exactly the inputs on which byteExact holds — over-large ±2e9 tuples are integral-int32 yet
+// error, so the memNeeded guard is part of the success characterization, not a widening dodge).
+func rangeValid(args []value.Value) bool {
+	if len(args) != 2 && len(args) != 3 {
+		return false
+	}
+	bounds := make([]int64, len(args))
+	for i, a := range args {
+		if !value.IsNumeric(a) {
+			return false
+		}
+		n, ok := value.Integral32(a)
+		if !ok {
+			return false
+		}
+		bounds[i] = n
+	}
+	start, end := bounds[0], bounds[1]
+	step := int64(1)
+	if len(args) == 3 {
+		step = bounds[2]
+		if step == 0 {
+			return false
+		}
+	}
+	// mongod's memNeeded guard (rangeExpr.Eval): reject a result too large to materialize before allocating.
+	steps := (end - start) / step
+	length := int64(0)
+	if steps >= 0 {
+		length = 1 + steps
+	}
+	const elemSize, vecOverhead, memLimit = 16, 24, 100 * 1024 * 1024
+	return vecOverhead+length*elemSize < memLimit
+}
+
+// rangeInvalid is the Domain of $range's eval-error "invalid" region — exactly the negation of rangeValid. The
+// two are complementary by construction (disjoint AND total over argument tuples), so the dynamic consistency/
+// coverage proofs hold trivially while each region's §3.1 guarantee (byteExact vs errorCode) stays honest.
+func rangeInvalid(args []value.Value) bool { return !rangeValid(args) }
 
 // checkPartitionConsistency pins that no input is claimed by two strength-INCOMPARABLE regions of an atom's
 // partition (§3.1, §8) — confirmed DYNAMICALLY: gen roams the family's operand domain, and for each sampled

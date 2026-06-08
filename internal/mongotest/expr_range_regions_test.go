@@ -5,12 +5,15 @@ import (
 	"pgregory.net/rapid"
 )
 
-// rangeExprOps is $range, driven by the byteExact "int/long" region.
+// rangeExprOps is $range, driven by the value-level "valid"/"invalid" ClassifierToken regions
+// (docs/design/domain-algebra.md §0).
 var rangeExprOps = []string{"$range"}
 
-// genRangeOperand roams the $range arg region's claimed domain (numericKinds): int/long integer args
-// (byteExact success), a double or non-numeric "other" (→ 34443/34445/34447, ride free), and null (→ null).
-// The "range" family's coverage generator (regionFamilies).
+// genRangeOperand roams a representative single-operand domain (int/long/double/null/other) for the §8
+// coverage/consistency proof of the "range" family (regionFamilies). $range is value-level: its "valid"/
+// "invalid" regions are complementary closures over the whole ARGUMENT TUPLE (rangeValid / its negation), so
+// a single sampled value (a 1-tuple, arity 1 ∉ {2,3}) is always "invalid" — coverage and consistency hold
+// trivially by construction (the value-level guarantee is proved by the differential runs, not this meta-test).
 func genRangeOperand(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 4).Draw(t, "rgk") {
 	case 0:

@@ -137,8 +137,13 @@ func regionFamilies() []regionFamilySpec {
 			name:     "range",
 			parts:    catalogue.RangePartitions(),
 			coverage: genRangeOperand,
+			// $range is irreducibly value-level (docs/design/domain-algebra.md §0): two complementary
+			// ClassifierToken regions, "valid" (byteExact success) and "invalid" (its negation, eval error by
+			// code). The mixed/runtime-determined space is a separate agreement run (TestDiffRangeMixedAgreement,
+			// regions ⊥ agreement), not a region.
 			runs: []regionRunMeta{
-				{label: "int/long", atom: "$range", region: "int/long", ops: rangeExprOps},
+				{label: "valid", atom: "$range", region: "valid", ops: rangeExprOps},
+				{label: "invalid", atom: "$range", region: "invalid", ops: rangeExprOps},
 			},
 		},
 		{
