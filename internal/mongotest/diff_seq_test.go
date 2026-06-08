@@ -278,6 +278,35 @@ func aggCmdCheckedProbe(cmd bson.D, spec bsoncompare.Spec, pred func(t failer, l
 	}
 }
 
+// updateCheckedProbe runs an update on both backends, compares the write outcome cross-backend
+// (compareUpdateOutcome) AND asserts pred on each backend — the updateOutcome twin of aggCmdCheckedProbe,
+// for an update whose per-backend outcome must also satisfy a regression property the cross-backend
+// compare does not subsume (e.g. "the write error is exactly index 0 / code C").
+func updateCheckedProbe(coll string, updates bson.A, pred func(t failer, label string, out updateOutcome)) Check {
+	return move[updateOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) updateOutcome { return runUpdate(t, c, coll, updates) },
+		cmp: func(t failer, oracle, moncko updateOutcome) {
+			compareUpdateOutcome(t, oracle, moncko)
+			pred(t, "oracle", oracle)
+			pred(t, "moncko", moncko)
+		},
+	}
+}
+
+// findCheckedProbe runs a find (total sort via the _id:1 tiebreak, I6) on both backends, compares the
+// result cross-backend by spec AND asserts pred on each backend — the find twin of aggCmdCheckedProbe.
+func findCheckedProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec, pred func(t failer, label string, out findResult)) Check {
+	o := options.Find().SetSort(withIDTiebreak(sort))
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter, o) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			compareResults(t, oracle, moncko, spec)
+			pred(t, "oracle", oracle)
+			pred(t, "moncko", moncko)
+		},
+	}
+}
+
 // --- mutation + post-state probes (differential-core.md §6 class v) ---
 //
 // A class-v family is a Seq of two Probes over one seeded corpus: a mutation Probe (run the write, compare

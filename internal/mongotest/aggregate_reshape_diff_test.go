@@ -146,17 +146,11 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	runChecks(t, b, []Check{findParseErrorProbe(coll, filter, want)})
 
 	updates := bson.A{bD(bE("q", bD()), bE("u", bson.A{bD(bE("$set", bD(bE("x", noMatchSwitch))))}), bE("multi", true))}
-	oracleUpdate := runUpdate(t, b.oracle, coll, updates)
-	monckoUpdate := runUpdate(t, b.moncko, coll, updates)
-	compareUpdateOutcome(t, oracleUpdate, monckoUpdate)
-	for _, res := range []struct {
-		backend string
-		got     updateOutcome
-	}{{"oracle", oracleUpdate}, {"moncko", monckoUpdate}} {
-		if !slices.Equal(res.got.errIndexes, []int32{0}) || !slices.Equal(res.got.errCodes, []int32{want}) {
-			t.Fatalf("%s update writeErrors indexes=%v codes=%v, want indexes=[0] codes=[%d]", res.backend, res.got.errIndexes, res.got.errCodes, want)
+	runChecks(t, b, []Check{updateCheckedProbe(coll, updates, func(t failer, label string, got updateOutcome) {
+		if !slices.Equal(got.errIndexes, []int32{0}) || !slices.Equal(got.errCodes, []int32{want}) {
+			t.Fatalf("%s update writeErrors indexes=%v codes=%v, want indexes=[0] codes=[%d]", label, got.errIndexes, got.errCodes, want)
 		}
-	}
+	})})
 }
 
 func TestDiffMetaAlwaysMissingProject(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"pgregory.net/rapid"
 )
 
@@ -563,21 +562,17 @@ func TestDiffUpdatePipelineDuplicateInput(t *testing.T) {
 			wantDocs: []bson.Raw{arrayTailDupAfterUnset()},
 		},
 	}
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			clearAndSeedColl(t, b, coll, []bson.Raw{c.doc})
 			updates := bson.A{bD(bE("q", bD(bE("_id", int32(0)))), bE("u", c.u), bE("multi", false), bE("upsert", false))}
-			oracle := runUpdate(t, b.oracle, coll, updates)
-			moncko := runUpdate(t, b.moncko, coll, updates)
-			assertOutcome(c.name, "oracle", oracle, c.want)
-			assertOutcome(c.name, "moncko", moncko, c.want)
-			compareUpdateOutcome(t, oracle, moncko)
-			ofind := runFind(t, b.oracle, coll, bD(), byID)
-			mfind := runFind(t, b.moncko, coll, bD(), byID)
-			assertDocs(c.name, "oracle", ofind, c.wantDocs)
-			assertDocs(c.name, "moncko", mfind, c.wantDocs)
-			compareResults(t, ofind, mfind, bsoncompare.ByteExact())
+			runSeq(t, b, coll, []bson.Raw{c.doc}, []Check{
+				updateCheckedProbe(coll, updates, func(t failer, label string, got updateOutcome) {
+					assertOutcome(c.name, label, got, c.want)
+				}),
+				findCheckedProbe(coll, bD(), bD(), bsoncompare.ByteExact(), func(t failer, label string, got findResult) {
+					assertDocs(c.name, label, got, c.wantDocs)
+				}),
+			})
 		})
 	}
 }
