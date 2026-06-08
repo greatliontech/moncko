@@ -161,7 +161,7 @@ func surfaceExecutors() []surfaceExecutor {
 			payloads: dropDatabaseOutcomePayloadsBySurface(),
 			label:    func(p dropDatabaseOutcomePayload) string { return p.label },
 			run: func(t *testing.T, b *backends, _ any, row surface.Guarantee, p dropDatabaseOutcomePayload) {
-				runDropDatabaseOutcomePayload(t, b, context.Background(), row, p)
+				runDropDatabaseOutcomePayload(t, b, row, p)
 			},
 		},
 		payloadExecutor[listDatabasesOutcomePayload]{

@@ -357,7 +357,7 @@ func runRenameCommandReplyPayload(t *testing.T, b *backends, payload renameComma
 	runChecks(t, b, steps)
 }
 
-func runDropDatabaseOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload dropDatabaseOutcomePayload) {
+func runDropDatabaseOutcomePayload(t *testing.T, b *backends, row surface.Guarantee, payload dropDatabaseOutcomePayload) {
 	t.Helper()
 	if !evidenceCaseSet(row.Evidence.Cases)[payload.evidenceCase] {
 		t.Fatalf("%s: payload case %q is not declared by %s", payload.label, payload.evidenceCase, describeSurface(row))
@@ -365,11 +365,21 @@ func runDropDatabaseOutcomePayload(t *testing.T, b *backends, ctx context.Contex
 	seededCollections, drops := dropDatabaseOutcomeCase(t, payload)
 	db := "ddb_" + freshColl()
 	defer dropDatabaseBoth(b, db)
-	seedDropDatabaseOutcomeDB(t, b, ctx, db, seededCollections...)
+	seedDropDatabaseOutcomeDB(t, b, db, seededCollections...)
+	// dropDatabase's contract-relevant outcome is success/failure + code parity (surface CompareCommandOutcome,
+	// ExpectationParity) with the reply non-contractual — so cmdParityProbe. Each drop is followed by reading
+	// every seeded collection back (none in the absent case): after a successful drop the trusted oracle is
+	// empty, so findProbeOnDB ByteExact's length-equality asserts moncko is equally empty (the "and empty seeded
+	// collections" guarantee). The redrop case repeats the idempotent drop+read sequence twice. The cross-db
+	// seed is bespoke (non-"d", not insertBoth's symmetric "d" corpus), so the Probes run via runChecks.
+	steps := make([]Check, 0, drops*(1+len(seededCollections)))
 	for i := 0; i < drops; i++ {
-		compareDropDatabaseOutcome(t, b, ctx, payload.label, db)
-		compareDropDatabaseSeededCollectionsEmpty(t, b, ctx, payload.label, db, seededCollections...)
+		steps = append(steps, cmdParityProbe(db, bD(bE("dropDatabase", 1))))
+		for _, coll := range seededCollections {
+			steps = append(steps, findProbeOnDB(db, coll, bD(), bD(), bsoncompare.ByteExact()))
+		}
 	}
+	runChecks(t, b, steps)
 }
 
 func dropDatabaseOutcomeCase(t *testing.T, payload dropDatabaseOutcomePayload) ([]string, int) {
@@ -389,8 +399,9 @@ func dropDatabaseOutcomeCase(t *testing.T, payload dropDatabaseOutcomePayload) (
 	}
 }
 
-func seedDropDatabaseOutcomeDB(t *testing.T, b *backends, ctx context.Context, db string, colls ...string) {
+func seedDropDatabaseOutcomeDB(t *testing.T, b *backends, db string, colls ...string) {
 	t.Helper()
+	ctx := context.Background()
 	for _, c := range colls {
 		if _, err := b.oracle.Database(db).Collection(c).InsertOne(ctx, vdoc(1, value.Int32(1))); err != nil {
 			t.Fatalf("oracle seed %s.%s: %v", db, c, err)
@@ -399,59 +410,6 @@ func seedDropDatabaseOutcomeDB(t *testing.T, b *backends, ctx context.Context, d
 			t.Fatalf("moncko seed %s.%s: %v", db, c, err)
 		}
 	}
-}
-
-func compareDropDatabaseOutcome(t *testing.T, b *backends, ctx context.Context, label, db string) {
-	t.Helper()
-	o := runDatabaseCommandOutcome(t, b.oracle, ctx, db, bD(bE("dropDatabase", 1)))
-	m := runDatabaseCommandOutcome(t, b.moncko, ctx, db, bD(bE("dropDatabase", 1)))
-	if o.ok != m.ok || o.code != m.code {
-		t.Errorf("%s dropDatabase %s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, db, o.ok, o.code, m.ok, m.code)
-	}
-}
-
-func compareDropDatabaseSeededCollectionsEmpty(t *testing.T, b *backends, ctx context.Context, label, db string, colls ...string) {
-	t.Helper()
-	for _, coll := range colls {
-		if o, m := countDatabaseCollectionDocs(t, b.oracle, ctx, db, coll), countDatabaseCollectionDocs(t, b.moncko, ctx, db, coll); o != m || o != 0 {
-			t.Errorf("%s after dropDatabase %s, %s docs remain: oracle=%d moncko=%d", label, db, coll, o, m)
-		}
-	}
-}
-
-type commandOutcome struct {
-	ok   bool
-	code int32
-}
-
-func runDatabaseCommandOutcome(t failer, c *mongo.Client, ctx context.Context, db string, cmd bson.D) commandOutcome {
-	t.Helper()
-	guardOracle(t)
-	if err := c.Database(db).RunCommand(ctx, cmd).Err(); err != nil {
-		var ce mongo.CommandError
-		if errors.As(err, &ce) {
-			return commandOutcome{code: ce.Code}
-		}
-		fatalOp(t, "database command", err)
-		return commandOutcome{}
-	}
-	return commandOutcome{ok: true}
-}
-
-func countDatabaseCollectionDocs(t failer, c *mongo.Client, ctx context.Context, db, coll string) int {
-	t.Helper()
-	guardOracle(t)
-	cur, err := c.Database(db).Collection(coll).Find(ctx, bson.D{})
-	if err != nil {
-		fatalOp(t, "find", err)
-		return 0
-	}
-	var out []bson.Raw
-	if err := cur.All(ctx, &out); err != nil {
-		fatalOp(t, "cursor", err)
-		return 0
-	}
-	return len(out)
 }
 
 func seedListCollectionsReplyDB(t *testing.T, b *backends, ctx context.Context, db string) {

@@ -104,14 +104,20 @@ func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec) Check {
 	}
 }
 
-// findProbe is a symmetric Probe over a find with a TOTAL sort (the caller's sort + the _id:1 tiebreak —
-// I6) and compares the result documents by spec.
-func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check {
+// findProbeOnDB is a symmetric Probe over a find on db.coll with a TOTAL sort (the caller's sort + the _id:1
+// tiebreak — I6) and compares the result documents by spec. findProbe is the db "d" case; the dropDatabase
+// post-state reads a non-"d" database back.
+func findProbeOnDB(db, coll string, filter, sort bson.D, spec bsoncompare.Spec) Check {
 	o := options.Find().SetSort(withIDTiebreak(sort))
 	return move[findResult]{
-		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter, o) },
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFindOnDB(t, c, db, coll, filter, o) },
 		cmp:     findCmp(spec),
 	}
+}
+
+// findProbe is a symmetric Probe over a find on the test database "d" (the db "d" case of findProbeOnDB).
+func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check {
+	return findProbeOnDB("d", coll, filter, sort, spec)
 }
 
 // withIDTiebreak appends a trailing {_id:1} to a sort unless _id is already a sort key (I6).
@@ -392,6 +398,25 @@ func commandErrorProbe(db string, cmd bson.D) Check {
 	}
 }
 
+// compareCmdParity is the pure command-outcome-parity relation (surface CompareCommandOutcome + ExpectationParity;
+// testing.md §5 commandOutcome mode): success/failure + error-code parity, the reply intentionally NOT compared.
+// dropDatabase's contract-relevant outcome is just the ok bit and (on failure) the code — its reply carries
+// non-contractual fields. Unlike compareCmdBothOK (which requires BOTH succeed) this asserts only that the two
+// backends AGREE, faithful to the declared parity contract.
+func compareCmdParity(t failer, oracle, moncko cmdOutcome) {
+	t.Helper()
+	compareCommandFailure(t, "command parity", !oracle.ok, oracle.code, !moncko.ok, moncko.code)
+}
+
+// cmdParityProbe runs cmd on both backends in db and asserts success/failure + code parity, the reply ignored
+// (compareCmdParity).
+func cmdParityProbe(db string, cmd bson.D) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     compareCmdParity,
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -606,6 +631,13 @@ func TestSeqCmdRelations(t *testing.T) {
 		{"bothFail/oracle-accepts", compareCmdBothFail, ok, fail5, true},
 		{"bothFail/moncko-accepts", compareCmdBothFail, fail5, ok, true},
 		{"bothFail/both-accept", compareCmdBothFail, ok, ok, true},
+		// parity: success/failure + (on failure) code parity; the reply is not compared, and unlike bothFail
+		// both-accept is allowed (it asserts only that the two AGREE).
+		{"parity/both-ok", compareCmdParity, ok, okOther, false}, // both accept, replies differ but parity ignores them
+		{"parity/oracle-ok-moncko-fail", compareCmdParity, ok, fail5, true},
+		{"parity/oracle-fail-moncko-ok", compareCmdParity, fail5, ok, true},
+		{"parity/both-fail-same", compareCmdParity, fail5, fail5, false},
+		{"parity/both-fail-diff", compareCmdParity, fail5, fail73, true},
 	} {
 		rec := &recordingFailer{}
 		c.cmp(rec, c.oracle, c.moncko)

@@ -102,13 +102,15 @@ type findResult struct {
 	failed              bool
 }
 
-// runFind executes a find and projects it to a findResult: the documents, or the command-error code
-// if the command (or its cursor) fails. A non-command error (infrastructure) is fatal.
-func runFind(t failer, c *mongo.Client, coll string, filter bson.D, opts ...options.Lister[options.FindOptions]) findResult {
+// runFindOnDB executes a find on db.coll and projects it to a findResult: the documents, or the command-error
+// code if the command (or its cursor) fails. A non-command error (infrastructure) is fatal. runFind is the db
+// "d" case (the test database every collection-level differential targets); the dropDatabase post-state reads a
+// non-"d" database back.
+func runFindOnDB(t failer, c *mongo.Client, db, coll string, filter bson.D, opts ...options.Lister[options.FindOptions]) findResult {
 	t.Helper()
 	guardOracle(t)
 	ctx := context.Background()
-	cur, err := c.Database("d").Collection(coll).Find(ctx, filter, opts...)
+	cur, err := c.Database(db).Collection(coll).Find(ctx, filter, opts...)
 	if err == nil {
 		var out []bson.Raw
 		if err = cur.All(ctx, &out); err == nil {
@@ -121,6 +123,13 @@ func runFind(t failer, c *mongo.Client, coll string, filter bson.D, opts ...opti
 	}
 	fatalOp(t, "find", err)
 	return findResult{}
+}
+
+// runFind executes a find on the test database "d" and projects it to a findResult (the db "d" case of
+// runFindOnDB).
+func runFind(t failer, c *mongo.Client, coll string, filter bson.D, opts ...options.Lister[options.FindOptions]) findResult {
+	t.Helper()
+	return runFindOnDB(t, c, "d", coll, filter, opts...)
 }
 
 func runFindAllByID(t failer, c *mongo.Client, coll string) findResult {
