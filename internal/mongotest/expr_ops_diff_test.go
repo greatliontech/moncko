@@ -9,7 +9,6 @@ import (
 	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"pgregory.net/rapid"
 )
 
@@ -1002,10 +1001,7 @@ func TestDiffFindSortArrayRapid(t *testing.T) {
 			docs[i] = raw
 		}
 		insertBoth(t, b, coll, docs)
-		sortD := genSortSpec(t)
-		of := runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortD))
-		mf := runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortD))
-		compareResults(t, of, mf, bsoncompare.ByteExact())
+		runChecks(t, b, []Check{findProbe(coll, bD(), genSortSpec(t), bsoncompare.ByteExact())})
 	})
 }
 
@@ -1024,34 +1020,25 @@ func TestDiffSortParallelArrays(t *testing.T) {
 	}
 	sortAB := bson.D{{Key: "a", Value: 1}, {Key: "b", Value: 1}, {Key: "_id", Value: 1}}
 
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{
+	parallelDocs := []bson.Raw{
 		mk(0, int32(1), int32(2)),
 		mk(1, bson.A{1, 2}, bson.A{3, 4}), // two distinct arrays → parallel
 		mk(2, int32(5), int32(6)),
-	})
-	compareResults(t,
-		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
-		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
-		bsoncompare.ByteExact(),
-	)
-
-	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", sortAB))}), bE("cursor", bD()))
-	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), bsoncompare.ByteExact())
+	}
 	fam := bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", sortAB), bE("remove", true))
-	compareFAM(t, runFindAndModify(t, b.oracle, fam), runFindAndModify(t, b.moncko, fam))
+	// find, aggregate $sort, and findAndModify share one sort-key pre-check; all three must reject the
+	// parallel-array sort identically (fam errors at sort-key generation, so it removes nothing).
+	runSeq(t, b, coll, parallelDocs, []Check{
+		findProbe(coll, bD(), sortAB, bsoncompare.ByteExact()),
+		aggProbe(coll, bson.A{bD(bE("$sort", sortAB))}, bsoncompare.ByteExact()),
+		famProbe(coll, fam),
+	})
 
 	// Control: one array + a scalar is NOT parallel — the multikey minimum orders the documents.
-	clearColl(t, b, coll)
-	insertBoth(t, b, coll, []bson.Raw{
+	controlDocs := []bson.Raw{
 		mk(0, bson.A{3, 1}, int32(9)), // min element 1 (ascending)
 		mk(1, bson.A{2}, int32(8)),
 		mk(2, int32(5), int32(7)),
-	})
-	compareResults(t,
-		runFind(t, b.oracle, coll, bD(), options.Find().SetSort(sortAB)),
-		runFind(t, b.moncko, coll, bD(), options.Find().SetSort(sortAB)),
-		bsoncompare.ByteExact(),
-	)
-
+	}
+	runSeq(t, b, coll, controlDocs, []Check{findProbe(coll, bD(), sortAB, bsoncompare.ByteExact())})
 }

@@ -669,6 +669,25 @@ func genInvalidExpr(t *rapid.T) bson.D {
 	}
 }
 
+// findBothFailProbe asserts BOTH backends REJECT the find: compareResults/ByteExact gives failed-parity +
+// equal error codes, and the per-backend "must fail" arm additionally rules out both backends silently
+// accepting a malformed filter as match-all (which the cross-backend parity alone would pass — both
+// succeeding with identical docs). The expected code is data-dependent (the generated malformed
+// expression), so unlike findParseErrorProbe it pins no fixed code.
+func findBothFailProbe(coll string, filter bson.D) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			if !oracle.failed || !moncko.failed {
+				t.Fatalf("expected both backends to fail: filter=%v oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+					filter, oracle.failed, oracle.code, moncko.failed, moncko.code)
+				return
+			}
+			compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+		},
+	}
+}
+
 // TestDiffExprErrorsRapid: $expr parse-time validation is data-independent (architecture §3 — parse IS
 // validation) and must raise the SAME error code on moncko and the oracle. The generator spans the M.3
 // parse-validation surface (arity 16020, unknown-op 168, undefined-var 17276, one-field 15983, $ifNull
@@ -679,14 +698,7 @@ func TestDiffExprErrorsRapid(t *testing.T) {
 	coll := seedBoth(t, b, []bson.Raw{abDoc(1, value.Int32(5), value.Int32(3))}) // non-empty; errors are data-independent
 	defer dropColl(b, coll)
 	rapid.Check(t, func(t *rapid.T) {
-		body := genInvalidExpr(t) // a {$expr: <malformed>} filter
-		o := runFind(t, b.oracle, coll, body)
-		m := runFind(t, b.moncko, coll, body)
-		if !o.failed || !m.failed { // both must reject it (not silently match-all)
-			t.Fatalf("expected both backends to fail: filter=%v oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-				body, o.failed, o.code, m.failed, m.code)
-		}
-		compareResults(t, o, m, bsoncompare.ByteExact()) // asserts the codes are equal
+		runChecks(t, b, []Check{findBothFailProbe(coll, genInvalidExpr(t))})
 	})
 }
 

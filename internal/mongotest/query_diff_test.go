@@ -495,7 +495,6 @@ func driverDistinctSet(t failer, c *mongo.Client, coll, key string) []value.Valu
 func TestDiffDriverShapes(t *testing.T) {
 	b := dialBackends(t)
 	ctx := context.Background()
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
 
 	t.Run("ReplaceOne", func(t *testing.T) {
 		coll := seedBoth(t, b, []bson.Raw{
@@ -520,7 +519,7 @@ func TestDiffDriverShapes(t *testing.T) {
 				t.Errorf("%s: ReplaceOne result differs: oracle=%+v moncko=%+v", c.name, o, m)
 			}
 		}
-		compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{findProbe(coll, bD(), bD(), bsoncompare.ByteExact())})
 	})
 
 	t.Run("Distinct", func(t *testing.T) {
