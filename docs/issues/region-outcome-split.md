@@ -103,12 +103,20 @@ framing assumed — looking closely, each non-math family carries real structure
   (moncko agrees with mongod on every case): nullish→**ERROR** (34443/34445, NOT null — the old comment was
   wrong); non-numeric→34443; integral double `3.0`→success; non-integral `1.5` / huge `long`→34444; `step=0`→
   34449; `2.5` step→34448; codes position-specific; over-large→ExceededMemoryLimit.
-- **generator⊆Domain honesty check — NEXT (the payoff `regionPred`/the closures ENABLE).** A meta-test asserting
-  each region-run's generator emits only inputs its `regionPred` accepts — moves §3.1 honesty from convention to
-  enforced. This is the teeth `$range`'s `rangeValid` currently lacks (it is convention-linked to its
-  generators, like every other region today). Needs a value-level harness: extract each run's emitted argument
-  TUPLE as `[]value.Value` (constant args directly; field-path args resolved against the run's generated docs)
-  and assert `regionPred(region)(tuple)`. Land it across the value-level families ($range first).
+- **generator⊆Domain honesty check — LANDED** (`test(mongotest): enforce generator⊆Domain honesty for $range's
+  value-level regions`): the §5 meta-test (`TestRegionRunGeneratorsHonest`) asserting each value-level region
+  run's generator emits only `regionPred`-accepted tuples — §3.1 honesty now ENFORCED (not convention) for
+  `$range`. **Mechanism (the Structural-enforcement collapse — the pattern for every value-level run):** rather
+  than parse the `$project` spec to recover the argument tuple (test machinery more complex than prod), the run
+  generator's single SOURCE is a `[]value.Value` tuple (`genRangeValidTuple`/`genRangeInvalidTuple`); the
+  conformance differential LOWERS it to a constant `$project` (`rangeArgsSpec`/`rangeArgConst`), the hermetic
+  honesty test reads the SAME tuple and asserts `regionPred`. The differential's input and the region's Domain
+  claim cannot drift. The `valueLevelRuns` registry (tied to the spine by `TestValueLevelRunsAreClassifierRuns`)
+  carries the next value-level family. Consequence: the valid/invalid runs are now CONSTANT-only; field-path /
+  runtime / over-large coverage stays in the agreement run (no §3.1 loss — `$range`'s eval and fold paths share
+  `rangeInt`). NB: this covers VALUE-LEVEL (ClassifierToken) runs; a KIND region's honesty is the §8 coverage
+  proof (`checkPartitionCoverage`), a separate existing mechanism — extending generator⊆Domain to kind families
+  is future work.
 - **`roundTrunc`, `$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
