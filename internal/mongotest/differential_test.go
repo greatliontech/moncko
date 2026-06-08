@@ -138,11 +138,6 @@ func runFindAllByID(t failer, c *mongo.Client, coll string) findResult {
 	return runFind(t, c, coll, bD(), byID)
 }
 
-func compareFindAllByID(t failer, b *backends, coll string, spec bsoncompare.Spec) {
-	t.Helper()
-	compareResults(t, runFindAllByID(t, b.oracle, coll), runFindAllByID(t, b.moncko, coll), spec)
-}
-
 // compareResults asserts the two outcomes are differentially equal: same success-vs-failure, then
 // documents compared by spec in order (the cursor envelope is excluded — only the documents are
 // compared) or an identical error code. A divergence here is a real moncko↔mongo difference.
@@ -466,12 +461,6 @@ func clearAndSeedColl(t failer, b *backends, coll string, docs []bson.Raw) {
 	t.Helper()
 	clearColl(t, b, coll)
 	insertBoth(t, b, coll, docs)
-}
-
-func withSeededColl(t failer, b *backends, coll string, docs []bson.Raw, run func()) {
-	t.Helper()
-	clearAndSeedColl(t, b, coll, docs)
-	run()
 }
 
 // clearColl empties coll on both backends (deleteMany{}), keeping the collection itself. It lets a

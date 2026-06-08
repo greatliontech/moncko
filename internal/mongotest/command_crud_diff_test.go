@@ -128,10 +128,12 @@ func TestDiffInsertRapid(t *testing.T) {
 			docs[i] = mustRawDoc(d)
 		}
 		ordered := rapid.Bool().Draw(t, "ordered")
-		compareInsertOutcome(t, runInsert(t, b.oracle, coll, docs, ordered), runInsert(t, b.moncko, coll, docs, ordered))
 		// The surviving stored documents must be byte-identical (passthrough docs; no top-level
 		// Timestamp(0,0) is generated, so server replacement never perturbs the bytes).
-		compareFindAllByID(t, b, coll, bsoncompare.ByteExact())
+		runChecks(t, b, []Check{
+			insertProbe(coll, docs, ordered),
+			findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+		})
 	})
 }
 
@@ -170,9 +172,9 @@ func compareDeleteOutcome(t failer, oracle, moncko deleteOutcome) {
 // ($nosuchop -> write-error) and the limit validation (limit != 0/1 -> command error) ride the delete path.
 func seedDeleteCompareIn(t failer, b *backends, coll string, docs []bson.Raw, deletes bson.A) {
 	t.Helper()
-	withSeededColl(t, b, coll, docs, func() {
-		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, deletes, true), runDelete(t, b.moncko, coll, deletes, true))
-		compareFindAllByID(t, b, coll, bsoncompare.ByteExact())
+	runSeq(t, b, coll, docs, []Check{
+		deleteProbe(coll, deletes, true),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
 	})
 }
 
