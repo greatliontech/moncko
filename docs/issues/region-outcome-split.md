@@ -56,6 +56,19 @@ framing assumed — looking closely, each non-math family carries real structure
   `EvidenceCaseExprArity→28667` mapping is RANGED-only; the structural slice needs a second case
   (`EvidenceCaseExprFixedArity→16020`) and should rename the R2a case to `EvidenceCaseExprRangedArity` for a
   1:1 case→code naming (clean break, pre-v1, one-commit-old symbol).
+- **`$range`** (`refactor(catalogue): split $range into value-level valid/invalid regions`): the FIRST
+  value-level `ClassifierToken` regions on the landed Domain-closure encoding. `$range` is irreducibly
+  value-level (no clean success kind), so the old dishonest lumped "int/long" `lumpedKinds` byteExact region is
+  replaced by two complementary regions — `valid` (`ClassifierToken("rangeValid")`, exprParity/byteExact) and
+  `invalid` (`ClassifierToken("rangeInvalid")`, exprEvalError/errorCode). `rangeValid` (mongotest) is a faithful
+  boolean mirror of `rangeExpr.Eval`'s success path — arity 2|3 ∧ every arg `IsNumeric`+`Integral32` ∧ step≠0 ∧
+  the `memNeeded` over-large guard; `rangeInvalid` is exactly its negation (disjoint+total → the dynamic
+  consistency/coverage proofs hold trivially while each region's §3.1 guarantee is honest). Two runs (valid →
+  byteExact success; invalid → both-reject by a data/position-dependent 34443-34449 code) + a new **regions ⊥
+  agreement** run (`TestDiffRangeMixedAgreement`, domain-algebra.md §6) over mixed field-path/constant args incl.
+  ±2e9 over-large (ExceededMemoryLimit) — restoring the runtime-determined/over-large coverage the split narrows
+  away. The old `genRangeDoc`/`genRangeSpec`/`genRangeField`/`genRangeArg` are removed. The over-large case is
+  honestly ∈ `rangeInvalid`'s domain (the memNeeded guard) even though only the agreement run drives it.
 
 **Settled DECISIONS (do not re-litigate):**
 
@@ -84,27 +97,23 @@ framing assumed — looking closely, each non-math family carries real structure
 - **R2a — expr structural-parse-error foundation. — LANDED** (see the R2a entry under "Landed" above): the
   `exprParseError` runner + `EvidenceCaseExprArity` case + the `$round`/`$trunc` arity rows. The mechanism R2b+
   extends; remaining structural malformations (range arity, etc.) land as more `exprParseError` rows/cases.
-- **`$range` — NEXT (the Domain-algebra payoff; the closure encoding is landed and ready).** DERISKED against
-  the live oracle (moncko agrees with mongod on every case): `$range` is **irreducibly value-level** — NO clean
-  success kind (`step=0` errors even an all-int tuple; `long`/`double` are value-split). Behaviour (the
-  catalogue comment is WRONG — it says nullish→null): nullish→**ERROR** (34443 start / 34445 end NonNumeric);
-  non-numeric→34443; integral double `3.0`→**success**; non-integral `1.5` / huge `long`→**error** (34444
-  NonInt); `step=0`→**error** (34449 StepZero); `2.5` step→34448. Codes are position-specific. **Model:** two
-  complementary `ClassifierToken` regions — `valid` (`EvidenceExprParity`/byteExact, `ClassifierToken("rangeValid")`)
-  and `invalid` (`EvidenceExprEvalError`/errorCode, `ClassifierToken("rangeInvalid") = ¬rangeValid`); bind both
-  in `classifierPred` to closures mirroring `internal/expr/array.go` `rangeInt` (numeric ∧ `value.Integral32` ∧
-  step≠0). Disjoint by construction → dynamic consistency trivially passes, yet the value-level guarantee is
-  **declared**. Two runs (valid→byteExact, invalid→both-reject) + a **mixed agreement run** (the order-dependent
-  multi-operand space, regions ⊥ agreement, like bitwise). Replaces the old single lumped "int/long" range
-  region + its generators (`genRangeDoc`/`genRangeSpec`/`genRangeField`/`genRangeArg`).
+- **`$range` — LANDED** (see the `$range` entry under "Landed" above): the first value-level `ClassifierToken`
+  regions on the Domain-closure encoding — `valid`/`invalid` complementary closures mirroring `rangeExpr.Eval`,
+  two runs + the `TestDiffRangeMixedAgreement` regions-⊥-agreement run. The DERISK findings it proved out
+  (moncko agrees with mongod on every case): nullish→**ERROR** (34443/34445, NOT null — the old comment was
+  wrong); non-numeric→34443; integral double `3.0`→success; non-integral `1.5` / huge `long`→34444; `step=0`→
+  34449; `2.5` step→34448; codes position-specific; over-large→ExceededMemoryLimit.
+- **generator⊆Domain honesty check — NEXT (the payoff `regionPred`/the closures ENABLE).** A meta-test asserting
+  each region-run's generator emits only inputs its `regionPred` accepts — moves §3.1 honesty from convention to
+  enforced. This is the teeth `$range`'s `rangeValid` currently lacks (it is convention-linked to its
+  generators, like every other region today). Needs a value-level harness: extract each run's emitted argument
+  TUPLE as `[]value.Value` (constant args directly; field-path args resolved against the run's generated docs)
+  and assert `regionPred(region)(tuple)`. Land it across the value-level families ($range first).
 - **`roundTrunc`, `$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
   kind-split (numeric→success / nullish→null / other→51081); its precision is a `Pos`-1 value boundary
   (51082/51083/16004) — a `ClassifierToken` closure.
-- **generator⊆Domain honesty check (the payoff the closures ENABLE).** A meta-test asserting each region-run's
-  generator emits only inputs its `regionPred` accepts — moves §3.1 honesty from convention to enforced. Trivial
-  now that `regionPred` exists; land it alongside `$range` or just after.
 - **structural-arity slice — move the remaining arity errors onto `exprParseError` rows.** Generalize the R2a
   arity case per the R2b(bitwise) DISCOVERY: rename `EvidenceCaseExprArity`→`EvidenceCaseExprRangedArity` (28667),
   add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
