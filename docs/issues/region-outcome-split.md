@@ -11,6 +11,80 @@ families `hashed`/`convert`/`convertUUID` (coupled/multi-arm Trials over the typ
 `differential-core.md`), so their per-outcome tightening is additive through the same driver, not a special
 case.)
 
+## Build progress & decisions (in-flight — keep current)
+
+The chunk is being built incrementally (foundation → families), NOT "all families at once" as the original
+framing assumed — looking closely, each non-math family carries real structure. **Landed (committed):**
+
+- **R1** (`feat(surface): split the math family ... (region-outcome R1)`): the **`exprEvalError` runner**
+  foundation (`surface.Runners` + `nonPayloadRunners`; the error twin of `exprParity`) + the math family split
+  into four honest regions — `int/long/double`={int,long,double} success, `decimal`, `null`={nullish}
+  (byteExact null result), `non-numeric error`={other} (errorCode). Vocabulary: `bothFail`/`aggBothFailProbe`/
+  `projectErrorTrial` (both-reject + code-parity), `nullResultRegion`/`exprEvalErrorRegion` catalogue helpers,
+  the `TestDiffRegions` error-region branch, `TestRegionsCoverDeclaredParityRows`→`...RegionRows` generalized
+  via `isRegionRunner`, and the `TestSeqBothFail` discriminating self-test. Math success generators narrowed
+  to numeric-only (trig keeps its CURATED operands — arbitrary doubles diverge under argument reduction).
+- **R1.5** (`refactor(surface): make the region characterization a sealed sum type ...`): `Region.{Kinds,
+  Classifier}` → a sealed `Domain` sum (`KindSet | ClassifierToken | Wildcard`) — the "both forms at once"
+  illegal state is now UNREPRESENTABLE (the runtime panic + two tests that policed it are deleted);
+  `surface.AllOperandKinds` added; `mightOverlap`/`Kinds()`/coverage type-switch. Plus the `regionRuns()
+  iter.Seq[regionRun]` run-view (collapses the repeated family→run loops; driver keeps its nested `t.Run`).
+  Hardenings: `projectErrorTrial` has no `emptyOK` (an error trial needs ≥1 doc, by construction);
+  `genNonNumeric` draws string/bool/array; `bothFailCtx` restores the diagnostic.
+- **rename** (`refactor(catalogue): rename numericKinds -> lumpedKinds`): the lumped `{int,long,double,nullish,
+  other}` set was misleadingly named; it is the §3.1-dishonest success+null+error claim the split removes.
+
+**Settled DECISIONS (do not re-litigate):**
+
+1. **Two error axes, modeled separately.** Operand-**kind** (success / null / error-by-kind) → **regions**.
+   Orthogonal **structural** errors (wrong arity, arg-shape) → **declared parse-error rows** on an expr
+   structural-parse-error mechanism (to be built in R2a — does NOT exist yet; today's parse-error runners are
+   stage/$meta/command-only), coexisting with the atom's region partition. This refines the original "Scope of
+   the fix" step 2 below: a region characterizes the *operand*; arity is *expression-shape* validation — they
+   are different guarantee axes and must not both be "regions". `Classifier` is NOT used for structural errors.
+2. **`Classifier` reserved for R3's within-`other` VALUE/kind boundaries** (string-vs-non-string for `$concat`,
+   array-vs-non-array, …). **Leaning: refine `OperandKind`** (split `other` into string/array/object/date/
+   timestamp) so those success/error boundaries stay kind-disjoint — which avoids the `Consistent()`
+   classifier-overlap problem (two classifier regions of different strength are flagged maybe-overlapping but
+   not strength-comparable) and needs no classifier-predicate machinery. NOT yet committed — decide at the
+   first R3 (string/array/date) family.
+
+**Corrected remaining plan:**
+
+- **R2a — expr structural-parse-error foundation.** Ground Spec-first against `surface.md`'s parse-error model,
+  then build the runner + row mechanism so arity/arg-shape errors are declared rows (the structural-axis analog
+  of `exprEvalError`). Mutation-test, fresh-eyes review, conformance gate, commit.
+- **R2b+ — kind-splits of `bitwise`, `range`, `roundTrunc`.** success / `{nullish}` null / error-by-kind, +
+  move each family's structural errors onto R2a rows. **Per-family wrinkles:** bitwise & range put **double in
+  the *error* region** (`{double,other}` — they reject doubles, TypeMismatch 14); both are **multi-operand**
+  (`$bitAnd:[a,b,c]`, `$range:[start,end,step]`), so per-run generators must emit homogeneous-outcome operand
+  *sets*. roundTrunc is single-`$n` but bundles arity + precision-arg structural errors (→ R2a rows).
+- **`arith` — decision-slice.** Its partition is DELIBERATELY PARTIAL: only the byteExact `{decimal,int,long}`
+  region is declared; the full double/null/error parity lives in a SEPARATE `TestDiffArithmeticRapid`, not
+  regions (catalogue `arithKinds` comment). §3.1-totality needs a **double region**, but double⊕decimal
+  byte-fidelity is non-contractual (Intel-BID NaN payload — `decimal-math-ops.md`) and double⊕double
+  value-parity needs a compare mode. FORK: model the full domain (hard double region) vs. keep
+  partial-region + separate-test as a documented §3.1-totality exception. Surface before coding.
+- **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
+  the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
+  into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
+  (byteExact over any type) — leave them.
+- **R3+ — string / array / date / object / ts families** (the within-`other` decision #2 applies).
+
+**Systemic context:** every non-math family STILL claims `lumpedKinds`/`anyTypeKinds` under one success compare
+with the null/error outcomes "riding free through the outcome-aware `compareResults`" (documented in each
+catalogue partition comment). That is the §3.1 under-declaration this chunk removes family by family.
+
+**Invariant + per-slice loop (carry forward):** the §3.1 honesty invariant — *a region's `Domain`/`Kinds` are
+exactly the inputs on which its strength holds* — is enforced per-region by (a) the run's generator emitting
+ONLY that region's kinds, (b) the compare asserting the matching outcome (`aggBothFailProbe`'s both-reject for
+error regions; byteExact-null for null), and (c) `Partition.Consistent` rejecting a strength-distinct overlap
+(a parity vs errorCode region must be kind-disjoint). Each slice runs the full loop: edits → gofmt/vet → stage
+→ mutation-test any new relation (a non-erroring error operand must trip `aggBothFailProbe`; a kind-overlap
+must trip `Consistent`) → fresh-eyes general-purpose review → `task conformance` (CHECKS=1000, ~200-230s, run
+it yourself as the commit gate) → commit. Smoke each family with the
+`MONCKO_ORACLE_GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512DQ,-AVX512VL,-AVX512BW'` prefix.
+
 ## The divergence
 
 `docs/design/surface.md` §3.1 defines a region as *"a guarantee of a definite strength together with
