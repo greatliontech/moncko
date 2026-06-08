@@ -139,13 +139,14 @@ func exprDecls() []surface.AtomDecl {
 	return decls
 }
 
-// numericKinds is the LUMPED success claim still used by the families whose per-outcome split has not yet
-// landed (bitwise, arrayOp, setOp, …): int/long/double plus nullish and other, where that region's generator
-// roams them and compareResults realizes the per-outcome guarantee under the success compare — null/missing →
-// a null result, non-numeric → a matching eval error code. It is the §3.1 under-declaration the per-outcome
-// split removes (region-outcome-split): math has migrated to the honest split below (intLongDoubleKinds +
-// nullResultRegion + exprEvalErrorRegion); the remaining families follow.
-var numericKinds = []surface.OperandKind{
+// lumpedKinds is the §3.1-DISHONEST success claim still used by the families whose per-outcome split has not
+// yet landed (bitwise, arrayOp, range, date, …): int/long/double plus nullish and other lumped under one
+// success compare, where the generator roams them and compareResults realizes the per-outcome guarantee —
+// null/missing → a null result, the kinds the op rejects → a matching eval error code. The NAME says only what
+// it is (a lumped set), not "numeric": an arrayOp region claims it though only an array succeeds. The
+// per-outcome split removes it family by family (region-outcome-split): math has migrated to the honest split
+// (KindSet success + nullResultRegion + exprEvalErrorRegion); the rest follow.
+var lumpedKinds = []surface.OperandKind{
 	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
 	surface.OperandNullish, surface.OperandOther,
 }
@@ -310,14 +311,14 @@ func TypeOpPartitions() map[string]surface.Partition {
 // bitwiseAtoms are the integer bitwise operators — each a single byteExact "int/long" region. A double or
 // decimal operand rejects (TypeMismatch 14), a non-numeric rejects ($bitNot's numeric() check, 28765), and a
 // nullish operand yields null — all riding free through the outcome-aware compareResults, so the region's
-// byteExact success claim is the integer kinds (it reuses numericKinds: int/long/double/nullish/other, no
+// byteExact success claim is the integer kinds (it reuses lumpedKinds: int/long/double/nullish/other, no
 // decimal — the differential corpus emits no decimal).
 var bitwiseAtoms = []string{"$bitAnd", "$bitOr", "$bitXor", "$bitNot"}
 
 // bitwisePartition is the input-space partition for the bitwise operators: one byteExact "int/long" region.
 func bitwisePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long", numericKinds, surface.CompareByteExact),
+		exprParityRegion("int/long", lumpedKinds, surface.CompareByteExact),
 	}}
 }
 
@@ -336,13 +337,13 @@ func BitwisePartitions() map[string]surface.Partition {
 // $slice (sub-array), $indexOfArray (the int index or -1). Each is a single byteExact "array" region — the
 // success holds for an array operand, while a non-array rejects (17043/17048/…) and a nullish operand yields
 // null, both riding free through the outcome-aware compareResults. The operand domain the corpus emits is
-// numericKinds (an array lands in OperandOther alongside non-numeric scalars; no decimal).
+// lumpedKinds (an array lands in OperandOther alongside non-numeric scalars; no decimal).
 var arrayOpAtoms = []string{"$reverseArray", "$slice", "$indexOfArray"}
 
 // arrayOpPartition is the input-space partition for the byteExact array operators: one "array" region.
 func arrayOpPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("array", numericKinds, surface.CompareByteExact),
+		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
 	}}
 }
 
@@ -439,14 +440,14 @@ func DateExtractPartitions() map[string]surface.Partition {
 
 // reduceAtoms is the $reduce fold operator — a single byteExact "array" region over its input operand: an
 // array folds to the byteExact result, a non-array rejects (40080) and a nullish input yields null, both
-// riding free through the outcome-aware compareResults. The input domain is numericKinds (an array lands in
+// riding free through the outcome-aware compareResults. The input domain is lumpedKinds (an array lands in
 // OperandOther; no decimal).
 var reduceAtoms = []string{"$reduce"}
 
 // reducePartition is the input-space partition for $reduce: one byteExact "array" region.
 func reducePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("array", numericKinds, surface.CompareByteExact),
+		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
 	}}
 }
 
@@ -489,14 +490,14 @@ func MapFilterPartitions() map[string]surface.Partition {
 	return m
 }
 
-// rangeAtoms is $range — a single byteExact "int/long" region over its integer args (reusing numericKinds,
+// rangeAtoms is $range — a single byteExact "int/long" region over its integer args (reusing lumpedKinds,
 // no decimal): integer start/end/step produce the byteExact sequence array, a non-integral/non-numeric arg
 // rejects (34443/34445/34447) and a nullish arg yields null, both riding free through compareResults.
 var rangeAtoms = []string{"$range"}
 
 func rangePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long", numericKinds, surface.CompareByteExact),
+		exprParityRegion("int/long", lumpedKinds, surface.CompareByteExact),
 	}}
 }
 
@@ -510,7 +511,7 @@ func RangePartitions() map[string]surface.Partition {
 }
 
 // sortArrayAtoms ($sortArray) and zipAtoms ($zip) are array-valued operators sharing the byteExact "array"
-// region (arrayOpPartition, numericKinds): an array input produces the byteExact result, a non-array rejects
+// region (arrayOpPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
 // (2942505… / 34468) and a nullish input yields null, riding free through compareResults.
 var sortArrayAtoms = []string{"$sortArray"}
 var zipAtoms = []string{"$zip"}
@@ -525,7 +526,7 @@ func ZipPartitions() map[string]surface.Partition {
 }
 
 // setOpAtoms are the set expressions — each on the shared byteExact "array" region (arrayOpPartition,
-// numericKinds): array operands produce the byteExact sorted/deduped result (or bool for $setEquals/
+// lumpedKinds): array operands produce the byteExact sorted/deduped result (or bool for $setEquals/
 // $setIsSubset), a non-array rejects and a nullish operand yields null, riding free through compareResults.
 var setOpAtoms = []string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}
 
@@ -710,7 +711,7 @@ func DateValuePartitions() map[string]surface.Partition {
 
 // dateFromPartsAtoms is $dateFromParts — a constructor whose input space is parametrized by the kind of its
 // part values (year/month/day/…), not a single date operand. Its single byteExact "date" region claims
-// numericKinds because the parts span int/long/double (integral and fractional → 40515), nullish (→ null),
+// lumpedKinds because the parts span int/long/double (integral and fractional → 40515), nullish (→ null),
 // and non-numeric "other" (→ 40515); the over/out-of-range and natural/ISO mixing errors ride free through
 // the outcome-aware compareResults. (The hermetic coverage proof samples a single part-kind as the proxy
 // operand; the conformance corpus exercises the full part document.)
@@ -718,7 +719,7 @@ var dateFromPartsAtoms = []string{"$dateFromParts"}
 
 func dateFromPartsPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("date", numericKinds, surface.CompareByteExact),
+		exprParityRegion("date", lumpedKinds, surface.CompareByteExact),
 	}}
 }
 
