@@ -477,15 +477,14 @@ func genArrayFilterUpdate(t *rapid.T) (bson.D, bson.A) {
 // cleared collection on both backends and asserts the full outcome and the resulting collection.
 func seedArrayFilterCompare(t failer, b *backends, coll string, docs []bson.Raw, u bson.D, af bson.A, multi bool) {
 	t.Helper()
-	clearAndSeedColl(t, b, coll, docs)
 	stmt := bD(bE("q", bD()), bE("u", u), bE("multi", multi))
 	if len(af) > 0 {
 		stmt = append(stmt, bE("arrayFilters", af))
 	}
-	updates := bson.A{stmt}
-	compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, updates), runUpdate(t, b.moncko, coll, updates))
-	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	compareResults(t, runFind(t, b.oracle, coll, bD(), byID), runFind(t, b.moncko, coll, bD(), byID), bsoncompare.Logical())
+	runSeq(t, b, coll, docs, []Check{
+		updateProbe(coll, bson.A{stmt}),
+		findProbe(coll, bD(), bD(), bsoncompare.Logical()),
+	})
 }
 
 // TestDiffUpdateArrayFilterRapid: random $[<id>] updates with array filters must agree with the oracle
@@ -1107,8 +1106,7 @@ func TestDiffFindProjectionRapid(t *testing.T) {
 			docs[i] = genReshapeDoc(t, i)
 		}
 		insertBoth(t, b, coll, docs)
-		opts := options.Find().SetProjection(genFindProjSpec(t)).SetSort(bson.D{{Key: "_id", Value: 1}})
-		compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), bsoncompare.Logical())
+		runChecks(t, b, []Check{findProjProbe(coll, bD(), genFindProjSpec(t), bD(), bsoncompare.Logical())})
 	})
 }
 
@@ -1130,8 +1128,7 @@ func TestDiffFindProjectionMetaTypeRules(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			opts := options.Find().SetProjection(c.proj).SetSort(bson.D{{Key: "_id", Value: 1}})
-			compareResults(t, runFind(t, b.oracle, coll, bD(), opts), runFind(t, b.moncko, coll, bD(), opts), bsoncompare.Logical())
+			runChecks(t, b, []Check{findProjProbe(coll, bD(), c.proj, bD(), bsoncompare.Logical())})
 		})
 	}
 }
@@ -1236,7 +1233,7 @@ func TestDiffGroupSetMergeRapid(t *testing.T) {
 		setCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("st", bD(bE("$addToSet", "$v"))))))}), bE("cursor", bD()))
 		runChecks(t, b, []Check{groupSetProbe(setCmd, "st")})
 		mergeCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("mo", bD(bE("$mergeObjects", "$d")))))), byID}), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(mergeCmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1255,24 +1252,27 @@ func fDoc(id int, f any) bson.Raw {
 	return raw
 }
 
-// compareFieldType checks that field f has the wanted BSON type on every document of both backends —
-// the contract-relevant projection for $currentDate, whose value (NOW) is non-deterministic and so is
-// not value-compared (testing.md §5 shape rule).
-func compareFieldType(t *testing.T, b *backends, coll, field string, want bson.Type) {
-	t.Helper()
+// fieldTypeProbe checks that field f has the wanted BSON type on every document of both backends, plus
+// cross-backend doc-count parity — the contract-relevant projection for $currentDate, whose value (NOW)
+// is non-deterministic and so is not value-compared (testing.md §5 shape rule). The count-parity arm
+// guards a backend that drops or duplicates a document, which the per-backend type check alone misses.
+func fieldTypeProbe(coll, field string, want bson.Type) Check {
 	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-	of := runFind(t, b.oracle, coll, bD(), byID)
-	mf := runFind(t, b.moncko, coll, bD(), byID)
-	if len(of.docs) != len(mf.docs) {
-		t.Errorf("doc count differs: oracle=%d moncko=%d", len(of.docs), len(mf.docs))
-		return
-	}
-	for i := range of.docs {
-		ot := of.docs[i].Lookup(field).Type
-		mt := mf.docs[i].Lookup(field).Type
-		if ot != want || mt != want {
-			t.Errorf("doc %d field %q type: oracle=%v moncko=%v want=%v", i, field, ot, mt, want)
-		}
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, bD(), byID) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			if len(oracle.docs) != len(moncko.docs) {
+				t.Errorf("doc count differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+				return
+			}
+			for i := range oracle.docs {
+				ot := oracle.docs[i].Lookup(field).Type
+				mt := moncko.docs[i].Lookup(field).Type
+				if ot != want || mt != want {
+					t.Errorf("doc %d field %q type: oracle=%v moncko=%v want=%v", i, field, ot, mt, want)
+				}
+			}
+		},
 	}
 }
 
@@ -1295,10 +1295,8 @@ func TestDiffCurrentDate(t *testing.T) {
 		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "timestamp")))))), bson.TypeTimestamp},
 	}
 	for _, c := range valid {
-		clearAndSeedColl(t, b, coll, seed)
 		upd := bson.A{bD(bE("q", bD()), bE("u", c.spec), bE("multi", true))}
-		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
-		compareFieldType(t, b, coll, "f", c.want)
+		runSeq(t, b, coll, seed, []Check{updateProbe(coll, upd), fieldTypeProbe(coll, "f", c.want)})
 	}
 
 	for _, bad := range []bson.D{
@@ -1306,9 +1304,8 @@ func TestDiffCurrentDate(t *testing.T) {
 		bD(bE("$currentDate", bD(bE("f", bD(bE("nope", int32(1))))))), // unrecognized option
 		bD(bE("$currentDate", bD(bE("f", int32(5))))),                 // non-bool/object value
 	} {
-		clearAndSeedColl(t, b, coll, seed)
 		upd := bson.A{bD(bE("q", bD()), bE("u", bad), bE("multi", true))}
-		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+		runSeq(t, b, coll, seed, []Check{updateProbe(coll, upd)})
 	}
 }
 
@@ -1470,7 +1467,7 @@ func TestDiffDateTZRapid(t *testing.T) {
 			bD(bE("$project", bD(bE("r", expr)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 }
 
@@ -1594,7 +1591,7 @@ func TestDiffDateFromPartsTZRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$dateFromParts", fields))))))}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 }
 
@@ -1678,7 +1675,7 @@ func TestDiffDateConstNullFold(t *testing.T) {
 	for i, expr := range cases {
 		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 		})
 	}
 }

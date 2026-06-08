@@ -136,6 +136,17 @@ func findHintProbe(coll string, filter, sort bson.D, hint any, spec bsoncompare.
 	}
 }
 
+// findProjProbe is findProbe with a projection attached (a find with both a projection and a total sort —
+// the _id:1 tiebreak, I6). A projection reshapes each result document but never changes which documents
+// match, so the spec comparison is the same as an un-projected find.
+func findProjProbe(coll string, filter, projection, sort bson.D, spec bsoncompare.Spec) Check {
+	o := options.Find().SetProjection(projection).SetSort(withIDTiebreak(sort))
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter, o) },
+		cmp:     findCmp(spec),
+	}
+}
+
 // withIDTiebreak appends a trailing {_id:1} to a sort unless _id is already a sort key (I6).
 func withIDTiebreak(sort bson.D) bson.D {
 	for _, e := range sort {
