@@ -14,7 +14,6 @@ import (
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"pgregory.net/rapid"
 )
 
@@ -267,7 +266,9 @@ func runCreateCommandReplyPayload(t *testing.T, b *backends, row surface.Guarant
 	coll := freshColl()
 	defer dropColl(b, coll)
 	setupCollState(t, b, coll, createCommandReplyCollState(t, payload))
-	compareCreateCommandReply(t, b, payload.label, coll)
+	// create's contract-relevant reply: success/failure + code parity, and on success the full ok-only reply
+	// bytes (ByteExact). The collState setup is bespoke (create/insert), so the probe runs via runChecks.
+	runChecks(t, b, []Check{cmdReplyProbe("d", bD(bE("create", coll)), bsoncompare.ByteExact())})
 }
 
 func createCommandReplyCollState(t *testing.T, payload createCommandReplyPayload) collState {
@@ -282,24 +283,6 @@ func createCommandReplyCollState(t *testing.T, payload createCommandReplyPayload
 	default:
 		t.Fatalf("%s: unknown create command reply case %q", payload.label, payload.evidenceCase)
 		return collAbsent
-	}
-}
-
-// compareCreateCommandReply compares create's contract-relevant reply: success/failure, command error
-// code, and on success the full ok-only reply bytes.
-func compareCreateCommandReply(t *testing.T, b *backends, label, coll string) {
-	t.Helper()
-	o, oc, ook := runCmd(t, b.oracle, bD(bE("create", coll)))
-	m, mc, mok := runCmd(t, b.moncko, bD(bE("create", coll)))
-	if ook != mok || oc != mc {
-		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, ook, oc, mok, mc)
-		return
-	}
-	if !ook {
-		return
-	}
-	if !bytes.Equal(o, m) {
-		t.Errorf("%s reply differs: oracle=%s moncko=%s", label, o.String(), m.String())
 	}
 }
 
@@ -362,7 +345,7 @@ func runLenientCommandOutcomePayload(t *testing.T, b *backends, payload lenientC
 	runSeq(t, b, freshColl(), nil, []Check{lenientProbe("d", payload.cmd)})
 }
 
-func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context, byID *options.FindOptionsBuilder, payload renameCommandReplyPayload) {
+func runRenameCommandReplyPayload(t *testing.T, b *backends, payload renameCommandReplyPayload) {
 	t.Helper()
 	src := freshColl()
 	dst := src
@@ -380,34 +363,17 @@ func runRenameCommandReplyPayload(t *testing.T, b *backends, ctx context.Context
 		insertBoth(t, b, dst, []bson.Raw{vdoc(9, value.Int32(9))})
 	}
 	cmd := bD(bE("renameCollection", "d."+src), bE("to", "d."+dst), bE("dropTarget", payload.state.dropTarget))
-	o, oc, ook := runAdminCommandReply(t, b.oracle, ctx, cmd)
-	m, mc, mok := runAdminCommandReply(t, b.moncko, ctx, cmd)
-	if ook != mok || oc != mc {
-		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", payload.label, ook, oc, mok, mc)
-		return
+	// rename's contract-relevant reply (ByteExact on success), then the post-state of dst — and src, when it
+	// is a distinct namespace — read whole by _id (findProbe's total sort, I6). The setup is asymmetric per
+	// the state matrix, so the mutation+post-state Seq runs via runChecks over the established fixture.
+	steps := []Check{
+		cmdReplyProbe("admin", cmd, bsoncompare.ByteExact()),
+		findProbe(dst, bD(), bD(), bsoncompare.ByteExact()),
 	}
-	if ook && !bytes.Equal(o, m) {
-		t.Errorf("%s reply differs: oracle=%s moncko=%s", payload.label, o.String(), m.String())
-	}
-	compareResults(t, runFind(t, b.oracle, dst, bD(), byID), runFind(t, b.moncko, dst, bD(), byID), bsoncompare.ByteExact())
 	if !payload.state.sameNS {
-		compareResults(t, runFind(t, b.oracle, src, bD(), byID), runFind(t, b.moncko, src, bD(), byID), bsoncompare.ByteExact())
+		steps = append(steps, findProbe(src, bD(), bD(), bsoncompare.ByteExact()))
 	}
-}
-
-func runAdminCommandReply(t failer, c *mongo.Client, ctx context.Context, cmd bson.D) (bson.Raw, int32, bool) {
-	t.Helper()
-	guardOracle(t)
-	res, err := c.Database("admin").RunCommand(ctx, cmd).Raw()
-	if err != nil {
-		var ce mongo.CommandError
-		if errors.As(err, &ce) {
-			return nil, ce.Code, false
-		}
-		fatalOp(t, "admin command", err)
-		return nil, 0, false
-	}
-	return res, 0, true
+	runChecks(t, b, steps)
 }
 
 func runDropDatabaseOutcomePayload(t *testing.T, b *backends, ctx context.Context, row surface.Guarantee, payload dropDatabaseOutcomePayload) {

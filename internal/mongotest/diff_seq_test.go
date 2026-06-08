@@ -314,6 +314,30 @@ func failLoudProbe(db string, cmd bson.D) Check {
 	}
 }
 
+// cmdReply builds a command relation: success/failure + error-code parity (the trust-critical
+// compareCommandFailure projection), and on success the reply DOCUMENT compared by a CLOSED bsoncompare.Spec
+// the caller binds (create/rename pass ByteExact — their full ok-only reply is contract-relevant). The
+// closed spec keeps this on the I1 ladder (no ad-hoc reply comparator).
+func cmdReply(spec bsoncompare.Spec) func(t failer, oracle, moncko cmdOutcome) {
+	return func(t failer, oracle, moncko cmdOutcome) {
+		if compareCommandFailure(t, "command reply", !oracle.ok, oracle.code, !moncko.ok, moncko.code) {
+			return
+		}
+		if !bsoncompare.DocsEqual(oracle.reply, moncko.reply, spec) {
+			t.Errorf("command reply differs (%s): oracle=%s moncko=%s", spec, oracle.reply.String(), moncko.reply.String())
+		}
+	}
+}
+
+// cmdReplyProbe runs cmd on both backends in db and compares success/failure + (on success) the reply by
+// spec (cmdReply).
+func cmdReplyProbe(db string, cmd bson.D, spec bsoncompare.Spec) Check {
+	return move[cmdOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) cmdOutcome { return runCmdOutcome(t, c, db, cmd) },
+		cmp:     cmdReply(spec),
+	}
+}
+
 // ===== Self-tests (oracle-free: synthetic findResults, fake advances, builder structure) =====
 
 // TestSeqMoveThreadsPerBackendState pins I5 + I2: move.check advances EACH backend from ITS OWN seqState
@@ -482,6 +506,15 @@ func TestSeqCmdRelations(t *testing.T) {
 		{"asym/moncko-accepts", compareCmdOracleOKMonckoUnsupported, ok, ok, true},
 		{"asym/moncko-wrong-code", compareCmdOracleOKMonckoUnsupported, ok, fail5, true},
 		{"asym/oracle-rejects", compareCmdOracleOKMonckoUnsupported, fail5, loud, true},
+		// cmdReply: parity, and on success the reply compared by spec (ByteExact here).
+		{"cmdReply/both-ok-equal", cmdReply(bsoncompare.ByteExact()), ok, ok, false},
+		{"cmdReply/both-ok-differ", cmdReply(bsoncompare.ByteExact()), ok, okOther, true}, // both accept but replies differ
+		{"cmdReply/ok-vs-fail", cmdReply(bsoncompare.ByteExact()), ok, fail5, true},
+		{"cmdReply/both-fail-same", cmdReply(bsoncompare.ByteExact()), fail5, fail5, false},
+		// a failed outcome carrying a (synthetic) reply: the failure path MUST skip the reply compare, so two
+		// failures with the same code pass even though their replies differ (drop the early return → this fails).
+		{"cmdReply/both-fail-reply-skipped", cmdReply(bsoncompare.ByteExact()), cmdOutcome{reply: ok.reply, code: 5}, cmdOutcome{reply: okOther.reply, code: 5}, false},
+		{"cmdReply/both-fail-diff", cmdReply(bsoncompare.ByteExact()), fail5, fail73, true},
 	} {
 		rec := &recordingFailer{}
 		c.cmp(rec, c.oracle, c.moncko)

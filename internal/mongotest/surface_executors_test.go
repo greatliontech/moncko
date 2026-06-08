@@ -10,7 +10,6 @@ import (
 	"github.com/greatliontech/moncko/internal/surface"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // surfaceGuaranteesByEvidenceRunner returns the declared guarantee rows bound to one evidence runner, in
@@ -211,8 +210,7 @@ func surfaceExecutors() []surfaceExecutor {
 			payloads: renameCommandReplyPayloadsBySurface(),
 			label:    func(p renameCommandReplyPayload) string { return p.label },
 			run: func(t *testing.T, b *backends, _ any, _ surface.Guarantee, p renameCommandReplyPayload) {
-				byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
-				runRenameCommandReplyPayload(t, b, context.Background(), byID, p)
+				runRenameCommandReplyPayload(t, b, p)
 			},
 		},
 		payloadExecutor[cursorBatchPayload]{
