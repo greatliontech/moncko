@@ -33,10 +33,12 @@ type regionRunGen struct {
 // pinned 1:1 by TestRegionRunGenBijection. It GROWS with regionFamilies as families migrate.
 func regionRunGens() []regionRunGen {
 	return []regionRunGen{
-		{family: "math", label: "exact int-long-double", ndocs: 8, genDoc: genMathDoc, genSpec: genMathSpecExact},
+		{family: "math", label: "exact int-long-double", ndocs: 8, genDoc: genMathNumericDoc, genSpec: genMathSpecExact},
 		{family: "math", label: "exact decimal", ndocs: 8, genDoc: genDecMathDoc, genSpec: genDecMathSpec},
-		{family: "math", label: "transcendental int-long-double", ndocs: 8, genDoc: genMathDoc, genSpec: genMathSpecTranscendental},
-		{family: "math", label: "trig int-long-double", ndocs: 8, genDoc: genTrigDoc, genSpec: genTrigSpec},
+		{family: "math", label: "transcendental int-long-double", ndocs: 8, genDoc: genMathNumericDoc, genSpec: genMathSpecTranscendental},
+		{family: "math", label: "trig int-long-double", ndocs: 8, genDoc: genTrigNumericDoc, genSpec: genTrigSpec},
+		{family: "math", label: "null", ndocs: 6, genDoc: genMathNullDoc, genSpec: genMathSpecAny},
+		{family: "math", label: "non-numeric error", ndocs: 6, genDoc: genMathErrorDoc, genSpec: genMathSpecAny},
 		{family: "arith", label: "decimal byte-exact", ndocs: 8, genDoc: genDecArithDoc, genSpec: genDecArithSpec},
 		{family: "typeOp", label: "any type", ndocs: 6, genDoc: genTypeOpDoc, genSpec: genTypeOpSpec},
 		{family: "bitwise", label: "int/long", ndocs: 6, genDoc: genBitwiseDoc, genSpec: genBitwiseSpec},
@@ -127,21 +129,25 @@ func TestDiffRegions(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s/%s: region %q not declared in %s partition", fam.name, run.label, run.region, run.atom)
 				}
-				spec := compareSpecForRegion(t, region)
-				// Build the Trial once per run, then property-test it. An independent family (class i) lowers
-				// genDoc/genSpec through projectTrial — reproducing this driver's prior inline body byte-for-
-				// byte (same draws/command/compare; clearColl issues no rapid draw, so runSeq running it after
-				// the pure corpus/spec draws commutes). A coupled/multi-arm family (class ii) supplies its own
-				// Trial (g.trial), where corpus and probes are drawn together (differential-core.md §6).
+				// Build the Trial once per run, then property-test it. The per-outcome ERROR region (its runner
+				// is exprEvalError) lowers through projectErrorTrial — both backends must REJECT the projection
+				// with the same eval code, so it asserts failure parity, not a document compare (and skips
+				// compareSpecForRegion, which has no spec for an errorCode region). An independent family (class
+				// i) lowers genDoc/genSpec through projectTrial — reproducing this driver's prior inline body
+				// byte-for-byte. A coupled/multi-arm family (class ii) supplies its own Trial (g.trial), corpus
+				// and probes drawn together (differential-core.md §6).
+				ndocs := g.ndocs
+				if ndocs == 0 {
+					ndocs = 8
+				}
 				var trial Trial
-				if g.trial != nil {
-					trial = g.trial(spec)
-				} else {
-					ndocs := g.ndocs
-					if ndocs == 0 {
-						ndocs = 8
-					}
-					trial = projectTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec, spec)
+				switch {
+				case region.Runner == surface.EvidenceExprEvalError:
+					trial = projectErrorTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec)
+				case g.trial != nil:
+					trial = g.trial(compareSpecForRegion(t, region))
+				default:
+					trial = projectTrial(ndocs, g.emptyOK, g.genDoc, g.genSpec, compareSpecForRegion(t, region))
 				}
 				t.Run(run.label, func(t *testing.T) {
 					rapid.Check(t, func(t *rapid.T) {

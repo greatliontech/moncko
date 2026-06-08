@@ -48,6 +48,11 @@ func regionFamilies() []regionFamilySpec {
 				{label: "exact decimal", atom: "$abs", region: "decimal", ops: exprExactMathOps},
 				{label: "transcendental int-long-double", atom: "$exp", region: "int/long/double", ops: exprTranscendentalOps},
 				{label: "trig int-long-double", atom: "$sin", region: "int/long/double", ops: exprTrigOps},
+				// The per-outcome null + error regions are identical across the exact/transcendental/trig
+				// partitions (a null/missing operand → null result; a non-numeric operand → eval error), so one
+				// run each covers every math atom (docs/design/surface.md §3.1, region-outcome-split).
+				{label: "null", atom: "$abs", region: "null", ops: exprAllMathOps},
+				{label: "non-numeric error", atom: "$abs", region: "non-numeric error", ops: exprAllMathOps},
 			},
 		},
 		{
@@ -349,12 +354,19 @@ func TestRegionPartitionsCover(t *testing.T) {
 	}
 }
 
-// TestRegionsCoverDeclaredParityRows pins the §11.5 inversion both ways across every registered family: every
-// (op, region) a run names is a declared exprParity row, covered by exactly one run; and every declared
-// exprParity row whose atom is owned by some registered family's partition is covered by some run. A parity row
-// no run drives — or a run naming a non-existent/non-parity row, or two runs claiming one row — fails here. The
-// generic collapse of the per-family TestXRegionsCoverDeclaredParityRows clones.
-func TestRegionsCoverDeclaredParityRows(t *testing.T) {
+// isRegionRunner reports whether a runner is driven by a region-run in regionFamilies — the per-outcome region
+// runners: exprParity (success + null-result) and exprEvalError (error). Other runners (failLoud for the
+// decimal-deferred math regions, the payload runners) are covered by their own evidence paths, not region runs.
+func isRegionRunner(r surface.EvidenceRunner) bool {
+	return r == surface.EvidenceExprParity || r == surface.EvidenceExprEvalError
+}
+
+// TestRegionsCoverDeclaredRegionRows pins the §11.5 inversion both ways across every registered family: every
+// (op, region) a run names is a declared region row (an exprParity success/null or an exprEvalError), covered
+// by exactly one run; and every declared region row whose atom is owned by some registered family's partition
+// is covered by some run. A region row no run drives — or a run naming a non-existent/non-region row, or two
+// runs claiming one row — fails here. The generic collapse of the per-family *RegionsCoverDeclared* clones.
+func TestRegionsCoverDeclaredRegionRows(t *testing.T) {
 	declared := map[string]surface.Guarantee{}
 	for _, row := range allSurfaceGuarantees() {
 		declared[row.Key()] = row
@@ -366,8 +378,8 @@ func TestRegionsCoverDeclaredParityRows(t *testing.T) {
 			for _, op := range run.ops {
 				key := evidenceKey(surface.FamilyExpr, op, run.region)
 				row, ok := declared[key]
-				if !ok || row.Evidence.Runner != surface.EvidenceExprParity {
-					t.Fatalf("%s: run names undeclared/non-parity row %q", by, key)
+				if !ok || !isRegionRunner(row.Evidence.Runner) {
+					t.Fatalf("%s: run names undeclared/non-region row %q", by, key)
 				}
 				if prev := covered[key]; prev != "" {
 					t.Fatalf("row %s driven by both %q and %q", describeSurface(row), prev, by)
@@ -383,11 +395,11 @@ func TestRegionsCoverDeclaredParityRows(t *testing.T) {
 		}
 	}
 	for _, row := range allSurfaceGuarantees() {
-		if row.Evidence.Runner != surface.EvidenceExprParity || !owned[row.Atom.Name] {
+		if !isRegionRunner(row.Evidence.Runner) || !owned[row.Atom.Name] {
 			continue
 		}
 		if covered[row.Key()] == "" {
-			t.Fatalf("%s: parity row driven by no region run", describeSurface(row))
+			t.Fatalf("%s: region row driven by no region run", describeSurface(row))
 		}
 	}
 }

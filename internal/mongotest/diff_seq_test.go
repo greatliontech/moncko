@@ -182,6 +182,25 @@ func projectTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, 
 	}
 }
 
+// projectErrorTrial is the per-outcome ERROR region's lowering (docs/design/surface.md §3.1): seed n corpus
+// docs whose operand is of a kind the atom rejects (genDoc), then one aggregate [$sort, $project] (genSpec)
+// that both backends must REJECT with the same eval-time error code (aggBothFailProbe). The error twin of
+// projectTrial — no compare spec, since an error region asserts failure parity, not a document compare.
+func projectErrorTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, genSpec func(*rapid.T) bson.D) Trial {
+	return func(t *rapid.T, coll string) ([]bson.Raw, []Check) {
+		lo := 1
+		if emptyOK {
+			lo = 0
+		}
+		n := rapid.IntRange(lo, ndocs).Draw(t, "ndocs")
+		corpus := make([]bson.Raw, n)
+		for i := range corpus {
+			corpus[i] = genDoc(t, i)
+		}
+		return corpus, []Check{aggBothFailProbe(coll, projectPipeline(genSpec(t)))}
+	}
+}
+
 // parseError is the findResult relation for a parse-error differential: it composes the trust-critical
 // cross-backend relation (compareResults/ByteExact — failed-parity + code agreement; a parse failure carries
 // no result docs) with the per-backend ground truth that BOTH backends REJECT the pipeline with the specific
@@ -211,6 +230,30 @@ func aggParseErrorProbe(coll string, pipeline bson.A, expected int32) Check {
 	return move[findResult]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
 		cmp:     parseError(expected),
+	}
+}
+
+// bothFail is the findResult relation for an eval-error region (docs/design/surface.md §3.1): both backends
+// must REJECT, and with the SAME error code — the data-dependent twin of parseError, pinning NO fixed code (the
+// eval error code depends on the operand the atom rejects). The per-backend "must fail" arm rules out both
+// backends silently succeeding (which cross-backend parity alone would pass — both returning the same docs);
+// compareResults supplies the failed-parity + code agreement.
+func bothFail(t failer, oracle, moncko findResult) {
+	if !oracle.failed || !moncko.failed {
+		t.Fatalf("expected both backends to reject: oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
+			oracle.failed, oracle.code, moncko.failed, moncko.code)
+		return
+	}
+	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+}
+
+// aggBothFailProbe runs an aggregate pipeline on both backends and asserts both reject it with the same
+// data-dependent error code (bothFail) — the per-outcome error region's run in TestDiffRegions.
+func aggBothFailProbe(coll string, pipeline bson.A) Check {
+	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     bothFail,
 	}
 }
 
@@ -799,6 +842,34 @@ func TestSeqParseError(t *testing.T) {
 	} {
 		rec := &recordingFailer{}
 		cmp(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+}
+
+// TestSeqBothFail pins the bothFail relation (the per-outcome error region's run, docs/design/surface.md §3.1):
+// BOTH backends must REJECT, with equal error codes. The both-succeed row is the load-bearing one — the
+// per-backend "must fail" guard rules out an error region passing vacuously when both backends silently succeed
+// (which cross-backend code parity alone would pass). It is the data-dependent twin of parseError, without the
+// fixed-code arm. Oracle-free; this is the discriminating net behind aggBothFailProbe/findBothFailProbe.
+func TestSeqBothFail(t *testing.T) {
+	failA := findResult{failed: true, code: 40066}
+	failB := findResult{failed: true, code: 99}
+	success := findResult{docs: []bson.Raw{docWithID(1, bE("a", int32(1)))}}
+	for _, c := range []struct {
+		name           string
+		oracle, moncko findResult
+		wantFail       bool
+	}{
+		{"both-fail-same-code", failA, failA, false},
+		{"both-fail-different-code", failA, failB, true}, // both rejected, codes differ (compareResults arm)
+		{"both-succeed", success, success, true},         // parity holds, but an error was required (guard arm)
+		{"oracle-succeeds", success, failA, true},
+		{"moncko-succeeds", failA, success, true},
+	} {
+		rec := &recordingFailer{}
+		bothFail(rec, c.oracle, c.moncko)
 		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
 			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
 		}

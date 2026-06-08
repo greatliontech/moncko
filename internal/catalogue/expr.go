@@ -139,43 +139,74 @@ func exprDecls() []surface.AtomDecl {
 	return decls
 }
 
-// numericKinds are the kinds the math "int/long/double" region claims (docs/design/surface.md §3.1). It
-// includes nullish and other (non-numeric) because that region's generator roams them and the differential's
-// compareResults realizes the per-outcome guarantee under the region's success compare — null/missing → a
-// null result, non-numeric → a matching eval error code. The region NAME reflects its parity-success kinds;
-// the decimal region is the byte-exact strong layer alongside it. (A finer split into distinct null-result
-// and error regions — the latter on an exprEvalError runner — is a possible refinement; see the §11.5 notes
-// in docs/issues/surface-registry-transition.md.)
+// numericKinds is the LUMPED success claim still used by the families whose per-outcome split has not yet
+// landed (bitwise, arrayOp, setOp, …): int/long/double plus nullish and other, where that region's generator
+// roams them and compareResults realizes the per-outcome guarantee under the success compare — null/missing →
+// a null result, non-numeric → a matching eval error code. It is the §3.1 under-declaration the per-outcome
+// split removes (region-outcome-split): math has migrated to the honest split below (intLongDoubleKinds +
+// nullResultRegion + exprEvalErrorRegion); the remaining families follow.
 var numericKinds = []surface.OperandKind{
 	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
 	surface.OperandNullish, surface.OperandOther,
 }
 var decimalKinds = []surface.OperandKind{surface.OperandDecimal}
 
+// intLongDoubleKinds are the three non-decimal numeric kinds — a math success region's HONEST claim once the
+// null and error outcomes are split into their own regions (docs/design/surface.md §3.1: Kinds are exactly
+// the inputs on which the strength holds).
+var intLongDoubleKinds = []surface.OperandKind{surface.OperandInt, surface.OperandLong, surface.OperandDouble}
+
+// nullishKinds / nonNumericKinds are the input sets of the per-outcome "null" and "non-numeric error" regions
+// a §3.1-honest math partition splits off its success region: a null/missing operand yields a null result
+// (byte-exact parity), a non-numeric operand raises an eval-time error (compared by error code).
+var nullishKinds = []surface.OperandKind{surface.OperandNullish}
+var nonNumericKinds = []surface.OperandKind{surface.OperandOther}
+
 func exprParityRegion(name string, kinds []surface.OperandKind, cmp surface.Compare) surface.Region {
 	return surface.Region{Name: name, Kinds: kinds, Runner: surface.EvidenceExprParity, Compare: cmp, Placement: surface.PlacementEvalTime}
 }
 
+// nullResultRegion is the per-outcome "null" region (docs/design/surface.md §3.1): on a null/missing operand
+// the atom returns null, compared byte-exact (both backends produce the same null) — an exprParity region over
+// the nullish kind, split out of the success region so the success region claims only the kinds it succeeds on.
+func nullResultRegion() surface.Region {
+	return exprParityRegion("null", nullishKinds, surface.CompareByteExact)
+}
+
+// exprEvalErrorRegion is the per-outcome error region (docs/design/surface.md §3.1): on the claimed kinds the
+// atom raises an eval-time error and both backends are compared by error code. Strength-distinct from a parity
+// region (errorCode is not a parity compare), so it must be kind-disjoint from the success regions — which is
+// exactly the §3.1-honest shape Partition.Consistent enforces.
+func exprEvalErrorRegion(name string, kinds []surface.OperandKind) surface.Region {
+	return surface.Region{Name: name, Kinds: kinds, Runner: surface.EvidenceExprEvalError,
+		Compare: surface.CompareErrorCode, Placement: surface.PlacementEvalTime}
+}
+
 // exactMathPartition is the input-space partition for the exact unary math operators ($abs/$ceil/$floor/
-// $sqrt): logical-exact on int/long/double (the result may be int or double), byte-exact on decimal
-// (docs/design/surface.md §3.1). The non-numeric (error) and null/missing regions are not yet declared —
-// they land when the per-region generators widen to those kinds (the §11.5 widening pass).
+// $sqrt), a §3.1-honest per-outcome cover: logical-exact on int/long/double (the result may be int or double),
+// byte-exact on decimal, a null result on null/missing, and an eval-time error on a non-numeric operand. Each
+// region's Kinds are exactly the inputs on which its strength holds (docs/design/surface.md §3.1).
 func exactMathPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long/double", numericKinds, surface.CompareLogicalOrdered),
+		exprParityRegion("int/long/double", intLongDoubleKinds, surface.CompareLogicalOrdered),
 		exprParityRegion("decimal", decimalKinds, surface.CompareByteExact),
+		nullResultRegion(),
+		exprEvalErrorRegion("non-numeric error", nonNumericKinds),
 	}}
 }
 
 // transcendentalPartition is the partition for the transcendental unary math operators ($exp/$ln/$log10/
 // $log/$pow) and trig: bounded-approx (libm low-bit divergence) on int/long/double; decimal stays fail-loud
-// because ericlagergren is 1 ULP off mongod's Intel-BID (docs/issues/decimal-math-ops.md).
+// because ericlagergren is 1 ULP off mongod's Intel-BID (docs/issues/decimal-math-ops.md); a null result on
+// null/missing; an eval-time error on a non-numeric operand (the §3.1 per-outcome split, same as exact).
 func transcendentalPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long/double", numericKinds, surface.CompareBoundedDoubleApprox),
+		exprParityRegion("int/long/double", intLongDoubleKinds, surface.CompareBoundedDoubleApprox),
 		{Name: "decimal", Kinds: decimalKinds, Runner: surface.EvidenceFailLoud,
 			Compare: surface.CompareOracleOKMonckoUnsupported, Placement: surface.PlacementEvalTime,
 			Issue: "docs/issues/decimal-math-ops.md"},
+		nullResultRegion(),
+		exprEvalErrorRegion("non-numeric error", nonNumericKinds),
 	}}
 }
 

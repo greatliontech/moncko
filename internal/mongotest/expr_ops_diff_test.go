@@ -178,32 +178,6 @@ func genMathNum(t *rapid.T) value.Value {
 	}
 }
 
-// genMathField draws a math-corpus field: numeric, null, missing, or a non-numeric string (→ 28765).
-func genMathField(t *rapid.T, label string) (value.Value, bool) {
-	switch rapid.IntRange(0, 7).Draw(t, label) {
-	case 0:
-		return nil, false // missing
-	case 1:
-		return value.Null{}, true
-	case 2:
-		return value.Str(rapid.SampledFrom([]string{"x", "5"}).Draw(t, label+"s")), true // non-numeric
-	default:
-		return genMathNum(t), true
-	}
-}
-
-func genMathDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	if v, ok := genMathField(t, "n"); ok {
-		d.Set("n", v)
-	}
-	if v, ok := genMathField(t, "m"); ok {
-		d.Set("m", v)
-	}
-	return mustRawDoc(d)
-}
-
 // genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
 // (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with bsoncompare.Logical().
 func genMathSpecExact(t *rapid.T) bson.D {
@@ -226,46 +200,11 @@ func genMathSpecTranscendental(t *rapid.T) bson.D {
 }
 
 // The transcendental ($exp/$ln/$log10/$log/$pow) and exact ($abs/$ceil/$floor/$sqrt) math differentials are
-// driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5); the generators
-// below (genMathDoc / genMathSpecExact / genMathSpecTranscendental) are their bound operand+spec generators.
+// driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5); genMathSpecExact /
+// genMathSpecTranscendental are their bound spec generators (the per-region operand docs — genMathNumericDoc /
+// genMathNullDoc / genMathErrorDoc — live in expr_math_regions_diff_test.go alongside the trig/decimal ones).
 
 // --- trigonometric operators differential ---
-
-// genTrigField draws a trig-corpus field. Doubles are CURATED (domain boundaries ±1/1, ±Inf, NaN, -0,
-// and a few moderate values) rather than arbitrary: arbitrary large doubles diverge between libm and
-// Go math via argument reduction (sin/cos) or near asymptotes (tan), which is not a correctness gap.
-// Decimal is excluded (decimal-math-ops.md). null/missing/non-numeric exercise the null and 28765 paths.
-func genTrigField(t *rapid.T, label string) (value.Value, bool) {
-	switch rapid.IntRange(0, 6).Draw(t, label) {
-	case 0:
-		return nil, false // missing
-	case 1:
-		return value.Null{}, true
-	case 2:
-		return value.Str("x"), true // non-numeric → 28765
-	case 3:
-		return value.Double(rapid.SampledFrom([]float64{
-			math.Inf(1), math.Inf(-1), math.NaN(), math.Copysign(0, -1),
-			-2.5, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2.5, 10,
-		}).Draw(t, label+"d")), true
-	case 4:
-		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, label+"i"))), true
-	default:
-		return value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, label+"l"))), true
-	}
-}
-
-func genTrigDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	if v, ok := genTrigField(t, "n"); ok {
-		d.Set("n", v)
-	}
-	if v, ok := genTrigField(t, "m"); ok {
-		d.Set("m", v)
-	}
-	return mustRawDoc(d)
-}
 
 func genTrigSpec(t *rapid.T) bson.D {
 	if rapid.IntRange(0, 9).Draw(t, "isatan2") == 0 {
@@ -276,7 +215,8 @@ func genTrigSpec(t *rapid.T) bson.D {
 }
 
 // The trig differential is driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5); genTrigDoc / genTrigSpec are its bound operand+spec generators.
+// §11.5); genTrigSpec is its bound spec generator (the operand docs are genTrigNumericDoc — curated numeric —
+// plus the shared genMathNullDoc / genMathErrorDoc, in expr_math_regions_diff_test.go).
 
 // --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
 

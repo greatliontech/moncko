@@ -308,6 +308,10 @@ var exprTrigOps = []string{
 }
 var exprUnaryTrigOps = exprOpsExcept(exprTrigOps, "$atan2")
 
+// exprAllMathOps is every unary/binary math atom (exact + transcendental + trig) — the operator set whose
+// per-outcome "null" and "non-numeric error" regions are identical, so one region-run each covers them all.
+var exprAllMathOps = append(append(append([]string{}, exprExactMathOps...), exprTranscendentalOps...), exprTrigOps...)
+
 func exprOpsExcept(ops []string, excluded string) []string {
 	out := make([]string, 0, len(ops))
 	for _, op := range ops {

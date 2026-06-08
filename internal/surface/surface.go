@@ -150,6 +150,7 @@ const (
 	EvidenceMetaParseError        EvidenceRunner = "metaParseError"
 	EvidenceRenameCommandReply    EvidenceRunner = "renameCommandReply"
 	EvidenceExprParity            EvidenceRunner = "exprParity"
+	EvidenceExprEvalError         EvidenceRunner = "exprEvalError"
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
 	EvidenceQueryTree             EvidenceRunner = "queryTree"
@@ -448,6 +449,17 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Expectation: ExpectationParity,
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareByteExact, CompareLogicalOrdered, CompareBoundedDoubleApprox},
+		Placement:   []Placement{PlacementEvalTime},
+	},
+	// EvidenceExprEvalError is the per-outcome ERROR region's runner (docs/design/surface.md §3.1): on the
+	// kinds an expr atom rejects (a non-numeric operand to a math op), both backends raise an eval-time error
+	// and the differential compares the MongoDB error code. It is the error twin of EvidenceExprParity, used
+	// by the error region a §3.1-honest partition splits off its success region (region-outcome-split).
+	EvidenceExprEvalError: {
+		Name:        EvidenceExprEvalError,
+		Expectation: ExpectationError,
+		Oracle:      OracleStandaloneRejects,
+		Compare:     []Compare{CompareErrorCode},
 		Placement:   []Placement{PlacementEvalTime},
 	},
 	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/

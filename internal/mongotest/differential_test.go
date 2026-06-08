@@ -677,14 +677,7 @@ func genInvalidExpr(t *rapid.T) bson.D {
 func findBothFailProbe(coll string, filter bson.D) Check {
 	return move[findResult]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter) },
-		cmp: func(t failer, oracle, moncko findResult) {
-			if !oracle.failed || !moncko.failed {
-				t.Fatalf("expected both backends to fail: filter=%v oracle failed=%v(code=%d) moncko failed=%v(code=%d)",
-					filter, oracle.failed, oracle.code, moncko.failed, moncko.code)
-				return
-			}
-			compareResults(t, oracle, moncko, bsoncompare.ByteExact())
-		},
+		cmp:     bothFail,
 	}
 }
 
