@@ -126,10 +126,28 @@ framing assumed — looking closely, each non-math family carries real structure
   `regionFieldDoc`-derived genDocs + `kindRegionRuns` entries — NO spine change. Also fixed
   `operandKind(value.Missing)→OperandNullish` (was `OperandOther`; honours the "null or a missing field"
   definition) so the null region's source can emit a dropped (missing) field. **Remaining:** roll the spine
-  family-by-family across the other ~24 kind families (each a thin slice: lift sources → derive genDocs →
-  register → honesty covers). A family with structurally-distinct operand positions takes the value-level
-  (full-tuple) path instead of the symmetric operand path — the two-registry split already expresses that fork.
-- **`roundTrunc`, `$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
+  family-by-family across the other kind families.
+- **generator⊆Domain — extended to VALUE-LEVEL splits (ts pilot) — LANDED** (`test(mongotest): split the ts
+  family into honest value-level regions`): the FIRST per-outcome split of a *lumped* family using a value-level
+  `ClassifierToken`. `ts` ($tsSecond/$tsIncrement) splits its dishonest single "timestamp" region into three —
+  `timestamp` (ClassifierToken `isTimestamp`, byteExact) / `null` ({nullish}) / `non-timestamp error`
+  (ClassifierToken `tsError` = ¬isTimestamp ∧ ¬nullish, errorCode) — disjoint by construction, each
+  generator⊆Domain enforced. **Reusable value-level mechanism (the pattern for string/date/object):** catalogue
+  `exprClassifierParityRegion`/`exprClassifierErrorRegion` helpers; `classifierPred` closures mirroring prod;
+  the honesty registry generalized `kindRegionRun → singleOperandRun` (now admits a ClassifierToken Domain —
+  `regionFieldDoc`+`regionPred` already handle it; the real fork is single-operand (doc field) vs tuple (spec
+  constants), not kind vs value-level). **Insight (derisked from the prod impl):** atoms within a "family" can
+  disagree on null handling — `$concat` returns null on nullish but `$strLen` ERRORS on it; so the lumped string
+  partition (shared by `$concat`/`$strLen`/`$substr*`) must be split into per-atom partitions, not one. Most
+  remaining lumped families (string/array/object/date) need this value-level closure split (success is a type
+  *within* OperandOther), so they are substantive slices, not thin kind adds. The cheap symmetric kind families
+  (math, bitwise) are done.
+- **`roundTrunc`** — its "numeric" region currently flakes the gate via a pre-existing double-precision ULP
+  divergence (`docs/issues/roundtrunc-double-precision.md`); its split must declare the double success
+  `boundedDoubleApprox` (or curate the double generator), alongside the value-operand kind-split
+  (numeric→success / nullish→null / other→51081) and the `Pos`-1 precision `ClassifierToken` boundary
+  (51082/51083/16004). Doing roundTrunc next would also un-flake the gate for the rest of the rollout.
+- **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
   kind-split (numeric→success / nullish→null / other→51081); its precision is a `Pos`-1 value boundary
