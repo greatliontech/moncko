@@ -45,6 +45,17 @@ framing assumed — looking closely, each non-math family carries real structure
   `$trunc` only; the broader arity sweep across the other fixed-arity expr atoms rides the per-family R2b+
   passes (NOT a §3.2 totality gap — every such atom already carries its region row; the parse-error row is
   *additional* attribution).
+- **R2b(bitwise)** (`refactor(catalogue): split the bitwise family into per-outcome regions ...`): the
+  bitwise family ($bitAnd/$bitOr/$bitXor/$bitNot) split into three honest regions — `int/long` {int,long}
+  byteExact, `null` {nullish}, `non-integer error` {double,other} (the double-in-error wrinkle). Generators
+  rewritten to homogeneous-outcome doc+spec pairs (success multi-operand; null/error single-operand, like the
+  math $n runs); the error run preserves the optimize-time constant-merge TypeMismatch path. Old mixed
+  generators removed. **DISCOVERY (shapes the structural slice):** expr arity codes SPLIT by mongod's
+  arity-shape — **ranged** arity is `CodeRangedArity` 28667 ($round/$trunc/$range, `rangedArityErr`); **fixed**
+  arity is `CodeExprArity` 16020 ($bitNot/$pow/$log/$atan2 and the exactly-N ops, `arityErr`). So the R2a
+  `EvidenceCaseExprArity→28667` mapping is RANGED-only; the structural slice needs a second case
+  (`EvidenceCaseExprFixedArity→16020`) and should rename the R2a case to `EvidenceCaseExprRangedArity` for a
+  1:1 case→code naming (clean break, pre-v1, one-commit-old symbol).
 
 **Settled DECISIONS (do not re-litigate):**
 
@@ -66,11 +77,18 @@ framing assumed — looking closely, each non-math family carries real structure
 - **R2a — expr structural-parse-error foundation. — LANDED** (see the R2a entry under "Landed" above): the
   `exprParseError` runner + `EvidenceCaseExprArity` case + the `$round`/`$trunc` arity rows. The mechanism R2b+
   extends; remaining structural malformations (range arity, etc.) land as more `exprParseError` rows/cases.
-- **R2b+ — kind-splits of `bitwise`, `range`, `roundTrunc`.** success / `{nullish}` null / error-by-kind, +
-  move each family's structural errors onto R2a rows. **Per-family wrinkles:** bitwise & range put **double in
-  the *error* region** (`{double,other}` — they reject doubles, TypeMismatch 14); both are **multi-operand**
-  (`$bitAnd:[a,b,c]`, `$range:[start,end,step]`), so per-run generators must emit homogeneous-outcome operand
-  *sets*. roundTrunc is single-`$n` but bundles arity + precision-arg structural errors (→ R2a rows).
+- **R2b+ — kind-splits of `bitwise` (LANDED), `range`, `roundTrunc`.** success / `{nullish}` null /
+  error-by-kind. **bitwise LANDED** (see the R2b(bitwise) entry above). **range** is next, the closest mirror
+  of bitwise — multi-operand (`$range:[start,end,step]`), rejects double (TypeMismatch 14 → error region),
+  per-run generators emit homogeneous-outcome operand *sets*. **roundTrunc** is single-`$n` (success
+  {int,long,double,decimal}-ish / null / non-numeric error 51081); its precision-arg errors (51082/51083/16004)
+  are EVAL-time on the SECOND operand — the multi-operand-kind subtlety to resolve when it lands (a fork: model
+  the precision operand's kind axis, or treat it via widening). Its arity row already landed in R2a.
+- **structural-arity slice — move the remaining arity errors onto `exprParseError` rows.** Generalize the R2a
+  arity case per the R2b(bitwise) DISCOVERY: rename `EvidenceCaseExprArity`→`EvidenceCaseExprRangedArity` (28667),
+  add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
+  (ranged, 28667), the fixed-arity math binaries ($pow/$log/$atan2, 16020), etc. Each row + a fixture; the
+  mechanism is R2a's.
 - **`arith` — decision-slice.** Its partition is DELIBERATELY PARTIAL: only the byteExact `{decimal,int,long}`
   region is declared; the full double/null/error parity lives in a SEPARATE `TestDiffArithmeticRapid`, not
   regions (catalogue `arithKinds` comment). §3.1-totality needs a **double region**, but double⊕decimal
