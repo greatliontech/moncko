@@ -67,25 +67,44 @@ framing assumed — looking closely, each non-math family carries real structure
    are different guarantee axes and must not both be "regions". `Classifier` is NOT used for structural errors.
 2. **RETIRED — superseded by the Domain predicate algebra** (`docs/design/domain-algebra.md`). The original
    open question ("refine `OperandKind` *vs* add a `Classifier`" for within-`other` value boundaries) is moot:
-   the algebra unifies kind-refinement and classifiers as `KindAt ∧ ValueAt` (a region's `Domain` is a
-   predicate over the argument tuple — kind tests *and* parameterized value-predicate leaves, positionally
-   selected). Value-level boundaries (`$range`/`$round`-precision integrality, `$toUUID` validity) and
-   positional asymmetry (which `$range`/`$arrayElemAt` forced) are first-class in that model, not escape
-   hatches. This was the root fix the per-family splits kept bolting around; the algebra lands as its own
-   foundation slice then the value-level families migrate onto it.
+   a region's `Domain` is a **predicate over the argument tuple**, so value-level boundaries
+   (`$range`/`$round`-precision integrality, `$toUUID` validity) and positional asymmetry are first-class, not
+   escape hatches. **ENCODING (settled — see `domain-algebra.md` §0):** a first attempt encoded the predicate as
+   a data-AST on the spine (`KindAt`/`ValueAt`/`And`/`Selector` + a `satisfies` evaluator + a static
+   structural-overlap engine) — it was *more complex than the production eval and needed its own test*, and was
+   **reverted** (`c2a8952`). The landed encoding is a **test-side closure**: the spine keeps the simple
+   `KindSet | ClassifierToken | Wildcard` data; a region's predicate is `regionPred(r) func([]value.Value) bool`
+   (a `KindSet`→kind check, a `ClassifierToken`→a value-level closure mirroring prod, `Wildcard`→true); and
+   consistency/coverage are **dynamic property tests** over those closures (`CompareImplies` = the strength
+   order; static `Partition.Consistent`/`mightOverlap` deleted). Landed: `refactor: consistency/coverage as
+   dynamic property tests over per-region closures` (`22a85de`).
 
 **Corrected remaining plan:**
 
 - **R2a — expr structural-parse-error foundation. — LANDED** (see the R2a entry under "Landed" above): the
   `exprParseError` runner + `EvidenceCaseExprArity` case + the `$round`/`$trunc` arity rows. The mechanism R2b+
   extends; remaining structural malformations (range arity, etc.) land as more `exprParseError` rows/cases.
-- **R2b+ — kind-splits of `bitwise` (LANDED), `range`, `roundTrunc`.** success / `{nullish}` null /
-  error-by-kind. **bitwise LANDED** (see the R2b(bitwise) entry above). **range** is next, the closest mirror
-  of bitwise — multi-operand (`$range:[start,end,step]`), rejects double (TypeMismatch 14 → error region),
-  per-run generators emit homogeneous-outcome operand *sets*. **roundTrunc** is single-`$n` (success
-  {int,long,double,decimal}-ish / null / non-numeric error 51081); its precision-arg errors (51082/51083/16004)
-  are EVAL-time on the SECOND operand — the multi-operand-kind subtlety to resolve when it lands (a fork: model
-  the precision operand's kind axis, or treat it via widening). Its arity row already landed in R2a.
+- **`$range` — NEXT (the Domain-algebra payoff; the closure encoding is landed and ready).** DERISKED against
+  the live oracle (moncko agrees with mongod on every case): `$range` is **irreducibly value-level** — NO clean
+  success kind (`step=0` errors even an all-int tuple; `long`/`double` are value-split). Behaviour (the
+  catalogue comment is WRONG — it says nullish→null): nullish→**ERROR** (34443 start / 34445 end NonNumeric);
+  non-numeric→34443; integral double `3.0`→**success**; non-integral `1.5` / huge `long`→**error** (34444
+  NonInt); `step=0`→**error** (34449 StepZero); `2.5` step→34448. Codes are position-specific. **Model:** two
+  complementary `ClassifierToken` regions — `valid` (`EvidenceExprParity`/byteExact, `ClassifierToken("rangeValid")`)
+  and `invalid` (`EvidenceExprEvalError`/errorCode, `ClassifierToken("rangeInvalid") = ¬rangeValid`); bind both
+  in `classifierPred` to closures mirroring `internal/expr/array.go` `rangeInt` (numeric ∧ `value.Integral32` ∧
+  step≠0). Disjoint by construction → dynamic consistency trivially passes, yet the value-level guarantee is
+  **declared**. Two runs (valid→byteExact, invalid→both-reject) + a **mixed agreement run** (the order-dependent
+  multi-operand space, regions ⊥ agreement, like bitwise). Replaces the old single lumped "int/long" range
+  region + its generators (`genRangeDoc`/`genRangeSpec`/`genRangeField`/`genRangeArg`).
+- **`roundTrunc`, `$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
+  (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
+  and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
+  kind-split (numeric→success / nullish→null / other→51081); its precision is a `Pos`-1 value boundary
+  (51082/51083/16004) — a `ClassifierToken` closure.
+- **generator⊆Domain honesty check (the payoff the closures ENABLE).** A meta-test asserting each region-run's
+  generator emits only inputs its `regionPred` accepts — moves §3.1 honesty from convention to enforced. Trivial
+  now that `regionPred` exists; land it alongside `$range` or just after.
 - **structural-arity slice — move the remaining arity errors onto `exprParseError` rows.** Generalize the R2a
   arity case per the R2b(bitwise) DISCOVERY: rename `EvidenceCaseExprArity`→`EvidenceCaseExprRangedArity` (28667),
   add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
