@@ -3,7 +3,6 @@
 package mongotest
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -294,8 +293,13 @@ func runDropCommandReplyPayload(t *testing.T, b *backends, row surface.Guarantee
 	coll := freshColl()
 	defer dropColl(b, coll)
 	setupCollState(t, b, coll, dropCommandReplyCollState(t, payload))
-	compareDropCommandReply(t, b, payload.label, coll)
-	compareResults(t, runFind(t, b.oracle, coll, bson.D{}), runFind(t, b.moncko, coll, bson.D{}), bsoncompare.ByteExact())
+	// drop's declared CompareByteExact: success/failure + code parity, and on success the FULL reply by
+	// ByteExact — conformance confirms {nIndexesWas, ns, ok} is byte-stable, so this strengthens the old
+	// ns+nIndexesWas subset up to drop's declared contract — then the empty post-state read whole by _id.
+	runChecks(t, b, []Check{
+		cmdReplyProbe("d", bD(bE("drop", coll)), bsoncompare.ByteExact()),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+	})
 }
 
 func dropCommandReplyCollState(t *testing.T, payload dropCommandReplyPayload) collState {
@@ -310,29 +314,6 @@ func dropCommandReplyCollState(t *testing.T, payload dropCommandReplyPayload) co
 	default:
 		t.Fatalf("%s: unknown drop command reply case %q", payload.label, payload.evidenceCase)
 		return collAbsent
-	}
-}
-
-// compareDropCommandReply compares drop's contract-relevant reply fields: success/failure, command
-// error code, and on success the ns and nIndexesWas fields with exact BSON type/value.
-func compareDropCommandReply(t *testing.T, b *backends, label, coll string) {
-	t.Helper()
-	o, oc, ook := runCmd(t, b.oracle, bD(bE("drop", coll)))
-	m, mc, mok := runCmd(t, b.moncko, bD(bE("drop", coll)))
-	if ook != mok || oc != mc {
-		t.Errorf("%s: oracle ok=%v code=%d, moncko ok=%v code=%d", label, ook, oc, mok, mc)
-		return
-	}
-	if !ook {
-		return
-	}
-	on, mn := o.Lookup("ns"), m.Lookup("ns")
-	if on.Type != mn.Type || !bytes.Equal(on.Value, mn.Value) {
-		t.Errorf("%s ns differs: oracle=(type %d) moncko=(type %d)", label, on.Type, mn.Type)
-	}
-	oi, mi := o.Lookup("nIndexesWas"), m.Lookup("nIndexesWas")
-	if oi.Type != mi.Type || !bytes.Equal(oi.Value, mi.Value) {
-		t.Errorf("%s nIndexesWas differs: oracle=(type %d) moncko=(type %d)", label, oi.Type, mi.Type)
 	}
 }
 
