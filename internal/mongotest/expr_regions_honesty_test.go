@@ -25,17 +25,19 @@ func valueLevelRuns() []valueLevelRun {
 	}
 }
 
-// kindRegionRun binds a symmetric KIND (KindSet) region run to its single operand SOURCE — the source
-// regionFieldDoc derives the run's corpus from AND the honesty meta-test asserts stays inside the region's
-// KindSet Domain. The region is symmetric (every operand the same kind set), so checking one representative
-// operand confirms the source; a multi-operand doc fills each field from the same source.
-type kindRegionRun struct {
+// singleOperandRun binds a SINGLE-OPERAND region run to its operand SOURCE — the source regionFieldDoc derives
+// the run's corpus from (a doc field) AND the honesty meta-test asserts stays inside the region's Domain. The
+// Domain may be a KindSet (math/bitwise — a kind-decidable boundary) OR a ClassifierToken (ts — a value-level
+// boundary WITHIN OperandOther, e.g. isTimestamp); regionPred dispatches either uniformly. The region is per-
+// operand, so one representative operand confirms the source; a multi-operand doc fills each field from it.
+// (Contrast valueLevelRuns: a multi-arg TUPLE whose validity spans positions, lowered to spec constants.)
+type singleOperandRun struct {
 	family, label, atom, region string
 	operand                     func(*rapid.T) value.Value
 }
 
-func kindRegionRuns() []kindRegionRun {
-	return []kindRegionRun{
+func singleOperandRuns() []singleOperandRun {
+	return []singleOperandRun{
 		{family: "math", label: "exact int-long-double", atom: "$abs", region: "int/long/double", operand: genMathNum},
 		{family: "math", label: "exact decimal", atom: "$abs", region: "decimal", operand: genDecMathNum},
 		{family: "math", label: "transcendental int-long-double", atom: "$exp", region: "int/long/double", operand: genMathNum},
@@ -45,6 +47,9 @@ func kindRegionRuns() []kindRegionRun {
 		{family: "bitwise", label: "int/long", atom: "$bitAnd", region: "int/long", operand: genBitIntLong},
 		{family: "bitwise", label: "null", atom: "$bitAnd", region: "null", operand: genBitNullishV},
 		{family: "bitwise", label: "non-integer error", atom: "$bitAnd", region: "non-integer error", operand: genBitNonInteger},
+		{family: "ts", label: "timestamp", atom: "$tsSecond", region: "timestamp", operand: genTimestampV},
+		{family: "ts", label: "null", atom: "$tsSecond", region: "null", operand: genTsNullishV},
+		{family: "ts", label: "non-timestamp error", atom: "$tsSecond", region: "non-timestamp error", operand: genTsErrorV},
 	}
 }
 
@@ -65,8 +70,8 @@ func regionForRun(family, atom, region string) surface.Region {
 }
 
 // honestyCase is one region run's contribution to the generator⊆Domain proof: its region and a generator of the
-// argument tuple the run feeds the atom — value-level runs supply the full tuple, kind runs one operand wrapped
-// as a 1-tuple (regionPred over a KindSet checks every element, so one representative confirms the source).
+// argument tuple the run feeds the atom — value-level runs supply the full tuple, single-operand runs one operand
+// wrapped as a 1-tuple (regionPred checks every element, so one representative confirms the source).
 type honestyCase struct {
 	label  string
 	region surface.Region
@@ -78,7 +83,7 @@ func honestyCases() []honestyCase {
 	for _, v := range valueLevelRuns() {
 		cs = append(cs, honestyCase{v.family + "/" + v.label, regionForRun(v.family, v.atom, v.region), v.tupleGen})
 	}
-	for _, k := range kindRegionRuns() {
+	for _, k := range singleOperandRuns() {
 		op := k.operand
 		cs = append(cs, honestyCase{
 			label:  k.family + "/" + k.label,
@@ -92,9 +97,10 @@ func honestyCases() []honestyCase {
 // TestRegionRunGeneratorsHonest enforces §3.1 honesty as a TEST rather than a convention (docs/design/domain-
 // algebra.md §5): every argument tuple a region run GENERATES must satisfy that region's Domain predicate
 // (regionPred). A generator that drifts from its region's claim — a "valid" $range run emitting a step-0 tuple,
-// a math "int/long/double" run emitting a decimal — fails here. Because the differential derives the SAME source
-// this asserts over (regionFieldDoc for kind runs, rangeArgsSpec for value-level), the generator's input and the
-// region's Domain claim cannot diverge — the teeth every region run otherwise lacks (convention-linked).
+// a math "int/long/double" run emitting a decimal, a ts "timestamp" run emitting a string — fails here. Because
+// the differential derives the SAME source this asserts over (regionFieldDoc for single-operand runs,
+// rangeArgsSpec for value-level tuple runs), the generator's input and the region's Domain claim cannot diverge —
+// the teeth every region run otherwise lacks (convention-linked).
 func TestRegionRunGeneratorsHonest(t *testing.T) {
 	for _, c := range honestyCases() {
 		pred := regionPred(c.region)
@@ -111,30 +117,30 @@ func TestRegionRunGeneratorsHonest(t *testing.T) {
 }
 
 // TestRegionRunSourcesTiedToSpine pins both honesty registries to the spine so they cannot drift: every entry
-// keys a real region run (regionRuns) and names a region whose Domain matches the registry's form —
-// valueLevelRuns → ClassifierToken (value-level), kindRegionRuns → KindSet (symmetric kind). A typo'd
-// family/label/region, or a registry/region-form mismatch, fails here.
+// keys a real region run (regionRuns) and names a region whose Domain has a NON-VACUOUS form for the honesty
+// check — valueLevelRuns → ClassifierToken (a multi-arg tuple's validity is always value-level); singleOperandRuns
+// → KindSet or ClassifierToken, but NOT Wildcard (a Wildcard claims the whole space, so generator⊆Domain would be
+// vacuous — those families are correctly not registered). A typo'd family/label/region fails here too.
 func TestRegionRunSourcesTiedToSpine(t *testing.T) {
 	runs := map[[2]string]bool{}
 	for r := range regionRuns() {
 		runs[[2]string{r.family, r.run.label}] = true
 	}
-	check := func(family, label, atom, region string, wantClassifier bool) {
+	realRun := func(family, label string) {
 		if !runs[[2]string{family, label}] {
 			t.Errorf("%s/%s is not a declared region run", family, label)
 		}
-		dom := regionForRun(family, atom, region).Domain
-		if _, ok := dom.(surface.ClassifierToken); wantClassifier && !ok {
-			t.Errorf("%s/%s region %q: want ClassifierToken Domain, got %T", family, label, region, dom)
-		}
-		if _, ok := dom.(surface.KindSet); !wantClassifier && !ok {
-			t.Errorf("%s/%s region %q: want KindSet Domain, got %T", family, label, region, dom)
-		}
 	}
 	for _, v := range valueLevelRuns() {
-		check(v.family, v.label, v.atom, v.region, true)
+		realRun(v.family, v.label)
+		if _, ok := regionForRun(v.family, v.atom, v.region).Domain.(surface.ClassifierToken); !ok {
+			t.Errorf("value-level run %s/%s region %q: want ClassifierToken Domain", v.family, v.label, v.region)
+		}
 	}
-	for _, k := range kindRegionRuns() {
-		check(k.family, k.label, k.atom, k.region, false)
+	for _, k := range singleOperandRuns() {
+		realRun(k.family, k.label)
+		if _, ok := regionForRun(k.family, k.atom, k.region).Domain.(surface.Wildcard); ok {
+			t.Errorf("single-operand run %s/%s region %q: Wildcard Domain → vacuous honesty", k.family, k.label, k.region)
+		}
 	}
 }

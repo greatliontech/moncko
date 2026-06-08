@@ -11,29 +11,17 @@ import (
 	"pgregory.net/rapid"
 )
 
-// genTsDoc builds {_id, a?, b?} (~80% field presence) with Timestamp corpus values for $tsSecond/$tsIncrement
-// — the corpus generator regionRunGens binds to the ts "timestamp" run (TestDiffRegions).
-func genTsDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	for _, f := range []string{"a", "b"} {
-		if rapid.IntRange(0, 4).Draw(t, "p_"+f) != 0 {
-			d.Set(f, genTsFieldV(t))
-		}
-	}
-	raw, err := d.ToRaw()
-	if err != nil {
-		panic(err)
-	}
-	return raw
-}
+// genTsSuccessDoc / genTsNullDoc / genTsErrorDoc seed {_id, a} from the ts per-region operand sources via
+// regionFieldDoc (so the corpus cannot drift from the region's Domain — generator⊆Domain); genTsRegionSpec
+// applies $tsSecond/$tsIncrement to the single operand $a. The old single mixed run (operand ∈ $a/$b/$nope/$$ROOT
+// → success/null/error riding free) is replaced by the three per-outcome runs.
+func genTsSuccessDoc(t *rapid.T, id int) bson.Raw { return regionFieldDoc(t, id, genTimestampV, "a") }
+func genTsNullDoc(t *rapid.T, id int) bson.Raw    { return regionFieldDoc(t, id, genTsNullishV, "a") }
+func genTsErrorDoc(t *rapid.T, id int) bson.Raw   { return regionFieldDoc(t, id, genTsErrorV, "a") }
 
-// genTsSpec applies $tsSecond/$tsIncrement to a field path / missing path / $$ROOT → {r: {op: operand}}; a
-// nullish argument is null and any non-timestamp is 5687301/5687302, riding free through compareResults.
-func genTsSpec(t *rapid.T) bson.D {
-	op := rapid.SampledFrom([]string{"$tsSecond", "$tsIncrement"}).Draw(t, "op")
-	operand := rapid.SampledFrom([]any{"$a", "$b", "$nope", "$$ROOT"}).Draw(t, "operand")
-	return bD(bE("r", bD(bE(op, operand))))
+func genTsRegionSpec(t *rapid.T) bson.D {
+	op := rapid.SampledFrom(tsExprOps).Draw(t, "tsop")
+	return bD(bE("r", bD(bE(op, "$a"))))
 }
 
 // hashedTrial is the multi-arm lowering of $toHashedIndexKey (differential-core.md §6 class ii): the single

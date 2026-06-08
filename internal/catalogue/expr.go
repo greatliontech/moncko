@@ -187,6 +187,20 @@ func exprEvalErrorRegion(name string, kinds []surface.OperandKind) surface.Regio
 		Compare: surface.CompareErrorCode, Placement: surface.PlacementEvalTime}
 }
 
+// exprClassifierParityRegion / exprClassifierErrorRegion build a VALUE-LEVEL (ClassifierToken) success / error
+// region — the §3.1-honest form when a success holds on a specific BSON type WITHIN OperandOther (a Timestamp,
+// a string, a date) that operandKind cannot single out. The token names a closure bound test-side
+// (mongotest classifierPred); the success/error split is disjoint by construction (error = ¬success ∧ ¬nullish).
+func exprClassifierParityRegion(name, token string, cmp surface.Compare) surface.Region {
+	return surface.Region{Name: name, Domain: surface.ClassifierToken(token), Runner: surface.EvidenceExprParity,
+		Compare: cmp, Placement: surface.PlacementEvalTime}
+}
+
+func exprClassifierErrorRegion(name, token string) surface.Region {
+	return surface.Region{Name: name, Domain: surface.ClassifierToken(token), Runner: surface.EvidenceExprEvalError,
+		Compare: surface.CompareErrorCode, Placement: surface.PlacementEvalTime}
+}
+
 // exactMathPartition is the input-space partition for the exact unary math operators ($abs/$ceil/$floor/
 // $sqrt), a §3.1-honest per-outcome cover: logical-exact on int/long/double (the result may be int or double),
 // byte-exact on decimal, a null result on null/missing, and an eval-time error on a non-numeric operand. Each
@@ -785,22 +799,23 @@ func DateToStringPartitions() map[string]surface.Partition {
 	return m
 }
 
-// tsKinds are the operand kinds $tsSecond/$tsIncrement claim: a Timestamp (byteExact success → a NumberLong,
-// OperandOther), an int or non-timestamp "other" (→ 5687301/5687302), and nullish (→ null). The corpus emits
-// no long/double/decimal — claim what is proven. All ride free through the outcome-aware compareResults.
-var tsKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
-
-// tsAtoms are the Timestamp field extractors ($tsSecond/$tsIncrement) — each a single byteExact "timestamp"
-// region.
+// tsAtoms are the Timestamp field extractors ($tsSecond/$tsIncrement) — a §3.1-honest per-outcome cover
+// (region-outcome-split): byteExact on a Timestamp operand (a NumberLong result), a null result on null/missing,
+// and an eval-time error (5687301/5687302) on any non-timestamp non-nullish operand. The success/error boundary
+// is VALUE-LEVEL within OperandOther (a Timestamp vs a string/date/array) — operandKind cannot single out a
+// Timestamp — so it is a ClassifierToken (isTimestamp), not a KindSet.
 var tsAtoms = []string{"$tsSecond", "$tsIncrement"}
 
 func tsPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("timestamp", tsKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("timestamp", "isTimestamp", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-timestamp error", "tsError"),
 	}}
 }
 
-// TsPartitions maps each Timestamp extractor to its byteExact "timestamp" partition (§3.1, §11.5).
+// TsPartitions maps each Timestamp extractor to its §3.1-honest per-outcome partition (timestamp / null /
+// non-timestamp error; §3.1, §11.5).
 func TsPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(tsAtoms))
 	for _, n := range tsAtoms {

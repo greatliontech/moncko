@@ -1694,24 +1694,6 @@ var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_
 // §11.5): the byteExact "date" region (dateToStringKinds {nullish,other}). d2sSpecifiers / d2sZones above are
 // its bound format-piece + zone corpora.
 
-// genTsFieldV draws a corpus field for $tsSecond/$tsIncrement: a Timestamp (incl. the uint32 extremes),
-// null, or a non-timestamp scalar (→ 5687301/5687302). Missing is the caller omitting the field.
-func genTsFieldV(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 6).Draw(t, "tsv") {
-	case 0, 1, 2, 3:
-		return value.Timestamp{T: rapid.Uint32().Draw(t, "T"), I: rapid.Uint32().Draw(t, "I")}
-	case 4:
-		return value.Null{}
-	case 5:
-		return value.Int32(rapid.Int32().Draw(t, "tsi"))
-	default:
-		return value.Datetime(rapid.Int64().Draw(t, "tsd"))
-	}
-}
-
-// $tsSecond/$tsIncrement are driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5): the byteExact "timestamp" region. genTsFieldV above is their bound corpus generator.
-
 // convStrings is the curated string corpus for string→number/objectId cells (well-behaved numbers,
 // signs, scientific, inf/nan, hex 0x/0X, 24-hex ObjectIDs, underflow/overflow, and garbage).
 var convStrings = []string{"123", "1.5", "0x1F", "0X1f", "0X1.8p3", "1e3", "+5", "-5", "inf", "Infinity",

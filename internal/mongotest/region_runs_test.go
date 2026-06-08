@@ -227,9 +227,11 @@ func regionFamilies() []regionFamilySpec {
 		{
 			name:     "ts",
 			parts:    catalogue.TsPartitions(),
-			coverage: genStringConcatOperand,
+			coverage: genTsOperand,
 			runs: []regionRunMeta{
-				{label: "timestamp", atom: "$tsSecond", region: "timestamp", ops: []string{"$tsSecond", "$tsIncrement"}},
+				{label: "timestamp", atom: "$tsSecond", region: "timestamp", ops: tsExprOps},
+				{label: "null", atom: "$tsSecond", region: "null", ops: tsExprOps},
+				{label: "non-timestamp error", atom: "$tsSecond", region: "non-timestamp error", ops: tsExprOps},
 			},
 		},
 		{

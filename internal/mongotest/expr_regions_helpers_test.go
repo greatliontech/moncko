@@ -68,6 +68,14 @@ func classifierPred(token string) func([]value.Value) bool {
 		return rangeValid
 	case "rangeInvalid":
 		return rangeInvalid
+	case "isTimestamp":
+		return func(args []value.Value) bool { return len(args) == 1 && isTimestamp(args[0]) }
+	case "tsError":
+		// the $tsSecond/$tsIncrement error region: a non-timestamp, non-nullish operand (a nullish operand is
+		// the null region; a Timestamp is the success region).
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isTimestamp(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
 	default:
 		panic("mongotest: no predicate bound for classifier token " + token)
 	}
