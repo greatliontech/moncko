@@ -77,7 +77,7 @@ func TestDiffAggregateRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 		cmd := bD(bE("aggregate", coll), bE("pipeline", genPipeline(t)), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 	})
 }
 
@@ -125,18 +125,7 @@ func TestDiffAggregateSwitchNoDefaultCodes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			cmd := bD(bE("aggregate", coll), bE("pipeline", c.pipeline), bE("cursor", bD()))
-			oracle := runAggregate(t, b.oracle, cmd)
-			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, bsoncompare.ByteExact())
-			for _, res := range []struct {
-				backend string
-				got     findResult
-			}{{"oracle", oracle}, {"moncko", moncko}} {
-				if !res.got.failed || res.got.code != int32(c.code) {
-					t.Fatalf("%s code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, c.code)
-				}
-			}
+			runChecks(t, b, []Check{aggParseErrorProbe(coll, c.pipeline, int32(c.code))})
 		})
 	}
 }
@@ -154,17 +143,7 @@ func TestDiffSwitchNoDefaultClassicCode(t *testing.T) {
 	}))))
 	want := int32(mongoerr.CodeSwitchNoMatchNoDflt)
 	filter := bD(bE("$expr", noMatchSwitch))
-	oracleFind := runFind(t, b.oracle, coll, filter)
-	monckoFind := runFind(t, b.moncko, coll, filter)
-	compareResults(t, oracleFind, monckoFind, bsoncompare.ByteExact())
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracleFind}, {"moncko", monckoFind}} {
-		if !res.got.failed || res.got.code != want {
-			t.Fatalf("%s find code = failed:%v code:%d, want %d", res.backend, res.got.failed, res.got.code, want)
-		}
-	}
+	runChecks(t, b, []Check{findParseErrorProbe(coll, filter, want)})
 
 	updates := bson.A{bD(bE("q", bD()), bE("u", bson.A{bD(bE("$set", bD(bE("x", noMatchSwitch))))}), bE("multi", true))}
 	oracleUpdate := runUpdate(t, b.oracle, coll, updates)
@@ -194,7 +173,7 @@ func TestDiffMetaAlwaysMissingProject(t *testing.T) {
 			cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
 				bD(bE("$project", bD(bE("_id", int32(0)), bE("m", bD(bE("$meta", name)))))),
 			}), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.ByteExact())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
 		})
 	}
 }
@@ -690,7 +669,7 @@ func TestDiffAddFieldsRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // deterministic order for a clean length/zip compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -806,7 +785,7 @@ func TestDiffProjectRapid(t *testing.T) {
 		}
 		pipeline := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), reshape}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -852,23 +831,14 @@ func TestDiffProjectDuplicateParentRawFastPath(t *testing.T) {
 	}()
 	clearAndSeedColl(t, b, coll, []bson.Raw{doc})
 	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$unset", bson.A{"b.x", "z"}))}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectFastPathOutputStaysRawAcrossStages pins that a pure raw inclusion projection returns
@@ -904,23 +874,14 @@ func TestDiffProjectFastPathOutputStaysRawAcrossStages(t *testing.T) {
 		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
 		bD(bE("$unset", "a")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectMaterializedStateSurvivesAggregateStages pins that document-preserving aggregate
@@ -964,23 +925,14 @@ func TestDiffProjectMaterializedStateSurvivesAggregateStages(t *testing.T) {
 		bD(bE("$match", bD(bE("a", int32(1))))),
 		bD(bE("$unset", "b.x")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectMaterializedStateSurvivesUnwind pins that $unwind stays on the Document stream: if it
@@ -1023,23 +975,14 @@ func TestDiffProjectMaterializedStateSurvivesUnwind(t *testing.T) {
 		bD(bE("$unwind", "$arr")),
 		bD(bE("$unset", "arr.x")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectMaterializedStateSurvivesRedact pins that a pass-through $redact keeps the Document
@@ -1082,23 +1025,14 @@ func TestDiffProjectMaterializedStateSurvivesRedact(t *testing.T) {
 		bD(bE("$redact", "$$KEEP")),
 		bD(bE("$unset", "b.x")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectMaterializedStateSurvivesSample pins that $sample keeps surviving documents on the
@@ -1141,23 +1075,14 @@ func TestDiffProjectMaterializedStateSurvivesSample(t *testing.T) {
 		bD(bE("$sample", bD(bE("size", int32(1))))),
 		bD(bE("$unset", "b.x")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectMaterializedStateSurvivesStageBoundaries pins the aggregate foundation: supported
@@ -1198,7 +1123,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 		d.Set("v", value.Int32(1))
 		return rawDoc(d)
 	}
-	checkNoBX := func(t *testing.T, res findResult) {
+	checkNoBX := func(t failer, res findResult) {
 		t.Helper()
 		if res.failed {
 			t.Fatalf("aggregate failed with code %d", res.code)
@@ -1218,7 +1143,7 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 			}
 		}
 	}
-	checkFacetNoBX := func(t *testing.T, res findResult) {
+	checkFacetNoBX := func(t failer, res findResult) {
 		t.Helper()
 		if res.failed {
 			t.Fatalf("aggregate failed with code %d", res.code)
@@ -1272,11 +1197,9 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 				c.stage,
 				bD(bE("$unset", "b.x")),
 			}), bE("cursor", bD()))
-			oracle := runAggregate(t, b.oracle, cmd)
-			moncko := runAggregate(t, b.moncko, cmd)
-			compareResults(t, oracle, moncko, bsoncompare.Logical())
-			checkNoBX(t, oracle)
-			checkNoBX(t, moncko)
+			runChecks(t, b, []Check{aggCmdCheckedProbe(cmd, bsoncompare.Logical(), func(t failer, label string, got findResult) {
+				checkNoBX(t, got)
+			})})
 		})
 	}
 	t.Run("facet", func(t *testing.T) {
@@ -1288,11 +1211,9 @@ func TestDiffProjectMaterializedStateSurvivesStageBoundaries(t *testing.T) {
 			bD(bE("$set", bD(bE("m", int32(1))))),
 			bD(bE("$facet", bD(bE("p", bson.A{bD(bE("$unset", "b.x"))})))),
 		}), bE("cursor", bD()))
-		oracle := runAggregate(t, b.oracle, cmd)
-		moncko := runAggregate(t, b.moncko, cmd)
-		compareResults(t, oracle, moncko, bsoncompare.Logical())
-		checkFacetNoBX(t, oracle)
-		checkFacetNoBX(t, moncko)
+		runChecks(t, b, []Check{aggCmdCheckedProbe(cmd, bsoncompare.Logical(), func(t failer, label string, got findResult) {
+			checkFacetNoBX(t, got)
+		})})
 	})
 }
 
@@ -1337,33 +1258,27 @@ func TestDiffFacetBranchIsolation(t *testing.T) {
 		}),
 		bE("q", bson.A{bD(bE("$replaceRoot", bD(bE("newRoot", "$b"))))}),
 	)))}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, bsoncompare.Logical())
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracle}, {"moncko", moncko}} {
-		if res.got.failed || len(res.got.docs) != 1 {
-			t.Fatalf("%s result = failed:%v code:%d len:%d", res.backend, res.got.failed, res.got.code, len(res.got.docs))
+	runChecks(t, b, []Check{aggCmdCheckedProbe(cmd, bsoncompare.Logical(), func(t failer, label string, got findResult) {
+		if got.failed || len(got.docs) != 1 {
+			t.Fatalf("%s result = failed:%v code:%d len:%d", label, got.failed, got.code, len(got.docs))
 		}
-		d, err := value.FromRaw(res.got.docs[0])
+		d, err := value.FromRaw(got.docs[0])
 		if err != nil {
-			t.Fatalf("%s decode result: %v", res.backend, err)
+			t.Fatalf("%s decode result: %v", label, err)
 		}
 		qv, ok := d.Get("q")
 		qa, isArr := qv.(value.Array)
 		if !ok || !isArr || len(qa) != 1 {
-			t.Fatalf("%s q = %#v, want one document", res.backend, qv)
+			t.Fatalf("%s q = %#v, want one document", label, qv)
 		}
 		qd, isDoc := qa[0].(*value.Document)
 		if !isDoc {
-			t.Fatalf("%s q[0] = %#v, want document", res.backend, qa[0])
+			t.Fatalf("%s q[0] = %#v, want document", label, qa[0])
 		}
 		if _, has := qd.Get("joined"); has {
-			t.Fatalf("%s q branch saw sibling mutation: %s", res.backend, res.got.docs[0].String())
+			t.Fatalf("%s q branch saw sibling mutation: %s", label, got.docs[0].String())
 		}
-	}
+	})})
 }
 
 // TestDiffProjectRawStateSurvivesDensifyPassThrough pins that $densify preserves raw-backed state for
@@ -1406,20 +1321,14 @@ func TestDiffProjectRawStateSurvivesDensifyPassThrough(t *testing.T) {
 		bD(bE("$densify", bD(bE("field", "v"), bE("range", bD(bE("step", int32(1)), bE("bounds", bson.A{int32(1), int32(2)})))))),
 		bD(bE("$unset", "b.x")),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracle}, {"moncko", moncko}} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }
 
 // TestDiffProjectRawStateAcrossStageBoundaries audits the raw-backed side of the same stage-boundary
@@ -1497,7 +1406,7 @@ func TestDiffProjectRawStateAcrossStageBoundaries(t *testing.T) {
 				c.stage,
 				bD(bE("$unset", c.unset)),
 			}), bE("cursor", bD()))
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 		})
 	}
 }
@@ -1536,21 +1445,12 @@ func TestDiffProjectMaterializedInclusionCountsDuplicateOccurrences(t *testing.T
 		bD(bE("$set", bD(bE("x", int32(1))))),
 		bD(bE("$project", bD(bE("a", int32(1)), bE("z", int32(1))))),
 	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{
-		{"oracle", oracle},
-		{"moncko", moncko},
-	} {
-		if res.got.failed {
-			t.Fatalf("%s aggregate failed with code %d", res.backend, res.got.code)
+	runChecks(t, b, []Check{propertyCmdProbe(cmd, func(t failer, label string, got findResult) {
+		if got.failed {
+			t.Fatalf("%s aggregate failed with code %d", label, got.code)
 		}
-		if len(res.got.docs) != 1 || !bytes.Equal(res.got.docs[0], want) {
-			t.Fatalf("%s aggregate docs = %v, want %s", res.backend, res.got.docs, want.String())
+		if len(got.docs) != 1 || !bytes.Equal(got.docs[0], want) {
+			t.Fatalf("%s aggregate docs = %v, want %s", label, got.docs, want.String())
 		}
-	}
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+	})})
 }

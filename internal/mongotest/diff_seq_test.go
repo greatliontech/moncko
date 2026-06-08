@@ -203,6 +203,15 @@ func aggParseErrorProbe(coll string, pipeline bson.A, expected int32) Check {
 	}
 }
 
+// findParseErrorProbe runs a find on both backends and asserts both reject it with the expected parse-error code
+// (parseError) — the find-based twin of aggParseErrorProbe.
+func findParseErrorProbe(coll string, filter bson.D, expected int32) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter) },
+		cmp:     parseError(expected),
+	}
+}
+
 // --- propertyCheck: the one non-equality relation (differential-core.md §4.2; testing.md §5 `property`) ---
 
 // propertyCheck builds a move cmp that applies pred to EACH backend's outcome independently. For a
@@ -229,6 +238,32 @@ func propertyProbe(coll string, pipeline bson.A, pred func(t failer, label strin
 	return move[findResult]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
 		cmp:     propertyCheck(pred),
+	}
+}
+
+// propertyCmdProbe is propertyProbe over a full aggregate COMMAND (so a caller can reuse a prebuilt cmd): run
+// the aggregate on both backends, assert pred on each (propertyCheck). The regression tests that assert each
+// backend's output equals a fixed expected value use this — the per-backend equality subsumes the cross-backend
+// compare (if both equal the same expected value, they equal each other).
+func propertyCmdProbe(cmd bson.D, pred func(t failer, label string, out findResult)) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     propertyCheck(pred),
+	}
+}
+
+// aggCmdCheckedProbe runs cmd on both backends, compares cross-backend by spec AND asserts pred on each backend
+// — for a test that wants both the differential equality and a per-backend regression property the equality
+// does not subsume (e.g. "no field b.x survived"). The cmp composes the closed findCmp(spec) with the
+// sanctioned per-backend propertyCheck, both over the single advance output.
+func aggCmdCheckedProbe(cmd bson.D, spec bsoncompare.Spec, pred func(t failer, label string, out findResult)) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			compareResults(t, oracle, moncko, spec)
+			pred(t, "oracle", oracle)
+			pred(t, "moncko", moncko)
+		},
 	}
 }
 
