@@ -149,6 +149,38 @@ func projectTrial(ndocs int, emptyOK bool, genDoc func(*rapid.T, int) bson.Raw, 
 	}
 }
 
+// parseError is the findResult relation for a parse-error differential: it composes the trust-critical
+// cross-backend relation (compareResults/ByteExact — failed-parity + code agreement; a parse failure carries
+// no result docs) with the per-backend ground truth that BOTH backends REJECT the pipeline with the specific
+// expected error code. The compareResults arm catches a cross-backend disagreement; the per-backend arm
+// catches the cases parity alone cannot — both backends succeeding (parity holds, but a parse error was
+// required) or both agreeing on the WRONG code. expected is fixture data, so the relation stays closed (I1).
+func parseError(expected int32) func(t failer, oracle, moncko findResult) {
+	return func(t failer, oracle, moncko findResult) {
+		compareResults(t, oracle, moncko, bsoncompare.ByteExact())
+		for _, s := range []struct {
+			label string
+			got   findResult
+		}{{"oracle", oracle}, {"moncko", moncko}} {
+			if !s.got.failed {
+				t.Errorf("%s: expected parse error %d, got success", s.label, expected)
+			} else if s.got.code != expected {
+				t.Errorf("%s: parse error code=%d, want %d", s.label, s.got.code, expected)
+			}
+		}
+	}
+}
+
+// aggParseErrorProbe runs an aggregate pipeline on both backends and asserts both reject it with the expected
+// parse-error code (parseError).
+func aggParseErrorProbe(coll string, pipeline bson.A, expected int32) Check {
+	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     parseError(expected),
+	}
+}
+
 // --- propertyCheck: the one non-equality relation (differential-core.md §4.2; testing.md §5 `property`) ---
 
 // propertyCheck builds a move cmp that applies pred to EACH backend's outcome independently. For a
@@ -536,6 +568,36 @@ func TestSeqRunChecksRunsEveryStep(t *testing.T) {
 	runChecks(&recordingFailer{}, &backends{}, []Check{step, step, step})
 	if ran != 3 {
 		t.Fatalf("runChecks ran %d/3 steps", ran)
+	}
+}
+
+// TestSeqParseError pins the parse-error relation on discriminating findResult pairs. The cases isolate what
+// the per-backend arm adds OVER the cross-backend compareResults: both-wrong-code (the backends agree, so
+// compareResults passes, but the agreed code is not the expected one) and both-succeed (parity holds, but a
+// parse error was required) — a relation that dropped the per-backend failed/code checks would pass these.
+// codes-differ is caught by compareResults itself. Oracle-free.
+func TestSeqParseError(t *testing.T) {
+	failExpected := findResult{failed: true, code: 40066}
+	failOther := findResult{failed: true, code: 99}
+	success := findResult{docs: []bson.Raw{docWithID(1, bE("a", int32(1)))}}
+	cmp := parseError(40066)
+	for _, c := range []struct {
+		name           string
+		oracle, moncko findResult
+		wantFail       bool
+	}{
+		{"both-fail-expected", failExpected, failExpected, false},
+		{"both-wrong-code", failOther, failOther, true}, // agreed code, but != expected (per-backend code arm)
+		{"both-succeed", success, success, true},        // parity holds, but a parse error was required (failed arm)
+		{"codes-differ", failExpected, failOther, true}, // cross-backend code mismatch (compareResults arm)
+		{"oracle-succeeds", success, failExpected, true},
+		{"moncko-succeeds", failExpected, success, true},
+	} {
+		rec := &recordingFailer{}
+		cmp(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
 	}
 }
 

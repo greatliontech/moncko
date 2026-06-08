@@ -95,21 +95,7 @@ func runStageParseErrorPayload(t *testing.T, b *backends, row surface.Guarantee,
 	}
 	coll := freshColl()
 	defer dropColl(b, coll)
-	cmd := bD(bE("aggregate", coll), bE("pipeline", payload.pipeline), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
-	if !oracle.failed || !moncko.failed {
-		t.Fatalf("%s succeeded; expected both backends to reject (oracle failed=%v moncko failed=%v)", payload.label, oracle.failed, moncko.failed)
-	}
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracle}, {"moncko", moncko}} {
-		if res.got.code != int32(expectedCode) {
-			t.Fatalf("%s %s code=%d, want %d", payload.label, res.backend, res.got.code, expectedCode)
-		}
-	}
+	runChecks(t, b, []Check{aggParseErrorProbe(coll, payload.pipeline, int32(expectedCode))})
 }
 
 // TestDiffAggregateSwitchNoDefaultCodes pins mongod's observable split: explicit no-default $switch
@@ -222,20 +208,8 @@ func runMetaParseErrorPayload(t *testing.T, b *backends, coll string, row surfac
 	if !ok {
 		t.Fatalf("%s: missing meta parse expected code", describeSurface(row))
 	}
-	cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{
-		bD(bE("$project", bD(bE("m", bD(bE("$meta", payload.arg)))))),
-	}), bE("cursor", bD()))
-	oracle := runAggregate(t, b.oracle, cmd)
-	moncko := runAggregate(t, b.moncko, cmd)
-	compareResults(t, oracle, moncko, bsoncompare.ByteExact())
-	for _, res := range []struct {
-		backend string
-		got     findResult
-	}{{"oracle", oracle}, {"moncko", moncko}} {
-		if !res.got.failed || res.got.code != int32(expectedCode) {
-			t.Fatalf("%s %s code = failed:%v code:%d, want %d", payload.label, res.backend, res.got.failed, res.got.code, expectedCode)
-		}
-	}
+	pipeline := bson.A{bD(bE("$project", bD(bE("m", bD(bE("$meta", payload.arg))))))}
+	runChecks(t, b, []Check{aggParseErrorProbe(coll, pipeline, int32(expectedCode))})
 }
 
 // --- array-accessor expression differential ($size/$arrayElemAt/$first/$last) ---
