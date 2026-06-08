@@ -78,6 +78,11 @@ func regionFamilies() []regionFamilySpec {
 			coverage: genBitwiseOperand,
 			runs: []regionRunMeta{
 				{label: "int/long", atom: "$bitAnd", region: "int/long", ops: bitwiseExprOps},
+				// The per-outcome null + error regions are identical across every bitwise atom (a nullish
+				// operand → null; a non-int/long operand → eval error), so one run each covers all four
+				// (region-outcome-split, mirroring the math null/error runs).
+				{label: "null", atom: "$bitAnd", region: "null", ops: bitwiseExprOps},
+				{label: "non-integer error", atom: "$bitAnd", region: "non-integer error", ops: bitwiseExprOps},
 			},
 		},
 		{

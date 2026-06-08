@@ -312,17 +312,31 @@ func TypeOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// bitwiseAtoms are the integer bitwise operators — each a single byteExact "int/long" region. A double or
-// decimal operand rejects (TypeMismatch 14), a non-numeric rejects ($bitNot's numeric() check, 28765), and a
-// nullish operand yields null — all riding free through the outcome-aware compareResults, so the region's
-// byteExact success claim is the integer kinds (it reuses lumpedKinds: int/long/double/nullish/other, no
-// decimal — the differential corpus emits no decimal).
+// bitwiseAtoms are the integer bitwise operators, each a §3.1-honest per-outcome cover (region-outcome-split):
+// byteExact on int/long (the only operable kinds — the result is a byte-exact int or long), a null result on
+// null/missing, and an eval-time error on a non-int/long operand — a double rejects (TypeMismatch 14), and a
+// non-numeric rejects (TypeMismatch 14 for the variadic ops; 28765 for $bitNot's numeric() check). Decimal is
+// deliberately unclaimed (the differential corpus emits none); $bitNot's arity error is the structural axis
+// (a later exprParseError row), not a region.
 var bitwiseAtoms = []string{"$bitAnd", "$bitOr", "$bitXor", "$bitNot"}
 
-// bitwisePartition is the input-space partition for the bitwise operators: one byteExact "int/long" region.
+// intLongKinds are the two integer kinds — a bitwise success region's honest claim (the only kinds a bitwise
+// op operates on; double/decimal/non-numeric all error, nullish yields null).
+var intLongKinds = []surface.OperandKind{surface.OperandInt, surface.OperandLong}
+
+// bitwiseNonIntegerKinds are the kinds a bitwise op rejects with an eval-time error — a double (numeric but
+// non-integer) or a non-numeric "other". Decimal is excluded (the corpus emits none). The error region asserts
+// error-code parity (bothFail), not a fixed code, so it spans both the variadic ops' uniform TypeMismatch and
+// $bitNot's split 14/28765 (the code is data-dependent on op+kind; both backends agree per input).
+var bitwiseNonIntegerKinds = []surface.OperandKind{surface.OperandDouble, surface.OperandOther}
+
+// bitwisePartition is the §3.1-honest input-space partition for the bitwise operators: byteExact on int/long,
+// a null result on null/missing, an eval-time error on a non-int/long operand.
 func bitwisePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("int/long", lumpedKinds, surface.CompareByteExact),
+		exprParityRegion("int/long", intLongKinds, surface.CompareByteExact),
+		nullResultRegion(),
+		exprEvalErrorRegion("non-integer error", bitwiseNonIntegerKinds),
 	}}
 }
 

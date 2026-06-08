@@ -5,14 +5,15 @@ import (
 	"pgregory.net/rapid"
 )
 
-// bitwiseExprOps are the integer bitwise operators driven by the "int/long" region.
+// bitwiseExprOps are the integer bitwise operators, driven per-outcome by the int/long / null / non-integer
+// error regions (region-outcome-split).
 var bitwiseExprOps = []string{"$bitAnd", "$bitOr", "$bitXor", "$bitNot"}
 
-// genBitwiseOperand roams the bitwise region's claimed operand domain — int/long (byteExact success), double
-// (→ TypeMismatch, rides free), null (→ null), and a non-numeric "other" (→ error, rides free) — one value
-// of each numericKind drawn uniformly so the §3.1 coverage proof has teeth on every claimed kind. The "bitwise"
-// family's coverage generator (regionFamilies); decimal is deliberately absent (the differential corpus emits
-// none, so the region does not claim it).
+// genBitwiseOperand roams the bitwise family's claimed operand domain — int/long (the "int/long" byteExact
+// success region), double and a non-numeric "other" (the "non-integer error" region), and null (the "null"
+// region) — one value of each kind drawn uniformly so the §3.1 coverage proof has teeth on every claimed kind.
+// The "bitwise" family's coverage generator (regionFamilies); decimal is deliberately absent (the differential
+// corpus emits none, so no region claims it).
 func genBitwiseOperand(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 4).Draw(t, "bk") {
 	case 0:

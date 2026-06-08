@@ -507,51 +507,6 @@ var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+
 // genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) are its bound corpus + spec
 // generators; safeFindPatterns is their shared pattern corpus.
 
-// genBitFieldV draws a bitwise-op corpus value: int/long (the operable types, exercising the int∘int→int
-// vs any-long→long result rule and sign-extension), a double (→ TypeMismatch), a string/bool (→
-// TypeMismatch for the variadic ops; 28765 for $bitNot's numeric() check), and null/missing (→ null).
-func genBitFieldV(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 8).Draw(t, "bfv") {
-	case 0:
-		return value.Missing{}
-	case 1:
-		return value.Null{}
-	case 2, 3:
-		return value.Int32(rapid.Int32().Draw(t, "bfi"))
-	case 4, 5:
-		return value.Int64(rapid.Int64().Draw(t, "bfl"))
-	case 6:
-		return value.Double(genFloat(t))
-	case 7:
-		return value.Str("x")
-	default:
-		return value.Bool(true)
-	}
-}
-
-// genBitOperand draws a bitwise operand: a corpus field path; an inline int/long constant (a Go int32
-// marshals to NumberInt, int64 to NumberLong — pinning the result-type rule); or, occasionally, an inline
-// non-integer constant (double/string) — these exercise the associative/commutative constant-merge at
-// optimize, which surfaces a TypeMismatch at parse from a constant run even when a dynamic operand would
-// be nullish at runtime.
-func genBitOperand(t *rapid.T) any {
-	switch rapid.IntRange(0, 5).Draw(t, "bop") {
-	case 0, 1, 2:
-		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "bfp")
-	case 3:
-		return rapid.SampledFrom([]any{int32(0), int32(-1), int32(12), int32(5), int32(255)}).Draw(t, "bci")
-	case 4:
-		return rapid.SampledFrom([]any{int64(0), int64(-1), int64(7), int64(255), int64(4294967295)}).Draw(t, "bcl")
-	default:
-		return rapid.SampledFrom([]any{1.5, "x", true}).Draw(t, "bcbad") // non-integer constant → merge-time TypeMismatch
-	}
-}
-
-// The bitwise family ($bitAnd/$bitOr/$bitXor/$bitNot) is driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "int/long" region. genBitFieldV
-// / genBitOperand are its bound corpus + operand generators (genBitwiseDoc / genBitwiseSpec in
-// expr_bitwise_regions_diff_test.go build the doc + $project spec from them).
-
 // The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
 // spine by TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.
 // genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
