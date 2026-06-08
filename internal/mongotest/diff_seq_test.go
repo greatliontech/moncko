@@ -846,3 +846,31 @@ func TestSeqIndexRelations(t *testing.T) {
 		}
 	}
 }
+
+// TestSeqGroupSetRelation pins the $addToSet relation (groupSetCmp), which compares a named field as a per-_id
+// sorted multiset (the $addToSet element order is non-contractual). The equal-but-reordered case proves the
+// sort normalizes order; element/size/group-count divergences and a success/failure mismatch each fail.
+// Oracle-free.
+func TestSeqGroupSetRelation(t *testing.T) {
+	doc := func(id int, set bson.A) bson.Raw { return docWithID(id, bE("st", set)) }
+	g1 := findResult{docs: []bson.Raw{doc(1, bson.A{int32(1), int32(2), int32(3)})}}
+	cmp := groupSetCmp("st")
+	for _, c := range []struct {
+		name           string
+		oracle, moncko findResult
+		wantFail       bool
+	}{
+		{"equal-reordered", g1, findResult{docs: []bson.Raw{doc(1, bson.A{int32(3), int32(1), int32(2)})}}, false},
+		{"element-differs", g1, findResult{docs: []bson.Raw{doc(1, bson.A{int32(1), int32(2), int32(9)})}}, true},
+		{"size-differs", g1, findResult{docs: []bson.Raw{doc(1, bson.A{int32(1), int32(2)})}}, true},
+		{"group-count-differs", findResult{docs: []bson.Raw{doc(1, bson.A{int32(1)}), doc(2, bson.A{int32(2)})}}, g1, true},
+		{"ok-vs-fail", g1, findResult{failed: true, code: 5}, true},
+		{"both-fail-same", findResult{failed: true, code: 5}, findResult{failed: true, code: 5}, false},
+	} {
+		rec := &recordingFailer{}
+		cmp(rec, c.oracle, c.moncko)
+		if got := rec.errors > 0 || rec.fatal; got != c.wantFail {
+			t.Errorf("%s: failed=%v, want %v", c.name, got, c.wantFail)
+		}
+	}
+}

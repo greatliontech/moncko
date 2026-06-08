@@ -1161,59 +1161,59 @@ func genGSMDoc(t *rapid.T, id int) bson.Raw {
 	return mustRawDoc(d)
 }
 
-// compareGroupSet runs an aggregate on both backends and compares one accumulator field as a SET per
-// output document (keyed by _id — the $group key, or the per-document _id for a window $addToSet): the
-// array is sorted by the canonical value order and compared value-wise, so mongod's unspecified
-// $addToSet order does not manufacture a divergence.
-func compareGroupSet(t *rapid.T, b *backends, cmd bson.D, field string) {
-	t.Helper()
-	run := func(c *mongo.Client) (bool, int32, map[string][]value.Value) {
-		res := runAggregate(t, c, cmd)
-		if res.failed {
-			return true, res.code, nil
+// groupSetField projects each result doc's `field` (an array) into a sorted slice of values keyed by the doc's
+// _id — the order-non-contractual $addToSet output normalized for comparison (the $group key or per-document
+// _id), so mongod's unspecified $addToSet order does not manufacture a divergence.
+func groupSetField(docs []bson.Raw, field string) map[string][]value.Value {
+	m := make(map[string][]value.Value, len(docs))
+	for _, doc := range docs {
+		arr, _ := doc.Lookup(field).ArrayOK()
+		elems, _ := bson.Raw(arr).Elements()
+		vals := make([]value.Value, 0, len(elems))
+		for _, e := range elems {
+			v, _ := value.Decode(e.Value())
+			vals = append(vals, v)
 		}
-		m := make(map[string][]value.Value, len(res.docs))
-		for _, doc := range res.docs {
-			arr, _ := doc.Lookup(field).ArrayOK()
-			elems, _ := bson.Raw(arr).Elements()
-			vals := make([]value.Value, 0, len(elems))
-			for _, e := range elems {
-				v, _ := value.Decode(e.Value())
-				vals = append(vals, v)
+		slices.SortFunc(vals, func(x, y value.Value) int { return value.Compare(x, y) })
+		m[doc.Lookup("_id").String()] = vals
+	}
+	return m
+}
+
+// groupSetCmp is the $addToSet relation: success/failure + code parity, then per _id the field's array compared
+// as a sorted multiset (the $addToSet element order is non-contractual).
+func groupSetCmp(field string) func(t failer, oracle, moncko findResult) {
+	return func(t failer, oracle, moncko findResult) {
+		if compareCommandFailure(t, "$addToSet", oracle.failed, oracle.code, moncko.failed, moncko.code) {
+			return
+		}
+		om, mm := groupSetField(oracle.docs, field), groupSetField(moncko.docs, field)
+		if len(om) != len(mm) {
+			t.Errorf("$addToSet group count differs: oracle=%d moncko=%d", len(om), len(mm))
+			return
+		}
+		for id, ov := range om {
+			mv := mm[id]
+			if len(ov) != len(mv) {
+				t.Errorf("$addToSet set size for _id=%s differs: oracle=%d moncko=%d", id, len(ov), len(mv))
+				continue
 			}
-			slices.SortFunc(vals, func(x, y value.Value) int { return value.Compare(x, y) })
-			m[doc.Lookup("_id").String()] = vals
-		}
-		return false, 0, m
-	}
-	of, oc, om := run(b.oracle)
-	mf, mc, mm := run(b.moncko)
-	if of != mf {
-		t.Errorf("$addToSet success/failure differs: oracle failed=%v(%d) moncko failed=%v(%d)", of, oc, mf, mc)
-		return
-	}
-	if of {
-		if oc != mc {
-			t.Errorf("$addToSet error code differs: oracle=%d moncko=%d", oc, mc)
-		}
-		return
-	}
-	if len(om) != len(mm) {
-		t.Errorf("$addToSet group count differs: oracle=%d moncko=%d", len(om), len(mm))
-		return
-	}
-	for id, ov := range om {
-		mv := mm[id]
-		if len(ov) != len(mv) {
-			t.Errorf("$addToSet set size for _id=%s differs: oracle=%d moncko=%d", id, len(ov), len(mv))
-			continue
-		}
-		for i := range ov {
-			if value.Compare(ov[i], mv[i]) != 0 {
-				t.Errorf("$addToSet element %d for _id=%s differs", i, id)
-				break
+			for i := range ov {
+				if value.Compare(ov[i], mv[i]) != 0 {
+					t.Errorf("$addToSet element %d for _id=%s differs", i, id)
+					break
+				}
 			}
 		}
+	}
+}
+
+// groupSetProbe runs cmd on both backends and compares the named $addToSet field as a per-_id sorted multiset
+// (groupSetCmp).
+func groupSetProbe(cmd bson.D, field string) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     groupSetCmp(field),
 	}
 }
 
@@ -1234,7 +1234,7 @@ func TestDiffGroupSetMergeRapid(t *testing.T) {
 		}
 		insertBoth(t, b, coll, docs)
 		setCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("st", bD(bE("$addToSet", "$v"))))))}), bE("cursor", bD()))
-		compareGroupSet(t, b, setCmd, "st")
+		runChecks(t, b, []Check{groupSetProbe(setCmd, "st")})
 		mergeCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("mo", bD(bE("$mergeObjects", "$d")))))), byID}), bE("cursor", bD()))
 		compareResults(t, runAggregate(t, b.oracle, mergeCmd), runAggregate(t, b.moncko, mergeCmd), bsoncompare.Logical())
 	})

@@ -200,7 +200,7 @@ func TestDiffGroupRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic zip compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -254,7 +254,7 @@ func TestDiffGroupDecimalAccumulators(t *testing.T) {
 				}),
 				bE("cursor", bD()),
 			)
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 		})
 	}
 }
@@ -470,7 +470,7 @@ func TestDiffWindowRank(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -498,7 +498,7 @@ func TestDiffWindowFields(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the output for a deterministic zip compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -563,7 +563,7 @@ func TestDiffWindowDecimalSumAvg(t *testing.T) {
 					}),
 					bE("cursor", bD()),
 				)
-				compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+				runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 			})
 		}
 	}
@@ -666,7 +666,7 @@ func TestDiffWindowStdDev(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -762,7 +762,7 @@ func TestDiffWindowStdDevBounded(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -838,7 +838,7 @@ func TestDiffWindowLocf(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -961,7 +961,7 @@ func TestDiffWindowLinearFill(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1021,7 +1021,7 @@ func TestDiffWindowLinearFillDecimal(t *testing.T) {
 				}),
 				bE("cursor", bD()),
 			)
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 		})
 	}
 }
@@ -1223,7 +1223,7 @@ func TestDiffFill(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1421,7 +1421,7 @@ func TestDiffDensify(t *testing.T) {
 			bD(bE("$sort", sortKey)), // total order for the zip compare (generated docs uniquely keyed by v[, p])
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1454,7 +1454,7 @@ func genWindowAddToSetDoc(t *rapid.T, id, s int) bson.Raw {
 
 // TestDiffWindowAddToSet: random $addToSet over documents windows (the full bounded + unbounded pool)
 // must agree with the oracle on the per-document SET of distinct values (compared order-insensitively by
-// value via compareGroupSet — mongod's $addToSet order is non-contractual). A unique sortBy key makes
+// value via groupSetProbe — mongod's $addToSet order is non-contractual). A unique sortBy key makes
 // the windows deterministic; a trailing $sort on _id orders the output. The corpus deliberately includes
 // missing inputs over bounded windows: the differential confirms whether the removable executor's
 // no-missing-filter (window_function_add_to_set.h) is observable in the serialized result.
@@ -1487,7 +1487,7 @@ func TestDiffWindowAddToSet(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareGroupSet(t, b, cmd, "st")
+		runChecks(t, b, []Check{groupSetProbe(cmd, "st")})
 	})
 }
 
@@ -1598,7 +1598,7 @@ func TestDiffWindowPercentile(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1689,7 +1689,7 @@ func TestDiffWindowExpMovingAvg(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.BoundedDouble("ema"))
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.BoundedDouble("ema"))})
 	})
 }
 
@@ -1748,7 +1748,7 @@ func TestDiffWindowExpMovingAvgDecimal(t *testing.T) {
 				}),
 				bE("cursor", bD()),
 			)
-			compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 		})
 	}
 }
@@ -1901,7 +1901,7 @@ func TestDiffWindowIntegralDerivative(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -1999,7 +1999,7 @@ func TestDiffWindowN(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2071,7 +2071,7 @@ func TestDiffWindowTopBottom(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2192,7 +2192,7 @@ func TestDiffWindowRange(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2300,7 +2300,7 @@ func TestDiffWindowRangeUnit(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2389,7 +2389,7 @@ func TestDiffWindowCovariance(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))),
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2461,7 +2461,7 @@ func TestDiffGroupNRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2551,7 +2551,7 @@ func TestDiffGroupTopBottomRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2624,7 +2624,7 @@ func TestDiffGroupStdDevRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }
 
@@ -2707,6 +2707,6 @@ func TestDiffGroupPercentileRapid(t *testing.T) {
 			bD(bE("$sort", bD(bE("_id", 1)))), // order the groups for a deterministic compare
 		}
 		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
-		compareResults(t, runAggregate(t, b.oracle, cmd), runAggregate(t, b.moncko, cmd), bsoncompare.Logical())
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.Logical())})
 	})
 }

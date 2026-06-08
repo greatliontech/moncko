@@ -1823,7 +1823,7 @@ func windowPercentile(in []value.Value, spans [][2]int, pcts []float64, median b
 // (dedup by the canonical value order — Int32(1), Int64(1), Double(1.0) are one element; null/undefined
 // are kept). mongod returns the set in a non-contractual order (the non-removable AccumulatorAddToSet
 // iterates a hash set; the removable WindowFunctionAddToSet iterates a ValueComparator multiset), so the
-// differential compares it order-insensitively (compareGroupSet). $group's addToSetAcc (skip-missing) is
+// differential compares it order-insensitively (groupSetCmp). $group's addToSetAcc (skip-missing) is
 // reused: the non-removable executor skips a missing input explicitly, and although the removable
 // executor's add() has no missing filter (unlike $push/$min/$max — window_function_add_to_set.h), a
 // missing Value cannot be encoded as a BSON array element and so is dropped on serialization — making
