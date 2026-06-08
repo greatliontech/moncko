@@ -54,6 +54,12 @@ func TestDiffPartialIndexes(t *testing.T) {
 
 	// 2. membership: two MATCHING docs (string u) with the same value collide (11000); duplicate
 	//    NON-matching docs (int u) are allowed because they are not in the index; a mixed pair is fine.
+	//    Re-establish u_partial first: scenario 1b's reset() dropped it and built the non-unique a_rich_pfe
+	//    (keyed on `a`), so without this the uDocs (field `u`) hit no unique index and the assertions below
+	//    would be vacuous.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, partialUniqueSpec())
+	runCreateIndexes(t, b.moncko, coll, partialUniqueSpec())
 	runChecks(t, b, []Check{
 		insertProbe(coll, []bson.Raw{
 			uDoc(0, "x"), uDoc(1, "x"), // matching duplicate → the 2nd is a 11000 write error
