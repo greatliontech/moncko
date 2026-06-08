@@ -111,12 +111,24 @@ framing assumed — looking closely, each non-math family carries real structure
   generator's single SOURCE is a `[]value.Value` tuple (`genRangeValidTuple`/`genRangeInvalidTuple`); the
   conformance differential LOWERS it to a constant `$project` (`rangeArgsSpec`/`rangeArgConst`), the hermetic
   honesty test reads the SAME tuple and asserts `regionPred`. The differential's input and the region's Domain
-  claim cannot drift. The `valueLevelRuns` registry (tied to the spine by `TestValueLevelRunsAreClassifierRuns`)
-  carries the next value-level family. Consequence: the valid/invalid runs are now CONSTANT-only; field-path /
-  runtime / over-large coverage stays in the agreement run (no §3.1 loss — `$range`'s eval and fold paths share
-  `rangeInt`). NB: this covers VALUE-LEVEL (ClassifierToken) runs; a KIND region's honesty is the §8 coverage
-  proof (`checkPartitionCoverage`), a separate existing mechanism — extending generator⊆Domain to kind families
-  is future work.
+  claim cannot drift. Consequence: the valid/invalid runs are now CONSTANT-only; field-path / runtime /
+  over-large coverage stays in the agreement run (no §3.1 loss — `$range`'s eval and fold paths share `rangeInt`).
+- **generator⊆Domain — extended to KIND families (spine + math pilot) — LANDED** (`test(mongotest): enforce
+  generator⊆Domain for kind regions — spine + math pilot`): the §5 enforcement now spans the symmetric KIND
+  (KindSet) region runs, not just value-level. **Same single-source restructure:** each kind run declares a
+  hermetic operand SOURCE (`genMathNum`/`genTrigNum`/`genMathNullishV`/`genNonNumeric`/`genDecMathNum`, lifted out
+  of the conformance files); the conformance genDoc is DERIVED from it via `regionFieldDoc({_id, field:source(t),
+  …})` (so the corpus cannot emit an operand the source does not); the hermetic honesty test asserts
+  `regionPred(region)([source(t)])` — a symmetric region confirmed by one representative operand. **Generic
+  spine:** `expr_regions_honesty_test.go` unifies the value-level (`valueLevelRuns`, tuple/ClassifierToken) and
+  kind (`kindRegionRuns`, operand/KindSet) registries under `honestyCases()`; `TestRegionRunSourcesTiedToSpine`
+  pins each entry to a real region run of the matching Domain form. A new family adds an always-on sources file +
+  `regionFieldDoc`-derived genDocs + `kindRegionRuns` entries — NO spine change. Also fixed
+  `operandKind(value.Missing)→OperandNullish` (was `OperandOther`; honours the "null or a missing field"
+  definition) so the null region's source can emit a dropped (missing) field. **Remaining:** roll the spine
+  family-by-family across the other ~24 kind families (each a thin slice: lift sources → derive genDocs →
+  register → honesty covers). A family with structurally-distinct operand positions takes the value-level
+  (full-tuple) path instead of the symmetric operand path — the two-registry split already expresses that fork.
 - **`roundTrunc`, `$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
