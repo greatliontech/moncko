@@ -1010,37 +1010,38 @@ func TestDiffHint(t *testing.T) {
 	valid := []any{"a_1", bD(bE("a", int32(1))), bD(bE("$natural", int32(1))), "_id_", bD(bE("_id", int32(1)))}
 	invalid := []any{"nope", bD(bE("b", int32(1)))}
 
-	// find — full resolution-rule coverage + the command-error placement.
+	// find — full resolution-rule coverage + the command-error placement. All hints run over one setup
+	// (find never mutates), each a findHintProbe (the hint is a find OPTION; a valid hint never changes the
+	// result, a bad one is a command error — compared by ByteExact via findCmp).
 	setup()
+	findSteps := []Check{}
 	for _, h := range append(append([]any{}, valid...), invalid...) {
-		opt := options.Find().SetSort(bD(bE("_id", int32(1)))).SetHint(h)
-		compareResults(t, runFind(t, b.oracle, coll, bD(), opt), runFind(t, b.moncko, coll, bD(), opt), bsoncompare.ByteExact())
+		findSteps = append(findSteps, findHintProbe(coll, bD(), bD(), h, bsoncompare.ByteExact()))
 	}
+	runChecks(t, b, findSteps)
 
-	// update / delete — the per-statement write-error placement (one valid, one bad hint each).
+	// update / delete — the per-statement write-error placement (one valid, one bad hint each). The hint is a
+	// statement field, so updateProbe / deleteProbe carry it; each gets its own setup.
 	for _, h := range []any{"a_1", "nope"} {
 		setup()
 		upd := bson.A{bD(bE("q", bD()), bE("u", bD(bE("$set", bD(bE("z", int32(1)))))), bE("multi", true), bE("hint", h))}
-		compareUpdateOutcome(t, runUpdate(t, b.oracle, coll, upd), runUpdate(t, b.moncko, coll, upd))
+		runChecks(t, b, []Check{updateProbe(coll, upd)})
 		setup()
 		del := bson.A{bD(bE("q", bD()), bE("limit", int32(0)), bE("hint", h))}
-		compareDeleteOutcome(t, runDelete(t, b.oracle, coll, del, true), runDelete(t, b.moncko, coll, del, true))
+		runChecks(t, b, []Check{deleteProbe(coll, del, true)})
 	}
 
-	// count / aggregate / findAndModify valid-hint wiring stays here; unknown-index cases are row-driven.
-	cmpCode := func(tag string, cmd bson.D) {
-		_, oc, ook := runCmd(t, b.oracle, cmd)
-		_, mc, mok := runCmd(t, b.moncko, cmd)
-		if ook != mok || oc != mc {
-			t.Errorf("%s: oracle ok=%v code=%d moncko ok=%v code=%d", tag, ook, oc, mok, mc)
-		}
-	}
+	// count / aggregate / findAndModify valid-hint wiring: count/findAndModify compare the command outcome
+	// parity (cmdParityProbe — the old cmpCode), aggregate compares the result docs (aggCmdProbe carries the
+	// hint as a command field). All run over one setup; findAndModify mutates last so it does not perturb the
+	// prior reads.
 	setup()
 	h := "a_1"
-	cmpCode("count hint", bD(bE("count", coll), bE("query", bD()), bE("hint", h)))
-	agg := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h))
-	compareResults(t, runAggregate(t, b.oracle, agg), runAggregate(t, b.moncko, agg), bsoncompare.ByteExact())
-	cmpCode("findAndModify hint", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h)))
+	runChecks(t, b, []Check{
+		cmdParityProbe("d", bD(bE("count", coll), bE("query", bD()), bE("hint", h))),
+		aggCmdProbe(bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h)), bsoncompare.ByteExact()),
+		cmdParityProbe("d", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h))),
+	})
 }
 
 // --- find projection differential ---

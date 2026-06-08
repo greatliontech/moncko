@@ -93,15 +93,20 @@ func findCmp(spec bsoncompare.Spec) func(t failer, oracle, moncko findResult) {
 	return func(t failer, oracle, moncko findResult) { compareResults(t, oracle, moncko, spec) }
 }
 
-// aggProbe is a symmetric Probe: run an aggregate over coll on both backends and compare the result
-// documents by spec. The caller's pipeline must impose a total sort (a leading/trailing $sort that includes
-// _id) for an ordered spec — projectPipeline does (I6).
-func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec) Check {
-	cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+// aggCmdProbe is a symmetric Probe over a full aggregate COMMAND, so the caller can attach extra command
+// fields (e.g. a hint), compared by spec. The caller's pipeline must impose a total sort (a leading/trailing
+// $sort that includes _id) for an ordered spec — projectPipeline does (I6).
+func aggCmdProbe(cmd bson.D, spec bsoncompare.Spec) Check {
 	return move[findResult]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
 		cmp:     findCmp(spec),
 	}
+}
+
+// aggProbe is a symmetric Probe over the standard aggregate command (aggregate+pipeline+cursor) for coll —
+// the no-extra-fields case of aggCmdProbe.
+func aggProbe(coll string, pipeline bson.A, spec bsoncompare.Spec) Check {
+	return aggCmdProbe(bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD())), spec)
 }
 
 // findProbeOnDB is a symmetric Probe over a find on db.coll with a TOTAL sort (the caller's sort + the _id:1
@@ -118,6 +123,17 @@ func findProbeOnDB(db, coll string, filter, sort bson.D, spec bsoncompare.Spec) 
 // findProbe is a symmetric Probe over a find on the test database "d" (the db "d" case of findProbeOnDB).
 func findProbe(coll string, filter, sort bson.D, spec bsoncompare.Spec) Check {
 	return findProbeOnDB("d", coll, filter, sort, spec)
+}
+
+// findHintProbe is findProbe with an index hint attached (a find OPTION, unlike update/delete where the hint
+// is a statement field). A hint that resolves to no index is a command error; a valid hint never changes which
+// documents match — so the spec comparison is the same as an un-hinted find.
+func findHintProbe(coll string, filter, sort bson.D, hint any, spec bsoncompare.Spec) Check {
+	o := options.Find().SetSort(withIDTiebreak(sort)).SetHint(hint)
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, filter, o) },
+		cmp:     findCmp(spec),
+	}
 }
 
 // withIDTiebreak appends a trailing {_id:1} to a sort unless _id is already a sort key (I6).
@@ -242,6 +258,17 @@ func updateProbe(coll string, updates bson.A) Check {
 	return move[updateOutcome]{
 		advance: func(t failer, c *mongo.Client, _ *seqState) updateOutcome { return runUpdate(t, c, coll, updates) },
 		cmp:     compareUpdateOutcome,
+	}
+}
+
+// deleteProbe runs one delete command on both backends and compares the write outcome (deleted count +
+// write-errors) — a move over deleteOutcome.
+func deleteProbe(coll string, deletes bson.A, ordered bool) Check {
+	return move[deleteOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) deleteOutcome {
+			return runDelete(t, c, coll, deletes, ordered)
+		},
+		cmp: compareDeleteOutcome,
 	}
 }
 
