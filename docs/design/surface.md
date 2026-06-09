@@ -1,12 +1,11 @@
 # surface — the scope ledger as a first-class spine (design)
 
-> **Status: design, for discussion → guides the surface-registry transition.** Companion to
+> **Status: the implemented surface model (the registry transition is complete).** Companion to
 > [`architecture.md`](architecture.md) §0 (the trichotomy), §1 (mongo owns the spec), §4 (package
-> graph), §6 (scope ledger) and to [`testing.md`](testing.md) (evidence). This doc formalizes the
-> ownership model for moncko's surface declarations: a single **definition spine** that owns *what
-> exists* and *what is promised*, with implementation and tests as **attachments**. It supersedes the
-> ownership decision recorded in [`docs/issues/surface-registry-transition.md`](../issues/surface-registry-transition.md)
-> — §9 states the delta.
+> graph), §6 (scope ledger) and to [`testing.md`](testing.md) (evidence). This doc is the canonical
+> ownership model for moncko's surface declarations: a single **definition spine**
+> (`internal/catalogue`) that owns *what exists* and *what is promised*, with implementation (the typed
+> `Exec` binding) and tests (evidence) as **attachments**. §9 records the ownership amendment it settled.
 
 ## 1. What this is — the ledger §6 already specified
 
@@ -377,6 +376,24 @@ var evidenceRunners = []evidenceRunner{failLoudRunner, commandErrorRunner, stage
 `run`). The completeness meta-test (§8) gains a clause: every `RunnerDef` has exactly one registered
 `runner`, and every row's token names a known `RunnerDef`.
 
+**As built — the runner collapse is *two* registries, not one (the build-tag fork).** The single
+`runner[P]` above is the design intent, but `run`/`execute` references `*backends`, which is
+`//go:build conformance`-only — so a single `run`-bearing registry would force `checkRows` (payload-shape
++ case-coverage validation) under the conformance tag too, moving it out of the hermetic suite (a
+coverage regression). The faithful collapse therefore splits the one interface into two registries that
+**share the payload builders**: a hermetic `payloadChecker[P]` (payloads + `valid` + coverage, in
+`internal/mongotest/surface_checkers_test.go`) driving one `checkRows`/`TestSurfaceGuaranteesHaveEvidence`
+pass, and a conformance `payloadExecutor[P]` (payloads + `run`, in `surface_executors_test.go`,
+`//go:build conformance`) driving one `execute`/`TestDiffSurfaceGuarantees` pass. The completeness clause becomes a
+bijection over **each** registry — `TestSurfaceCheckerRunnerBijection` (hermetic) and
+`TestSurfaceExecutorRunnerBijection` (conformance) — so every `RunnerDef` has exactly one checker and
+exactly one executor, restoring the per-runner deletion signal a single collapsed driver would lose. The
+coverage check generalizes to coverage *keys* — `coverage func(P) any` (the key a payload covers) +
+`expected func(row) []any` (the keys a row requires) — so case-aware runners (key = `EvidenceCase`,
+expected = `row.Evidence.Cases`) and `renameCommandReply` (key = its reply-state) unify under one
+`checkRows`; caseless runners set both nil. (A literal single registry remains possible; its cost is
+payload-shape validation becoming conformance-only — a deliberate trade this fork declines.)
+
 **The set-valued wrinkle — do not over-simplify.** The contract is not always a single shape.
 `exprParity` rows are all `parity / standaloneOK / evalTime`, but their `Compare` varies by region
 (`byteExact` for decimal, `boundedDoubleApprox` for trig). That is why `RunnerDef.Compare` is a
@@ -392,16 +409,12 @@ spec"); the live oracle owns the code, the payload carries the probed value (§1
 
 ## 9. What this revises (the ownership amendment)
 
-This model **changes a landed decision** and does so explicitly rather than by drift.
-`surface-registry-transition.md` currently records:
-
-> Production packages own declarations for the surfaces they implement: atom names, regions, guarantee
-> rows, parser/dispatch metadata, and any data-only semantic boundaries needed to describe a row.
-
-The delta: **atom names + guarantee rows + definition-metadata move off the production package onto
-the spine.** The production package is left owning exactly one thing — the **typed `Exec` binding**
-(and reading spine metadata for runtime behaviour). The transition issue's other decisions stand
-unchanged:
+This model **changed a landed decision** explicitly rather than by drift. The transition originally
+landed with production packages owning their surface declarations (atom names, regions, guarantee rows,
+parser/dispatch metadata). The amendment this doc settled moved ownership onto the spine:
+**atom names + guarantee rows + definition-metadata live on `internal/catalogue`, not the production
+package.** The production package is left owning exactly one thing — the **typed `Exec` binding** (and
+reading spine metadata for runtime behaviour). The other ownership decisions stood unchanged:
 
 - `internal/surface` still owns the row schema and `Registry[T]` mechanics.
 - `internal/mongotest` still owns executable evidence (BSON payloads, generators, oracle setup); test
@@ -491,8 +504,9 @@ is independently reviewable (one commit per family or tighter):
    `genDoc`/`genSpec` cannot share). Folding either would drop coverage, so keeping them bespoke is the
    faithful collapse — not all atoms unconditionally, only those whose differential is the common shape.)*
 
-Each step lands with the adversarial review loop per chunk; the suite (incl. the
-`surface-registry-transition` meta-tests, retargeted) stays green at every commit.
+Each step landed with the adversarial review loop per chunk; the surface meta-tests stayed green at
+every commit. The migration is complete: `internal/catalogue` is the single source of truth, every
+family binds `Exec` against it, and the per-family bundled declarations are gone.
 
 ## 12. Resolved decisions
 
@@ -512,9 +526,10 @@ Each step lands with the adversarial review loop per chunk; the suite (incl. the
    + compare** in `mongotest` — the differential **runs them all** (no routing classifier). The §8
    **coverage / consistency** meta-tests enforce the layered cover; the **widening** pass tightens the
    value-level boundaries.
-4. **Issue retarget** — done: `surface-registry-transition.md` is retargeted to the §11 steps and
-   `architecture.md` §6 points here. Close-out (per Issue triage) promotes the lasting rationale here
-   and deletes the issue when the migration lands.
+4. **Transition issue closed** — done: the migration landed and its lasting rationale was promoted into
+   this doc (the runner-contract two-registry fork → §8.1; the ownership amendment → §9; the input-space
+   region model → §3.1 and §12 item 7). The transition issue doc was then deleted per Issue triage; its
+   history is in `git log --all -- docs/issues/surface-registry-transition.md`.
 5. **Hermetic case→code switch** — **dropped.** The payload owns `expectedCode`, the live oracle proves
    it, and the recorded corpus (testing.md §8) is the proper hermetic pin when it lands. Removing the
    curated `stageParseErrorExpectedCode` switch deletes ~110 lines and the §1 spec-copy; code-
@@ -727,5 +742,3 @@ exact-equality checks of step 2 so the collapse is provably behaviour-preserving
   single-declaration facility), §4 (package graph), §6 (scope ledger).
 - [`testing.md`](testing.md) §6 (generators read operator-declaration metadata), §9 (coverage ↔
   ledger ↔ dispatch binding).
-- [`docs/issues/surface-registry-transition.md`](../issues/surface-registry-transition.md) — the
-  transition this doc re-plans; its ownership decision is amended by §9.
