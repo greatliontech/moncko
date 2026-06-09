@@ -398,12 +398,20 @@ framing assumed — looking closely, each non-math family carries real structure
   is NOT complete (see Remaining below). The genuinely-vacuous (total, never-error) families are
   `$type`/`$isArray`/`$isNumber`, `hashed`, `comparisonBoolean`, and `$getField` (a non-object input → missing,
   not an error); `convert` is coupled/multi-arm (separate assessment).
-- **stringCase ($toLower/$toUpper) — REMAINING (dishonest lumped region).** Derisked from `internal/expr/string.go`
-  caseExpr.Eval: both COERCE via `coerceToString` — the EXACT $substr shape. So the honest cover is the substr
-  two-region cover (string-coercible success / non-coercible 16007 error, **NO null region** — nullish → "" is a
-  success; Date/Timestamp excluded loud-115), REUSING the existing `stringCoercible`/`nonStringCoercible`
-  ClassifierTokens + `genStringCoercibleV`/`genNonStringCoercibleV` sources. The current `stringCasePartition`
-  dishonestly claims byteExact "string-coercible" over `anyTypeKinds` (a bool → 16007, riding free).
+- **stringCase ($toLower/$toUpper/$strcasecmp) — LANDED** (`test(mongotest): split the stringCase family into
+  honest per-outcome regions`): the 27th enforced family. All three COERCE their (first) operand via
+  `coerceToString`, so they share the §3.1-honest **coerceToString cover** — `substrPartition` generalized to
+  `coerceStringPartition` (string-coercible success / non-coercible 16007 error, **NO null region** — nullish → ""
+  is a success; Date/Timestamp excluded loud-115), reusing the existing `stringCoercible`/`nonStringCoercible`
+  ClassifierTokens. The dishonest single "string-coercible over `anyTypeKinds`" region (a bool → 16007 rode free)
+  is retired. The success source `genStringCaseCoercibleV` draws the **FULL coercible set** (string/int/long/double
+  incl. NaN/Inf/-0, decimal incl. NaN/Inf/-0/high-precision) — NOT $substr*'s int-only source — preserving the
+  prior lumped corpus's coverage (no silent downscoping); this **PROVES `coerceToString(double/decimal)` byteExact
+  at @1000** (the BID `Decimal128.String` = mongod's `Decimal128::toString`), the `substr-numeric-coercion`
+  deferral's blocker (closing it now needs only widening $substr*'s generator). `$strcasecmp` is binary — the
+  region runs hold its 2nd operand at a valid constant ("abc"); the two-operand / comparison space → the agreement
+  run `TestDiffStringCaseAgreement`. generator⊆Domain enforced; fresh-eyes review found no H/M (one L + a nit
+  fixed). **Remaining**: getSetField.
 - **getSetField ($setField/$unsetField) — REMAINING (dishonest lumped region; the $concat/$strLen asymmetry).**
   Derisked from `internal/expr/field.go`: `$getField` is genuinely TOTAL on its input (non-object → missing, never
   errors — stays a single vacuous region), but `$setField`/`$unsetField` are the ts 3-region shape with isObject —

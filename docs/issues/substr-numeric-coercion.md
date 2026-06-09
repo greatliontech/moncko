@@ -41,4 +41,13 @@ Add a double (and, once the decimal rendering gap closes, a decimal) arm to
 `genStringCoercibleV` and to the `genSubstrSpec` agreement corpus; if finite double `%g`
 proves byteExact, land that arm and narrow this gap to non-finite-double + decimal. When
 the whole `stringCoercible` Domain is exercised, promote the rationale into the
-`genStringCoercibleV` / `substrPartition` comments and delete this issue doc.
+`genStringCoercibleV` / `coerceStringPartition` comments and delete this issue doc.
+
+NOTE (stringCase landing): the string-case ops ($toLower/$toUpper/$strcasecmp) share
+`coerceStringPartition` and their success source `genStringCaseCoercibleV` DOES exercise the
+full coercible set (string/int/long/double incl. NaN/Inf, decimal incl. NaN/Inf/-0/high-
+precision) byteExact at conformance @1000 — so `coerceToString`'s double/decimal rendering is
+now PROVEN byteExact. Closing this gap requires only widening `$substr*`'s `genStringCoercibleV`
+to draw double/decimal (its held index 0 / length 1000 capture the whole coerced string, so the
+substring equals the coerced string the string-case ops already prove) + the `genSubstrSpec`
+agreement corpus, then promote-and-delete.
