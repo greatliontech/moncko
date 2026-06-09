@@ -207,6 +207,18 @@ framing assumed — looking closely, each non-math family carries real structure
   the asymmetric `arrayLogical` cluster — $size/$in/$anyElementTrue/$allElementsTrue ERROR on nullish while
   $arrayElemAt/$first/$last/$concatArrays return null, a $concat/$strLen-style per-atom split) each on the proven
   pattern; some positional ($slice/$arrayElemAt/$indexOfArray index args → the agreement run).
+- **`arrayLogical` ($size/$arrayElemAt/$first/$last/$concatArrays/$in/$anyElementTrue/$allElementsTrue) — LANDED**
+  (`test(mongotest): split the arrayLogical family into honest per-outcome regions`): the $concat/$strLen
+  asymmetry with `isArray`, the 11th enforced family. Derisked from `internal/expr/array.go`: the atoms DISAGREE on
+  nullish, splitting by null-handling group (NOT the old accessor/setArray grouping, which crossed the boundary) —
+  **null-propagating** ($arrayElemAt/$first/$last/$concatArrays: array→logicalOrdered success / nullish→null /
+  non-array→error) and **null-erroring** ($size/$in/$any/$all: array→success / ANY non-array INCLUDING nullish→
+  error 17124/40081/17040/17041, no null region). Success is the value-level `isArray` ClassifierToken compared
+  logicalOrdered (an accessed/contained element may be a document). Single-operand $a (the $arrayElemAt index / $in
+  search value held valid); the positional/variadic/arity space → `TestDiffArrayAccessor/SetAgreement` (§6).
+  $map/$filter keep `mapFilterPartition` + the shared `genArrayAccessorDoc`. **Remaining array families**: $reduce,
+  $map/$filter, $sortArray, $zip, setOps (the still-lumped array-VALUED families on `lumpedArrayPartition`/
+  `mapFilterPartition`/`reducePartition`).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
