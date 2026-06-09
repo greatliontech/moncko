@@ -90,11 +90,15 @@ func classifierPred(token string) func([]value.Value) bool {
 			return len(args) == 1 && !value.IsNumeric(args[0]) && !isDateVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
 	case "nonArray":
-		// the array operators' error region: a non-array non-nullish operand (per-op code 34435/28724/40090).
-		// A nullish operand is the null region; an array is the success region.
+		// the null-PROPAGATING array operators' error region: a non-array non-nullish operand (per-op code
+		// 34435/28724/40090). A nullish operand is the null region; an array is the success region.
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isArrayVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
+	case "nonArrayStrict":
+		// the null-ERRORING array operators' error region ($size/$in/$any/$all): ANY non-array operand,
+		// INCLUDING nullish (these ops error on null/missing — 17124/40081/17040/17041 — unlike $arrayElemAt).
+		return func(args []value.Value) bool { return len(args) == 1 && !isArrayVal(args[0]) }
 	case "stringOrNullish":
 		// the regex success region: a string (the match subject) OR a nullish input (the defined "no-match"
 		// result — null/[]/false per atom, NOT an error). The complement of concatNonString.

@@ -262,10 +262,10 @@ func genArrayAccessorSpec(t *rapid.T) bson.D {
 	}
 }
 
-// The array-accessor operators ($size/$arrayElemAt/$first/$last) are driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region.
-// genArrayAccessorDoc / genArrayAccessorSpec above are its bound corpus + spec generators (genArrayAccessorDoc
-// is also the shared corpus for $map/$filter).
+// genArrayAccessorDoc / genArrayAccessorSpec feed the regions-⊥-agreement run TestDiffArrayAccessorAgreement
+// (expr_arraylogical_regions_diff_test.go) — the mixed index / arity space the honest per-outcome arrayLogical
+// region runs (driven by TestDiffRegions) hold at a valid constant. genArrayAccessorDoc is also the shared
+// corpus for $map/$filter (still a region run).
 
 // --- $map / $filter differential (the loop-variable binding) ---
 
@@ -392,9 +392,9 @@ func genSetArraySpec(t *rapid.T) bson.D {
 	}
 }
 
-// $concatArrays/$in/$anyElementTrue/$allElementsTrue are driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "array" region (shared
-// with the array accessors). genSetArrayDoc / genSetArraySpec above are its bound corpus + spec generators.
+// genSetArrayDoc / genSetArraySpec feed the regions-⊥-agreement run TestDiffArraySetAgreement
+// (expr_arraylogical_regions_diff_test.go) — the mixed variadic / search-value / arity space the honest
+// per-outcome arrayLogical region runs (driven by TestDiffRegions) hold at a valid constant.
 
 // --- $mergeObjects / $objectToArray / $arrayToObject differential ---
 

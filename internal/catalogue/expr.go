@@ -779,25 +779,51 @@ func GetSetFieldPartitions() map[string]surface.Partition {
 	return m
 }
 
-// arrayLogicalAtoms are the array-input operators compared with the logical compare: the accessors
-// ($size/$arrayElemAt/$first/$last — an accessed element may be a document, so root field order is relaxed)
-// and the concat/membership/truthiness operators ($concatArrays/$in/$anyElementTrue/$allElementsTrue). Each
-// is a single logicalOrdered "array" region (the shared mapFilterPartition, {int,nullish,other}): an array
-// input yields the result, a non-array rejects (per-op codes) and a nullish input yields null/missing, all
-// riding free through the outcome-aware compareResults. They share the {_id, arr|a|b} array corpus
-// (array/null/missing/non-array-int) with $map/$filter, so they reuse the same region. The corpus emits only
-// int among the numerics (no long/double/decimal) — claim what is proven.
+// arrayLogicalAtoms are the array-INPUT operators (a value-level isArray success WITHIN OperandOther, compared
+// logicalOrdered — an accessed/contained element may be a document, so root field order is relaxed). Derisked
+// from the prod impl (internal/expr/array.go): they DISAGREE on a nullish input (the $concat/$strLen asymmetry,
+// with isArray) — so they carry TWO partitions:
+//   - NULL-PROPAGATING ($arrayElemAt/$first/$last/$concatArrays): array → result, nullish → null, non-array →
+//     error (arrayLogicalNullPropPartition).
+//   - NULL-ERRORING ($size/$in/$anyElementTrue/$allElementsTrue): array → result, ANY non-array INCLUDING
+//     nullish → error (arrayLogicalStrictPartition; $size→17124, $in→40081, $any/$all→17040/17041).
+//
+// The positional / variadic / arity space ($arrayElemAt index, $in search value, $concatArrays variadic, the
+// 16020 arity rows) is a regions-⊥-agreement run (domain-algebra.md §6).
 var arrayLogicalAtoms = []string{
 	"$size", "$arrayElemAt", "$first", "$last",
 	"$concatArrays", "$in", "$anyElementTrue", "$allElementsTrue",
 }
+var arrayLogicalNullPropAtoms = []string{"$arrayElemAt", "$first", "$last", "$concatArrays"}
+var arrayLogicalStrictAtoms = []string{"$size", "$in", "$anyElementTrue", "$allElementsTrue"}
 
-// ArrayLogicalPartitions maps each array-input logical operator to the shared logicalOrdered "array"
-// partition (mapFilterPartition; §3.1, §11.5).
+// arrayLogicalNullPropPartition: logicalOrdered array success | null | non-array error ({¬array ∧ ¬nullish}).
+func arrayLogicalNullPropPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("array", "isArray", surface.CompareLogicalOrdered),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-array error", "nonArray"),
+	}}
+}
+
+// arrayLogicalStrictPartition: logicalOrdered array success | non-array error claiming EVERY non-array INCLUDING
+// nullish (nonArrayStrict = ¬isArray). No null region — these ops error on a nullish input. The $strLen shape.
+func arrayLogicalStrictPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("array", "isArray", surface.CompareLogicalOrdered),
+		exprClassifierErrorRegion("non-array error", "nonArrayStrict"),
+	}}
+}
+
+// ArrayLogicalPartitions maps each array-input logical operator to its per-outcome partition by null-handling
+// group ($arrayElemAt/$first/$last/$concatArrays null-propagate; $size/$in/$any/$all error on nullish) (§3.1, §11.5).
 func ArrayLogicalPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arrayLogicalAtoms))
-	for _, n := range arrayLogicalAtoms {
-		m[n] = mapFilterPartition()
+	for _, n := range arrayLogicalNullPropAtoms {
+		m[n] = arrayLogicalNullPropPartition()
+	}
+	for _, n := range arrayLogicalStrictAtoms {
+		m[n] = arrayLogicalStrictPartition()
 	}
 	return m
 }

@@ -84,6 +84,14 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "arith", label: "date numeric-or-date", atom: "$add", region: "numeric-or-date", operand: genArithNumOrDateV},
 		{family: "arith", label: "date null", atom: "$add", region: "null", operand: genStrNullishV},
 		{family: "arith", label: "date error", atom: "$add", region: "non-numeric error", operand: genArithNonNumNonDateV},
+		// arrayLogical, two null-handling groups (the $concat/$strLen asymmetry with isArray). Null-propagating
+		// ($arrayElemAt/$first/$last/$concatArrays): array success / null / non-array(non-nullish) error.
+		// Null-erroring ($size/$in/$any/$all): array success / non-array-INCLUDING-nullish error, no null region.
+		{family: "arrayLogical", label: "arrLog array", atom: "$arrayElemAt", region: "array", operand: genArrayV},
+		{family: "arrayLogical", label: "arrLog null", atom: "$arrayElemAt", region: "null", operand: genStrNullishV},
+		{family: "arrayLogical", label: "arrLog error", atom: "$arrayElemAt", region: "non-array error", operand: genNonArrayV},
+		{family: "arrayLogical", label: "arrLog strict array", atom: "$size", region: "array", operand: genArrayV},
+		{family: "arrayLogical", label: "arrLog strict error", atom: "$size", region: "non-array error", operand: genNonArrayInclNullishV},
 	}
 }
 

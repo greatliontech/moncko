@@ -239,12 +239,20 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The array-INPUT logical operators, two null-handling groups (the $concat/$strLen asymmetry with
+			// isArray). Null-propagating ($arrayElemAt/$first/$last/$concatArrays): array → logicalOrdered success,
+			// nullish → null, non-array → error. Null-erroring ($size/$in/$any/$all): array → success, ANY
+			// non-array INCLUDING nullish → error (no null region). The positional / variadic / arity space is a
+			// regions-⊥-agreement run (TestDiffArrayLogicalAgreement).
 			name:     "arrayLogical",
 			parts:    catalogue.ArrayLogicalPartitions(),
-			coverage: genStringConcatOperand,
+			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "accessor", atom: "$size", region: "array", ops: []string{"$size", "$arrayElemAt", "$first", "$last"}},
-				{label: "setArray", atom: "$concatArrays", region: "array", ops: []string{"$concatArrays", "$in", "$anyElementTrue", "$allElementsTrue"}},
+				{label: "arrLog array", atom: "$arrayElemAt", region: "array", ops: arrayLogicalNullPropExprOps},
+				{label: "arrLog null", atom: "$arrayElemAt", region: "null", ops: arrayLogicalNullPropExprOps},
+				{label: "arrLog error", atom: "$arrayElemAt", region: "non-array error", ops: arrayLogicalNullPropExprOps},
+				{label: "arrLog strict array", atom: "$size", region: "array", ops: arrayLogicalStrictExprOps},
+				{label: "arrLog strict error", atom: "$size", region: "non-array error", ops: arrayLogicalStrictExprOps},
 			},
 		},
 		{
