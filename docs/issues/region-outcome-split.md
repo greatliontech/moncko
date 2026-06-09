@@ -288,6 +288,22 @@ framing assumed — looking closely, each non-math family carries real structure
   families**: `$dateFromParts` (`lumpedKinds`' sole user), `dateValue` (dateToParts/dateMath), `dateToString`,
   `dateFromString` — derisk each (richer coercion + part-document constructors). Other remaining: `$substr*`
   (coercing), `typeOp` $binarySize/$bsonSize, object families, structural-arity.
+- **`dateValue` ($dateToParts + the date arithmetic $dateAdd/$dateSubtract/$dateDiff/$dateTrunc) — LANDED**
+  (`test(mongotest): split the dateValue family into honest per-outcome regions`): the 18th enforced family,
+  REUSING dateExtract's `isDateCoercible`/`nonDateCoercible` closures. Derisked from `internal/expr/date.go` +
+  `datemath.go`: all 5 coerce via `coerceToDateMillis` (= `coercibleToDate` = `isDateCoercible`), short-circuit a
+  nullish operand to null, reject a non-date. **The load-bearing finding:** each atom evaluates its OTHER args
+  BEFORE the date coercibility check, so the region runs hold every other arg (unit/amount/endDate/tz/binSize/
+  iso8601/startOfWeek) valid — a nullish other-arg would short-circuit a non-date operand to null instead of the
+  error. `$dateDiff`'s endDate is held at `{$toDate:0}`. The arg space → `TestDiffDateToPartsAgreement` /
+  `TestDiffDateMathAgreement` (old gens moved verbatim). The now-unused `dateValueKinds` was deleted. **Mid-impl
+  discovery (filed):** date ARITHMETIC overflows mongod's range on an extreme Datetime (int64 min + $dateSubtract →
+  mongod 5166406, moncko silently wraps — a pre-existing moncko bug, `docs/issues/date-arith-overflow.md`). The old
+  corpus already bounded its Datetime range around it; the success source `genDateValueDateV` restores that bound
+  (the date-arithmetic success region's §3.1 true edge), while dateExtract keeps the full range (extraction never
+  overflows). **Remaining date families**: `$dateFromParts` (`lumpedKinds`' sole user — a part-document
+  constructor, trickiest), `dateToString` (onNull changes null handling), `dateFromString` (string operand /
+  loud-unimplemented — see `docs/issues/datefromstring.md`).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
