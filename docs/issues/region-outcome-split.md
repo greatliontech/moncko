@@ -259,6 +259,21 @@ framing assumed — looking closely, each non-math family carries real structure
   **byteExact** (folds yield scalars or arrays-of-scalars, never constructed documents). The now-unused
   `reducePartition()` was deleted. **Remaining array-valued**: $zip (the last lumped one — its inputs-of-arrays
   operand + useLongestLength/defaults shape needs derisking before the partition is chosen).
+- **`zip` ($zip) — LANDED** (`test(mongotest): split the zip family into honest per-outcome regions`): the 16th
+  enforced family, completing the array-valued cluster (arrayOp/reduce/sortArray/zip). Derisked from
+  `internal/expr/zip.go`: `$zip`'s operand is a LIST of arrays, but the **single-input reduction** (`inputs: [$a]`)
+  collapses it to the proven `arrayOpPartition` shape — `$a` array → byteExact transpose `[[a0],[a1],…]`, nullish →
+  null (the first nullish input short-circuits), non-array → `CodeZipInputNonArray` (34468). **This is the
+  spec-prescribed factoring, not a shortcut**: per `domain-algebra.md §6` the multi-input order-dependent
+  null-vs-error precedence (e.g. `[array, null, non-array]`→null vs `[non-array, null]`→error) is genuinely NOT a
+  clean region — encoding evaluation order into a region predicate is a category error — so the
+  multiple-inputs / min-vs-max length / useLongestLength / defaults / precedence space is the orthogonal agreement
+  run `TestDiffZipAgreement` (the old mixed `genZipDoc`/`genZipSpec`, compared **byteExact** — transpose rows hold
+  scalars, never constructed documents). Zero coverage loss. The now-unused `lumpedArrayPartition()` was deleted
+  (`lumpedKinds` kept — `$dateFromParts` is its sole remaining user); `expr_arrayvalue_regions_diff_test.go`
+  renamed → `expr_zip_regions_diff_test.go`. **The array-valued cluster is complete.** Remaining lumped families:
+  `$dateFromParts` (and the other date families), `$substr*` (coercing), `typeOp` $binarySize/$bsonSize, the
+  object families, and the structural-arity slice.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
