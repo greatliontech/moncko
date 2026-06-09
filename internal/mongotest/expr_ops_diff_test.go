@@ -443,9 +443,10 @@ func genFieldArg(t *rapid.T) any {
 }
 
 // The field-access operators ($getField/$setField/$unsetField) are driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "object" region.
-// genGetSetFieldDoc / genGetSetFieldSpec (expr_getsetfield_regions_diff_test.go) are its bound corpus + spec
-// generators; genFieldArg above is their shared 'field' operand generator.
+// TestDiffRegions (docs/design/surface.md §11.5): $getField a vacuous total "any type" region (never errors on
+// its input), $setField/$unsetField the isObject success / null / non-object error cover. genFieldArg above is
+// the shared 'field' operand generator; the per-outcome + agreement gens are in
+// expr_getsetfield_regions_diff_test.go (genGetFieldDoc/genSetField*Doc + genGetSetFieldDoc/Spec).
 
 // --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
 

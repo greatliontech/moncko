@@ -166,6 +166,13 @@ func singleOperandRuns() []singleOperandRun {
 		// unlike $substr*'s conservatively int-only source). nullish folds into success (→ ""), so no null region.
 		{family: "stringCase", label: "string-coercible", atom: "$toLower", region: "string-coercible", operand: genStringCaseCoercibleV},
 		{family: "stringCase", label: "non-coercible error", atom: "$toLower", region: "non-coercible error", operand: genNonStringCoercibleV},
+		// $setField/$unsetField: the isObject 3-region cover (the object-family closures) — an object input →
+		// byteExact set/remove, a nullish input → null, a non-object input → 4161105. ($getField's "any type" run
+		// is a vacuous total region — non-object → missing, never errors — so it carries no generator⊆Domain entry,
+		// like $type/hashed.)
+		{family: "getSetField", label: "setField object", atom: "$setField", region: "object", operand: genObjectV},
+		{family: "getSetField", label: "setField null", atom: "$setField", region: "null", operand: genStrNullishV},
+		{family: "getSetField", label: "setField error", atom: "$setField", region: "non-object error", operand: genNonObjectV},
 		// object operators: the document-input ops disagree on nullish — $mergeObjects folds nullish into success
 		// (a lone nullish → {}), $objectToArray returns null. Success is the value-level isObject (compared
 		// logicalOrdered). $arrayToObject's success is the value-level validPairArray (mirrors arrayToObjectPair).

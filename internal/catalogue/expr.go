@@ -819,30 +819,48 @@ func RegexPartitions() map[string]surface.Partition {
 }
 
 // getSetFieldAtoms are the field-access operators ($getField reads a literal-named field, $setField
-// sets/appends/removes one, $unsetField removes one) — each a single byteExact "object" region claiming
-// anyTypeKinds: the success holds for an object/document input (byte-exact: $setField preserves field
-// order — in-place update, append, remove), while a nullish input yields null and any non-object input
-// (a number of any kind, a string, a date, …) yields missing ($getField) or rejects (4161105, $setField) —
-// all riding free through the outcome-aware compareResults. The corpus input spans every BSON kind (a scalar
-// "$x" drawn from genValue, an object "$dd"/"$$ROOT", null, a missing path), so the region claims all six
-// kinds. Field-arg validation (3041704/4161106-4161108) also rides free.
+// sets/appends/removes one, $unsetField removes one) — the §3.1-honest split (region-outcome-split): they
+// DISAGREE on a non-object input (the $concat/$strLen asymmetry, with isObject), so they carry SEPARATE
+// partitions. $getField is TOTAL on its input (a non-object → missing, never an error → getFieldTotalPartition,
+// a vacuous "any type" region); $setField/$unsetField REJECT a non-object input (4161105 → setFieldPartition,
+// the isObject success / null / non-object error cover). The field-arg / value space is a regions-⊥-agreement
+// run (TestDiffGetSetFieldAgreement).
 var getSetFieldAtoms = []string{"$getField", "$setField", "$unsetField"}
 
-// getSetFieldPartition is the input-space partition for the field-access operators: one byteExact "object"
-// region.
-func getSetFieldPartition() surface.Partition {
+// getFieldTotalPartition is $getField's input-space partition — a single byteExact "any type" region. Derisked
+// from the prod impl (internal/expr/field.go getFieldExpr.Eval): $getField is TOTAL on its input — a document
+// yields the field value (or missing), a nullish input → null, a NON-object input → missing, all defined
+// byteExact results, NEVER an error. So it stays a vacuous total region (like $type/$isArray/hashed), genuinely
+// honest over every kind. The field-arg validation (a non-string field → 3041704) is a positional axis — held
+// valid in the region run, its space rides the agreement run.
+func getFieldTotalPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("object", anyTypeKinds, surface.CompareByteExact),
+		exprParityRegion("any type", anyTypeKinds, surface.CompareByteExact),
 	}}
 }
 
-// GetSetFieldPartitions maps each field-access atom to its byteExact "object" partition (§3.1, §11.5).
+// setFieldPartition is the §3.1-honest per-outcome cover for $setField/$unsetField (region-outcome-split). Unlike
+// $getField, they REJECT a non-object input — derisked from internal/expr/field.go setFieldExpr.Eval: an object
+// input → byteExact set/remove (field order preserved, in-place/append), a nullish input → null, a non-object
+// non-nullish input → the 4161105 error (CodeSetFieldInputType, = mongod uassert(4161105)). The success boundary
+// is value-level (a document is OperandOther), so the isObject ClassifierToken, reusing the object-family
+// closures. The field-arg / value space (3041704/4161106-4161108, $$REMOVE) is the agreement run.
+func setFieldPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("object", "isObject", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-object error", "nonObjectError"),
+	}}
+}
+
+// GetSetFieldPartitions maps each field-access atom to its partition — $getField the total "any type" region,
+// $setField/$unsetField the isObject per-outcome cover (§3.1, §11.5).
 func GetSetFieldPartitions() map[string]surface.Partition {
-	m := make(map[string]surface.Partition, len(getSetFieldAtoms))
-	for _, n := range getSetFieldAtoms {
-		m[n] = getSetFieldPartition()
+	return map[string]surface.Partition{
+		"$getField":   getFieldTotalPartition(),
+		"$setField":   setFieldPartition(),
+		"$unsetField": setFieldPartition(),
 	}
-	return m
 }
 
 // arrayLogicalAtoms are the array-INPUT operators (a value-level isArray success WITHIN OperandOther, compared

@@ -292,11 +292,21 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The field-access operators: per-atom honest covers (the $concat/$strLen asymmetry, with isObject).
+			// $getField is TOTAL on its input (non-object → missing, never errors) → a vacuous "any type" region;
+			// $setField/$unsetField REJECT a non-object input (4161105) → the isObject success / null / non-object
+			// error cover. The field-arg / value space is a regions-⊥-agreement run (TestDiffGetSetFieldAgreement).
+			// The coverage gen is genObjectInputV (document/nullish/non-object) — chosen to drive the $setField
+			// split; the $getField "any type" region absorbs every sampled operand, and its long/decimal inputs
+			// (all → missing, like any non-object) ride the agreement run's full-kind genValue(0) corpus.
 			name:     "getSetField",
 			parts:    catalogue.GetSetFieldPartitions(),
-			coverage: genAnyTypeOperand,
+			coverage: genObjectInputV,
 			runs: []regionRunMeta{
-				{label: "object", atom: "$getField", region: "object", ops: []string{"$getField", "$setField", "$unsetField"}},
+				{label: "getField any type", atom: "$getField", region: "any type", ops: []string{"$getField"}},
+				{label: "setField object", atom: "$setField", region: "object", ops: []string{"$setField", "$unsetField"}},
+				{label: "setField null", atom: "$setField", region: "null", ops: []string{"$setField", "$unsetField"}},
+				{label: "setField error", atom: "$setField", region: "non-object error", ops: []string{"$setField", "$unsetField"}},
 			},
 		},
 		{
