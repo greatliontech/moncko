@@ -84,6 +84,34 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $binarySize: split out of the vacuous "any type" region into one honest three-region cover — a
+			// string/BinData operand → byteExact length, nullish → null, any other non-nullish operand → the 51276
+			// error. The success boundary is value-level (a BinData is OperandOther), so a ClassifierToken. The op
+			// is unary/bare (no arg-shape space), so there is NO agreement run.
+			name:     "binarySize",
+			parts:    catalogue.BinarySizePartitions(),
+			coverage: genBinarySizeOperand,
+			runs: []regionRunMeta{
+				{label: "binary-sizeable", atom: "$binarySize", region: "binary-sizeable", ops: binarySizeExprOps},
+				{label: "binary null", atom: "$binarySize", region: "null", ops: binarySizeExprOps},
+				{label: "binary error", atom: "$binarySize", region: "non-sizeable error", ops: binarySizeExprOps},
+			},
+		},
+		{
+			// $bsonSize: split out of the vacuous "any type" region into one honest three-region cover — a document
+			// operand → byteExact serialized size, nullish → null, any other non-nullish operand (incl. an array) →
+			// the 31393 error. The success boundary is value-level (a document is OperandOther), so a ClassifierToken.
+			// Unary/bare, so NO agreement run.
+			name:     "bsonSize",
+			parts:    catalogue.BsonSizePartitions(),
+			coverage: genBsonSizeOperand,
+			runs: []regionRunMeta{
+				{label: "bson-sizeable", atom: "$bsonSize", region: "bson-sizeable", ops: bsonSizeExprOps},
+				{label: "bson null", atom: "$bsonSize", region: "null", ops: bsonSizeExprOps},
+				{label: "bson error", atom: "$bsonSize", region: "non-document error", ops: bsonSizeExprOps},
+			},
+		},
+		{
 			name:     "bitwise",
 			parts:    catalogue.BitwisePartitions(),
 			coverage: genBitwiseOperand,

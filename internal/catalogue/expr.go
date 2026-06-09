@@ -48,6 +48,14 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(name, TypeOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
+	for _, name := range binarySizeAtoms {
+		decls = append(decls, exprAtom(name, BinarySizePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
+	for _, name := range bsonSizeAtoms {
+		decls = append(decls, exprAtom(name, BsonSizePartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
 	for _, name := range bitwiseAtoms {
 		decls = append(decls, exprAtom(name, BitwisePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
@@ -303,19 +311,19 @@ func ArithPartitions() map[string]surface.Partition {
 	return m
 }
 
-// anyTypeKinds is the full operand-kind set — the type-inspection operators ($type/$isArray/$isNumber/
-// $binarySize/$bsonSize) are byte-exact over an operand of ANY BSON type (the success result is a fixed
-// type-name string, a bool, or an integer size). $binarySize/$bsonSize reject the kinds they cannot size,
-// and a missing operand yields a defined result — both ride free through the outcome-aware compareResults,
-// so the single byteExact region's success claim spans every kind.
+// anyTypeKinds is the full operand-kind set — the type-inspection operators ($type/$isArray/$isNumber) are
+// byte-exact over an operand of ANY BSON type (the success result is a fixed type-name string or a bool, and a
+// missing operand yields a defined result), so the single byteExact region's success claim spans every kind.
+// ($binarySize/$bsonSize are NOT here — they REJECT the kinds they cannot size, so they carry honest
+// success/null/error covers of their own; see binarySizePartition / bsonSizePartition.)
 var anyTypeKinds = []surface.OperandKind{
 	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
 	surface.OperandDecimal, surface.OperandNullish, surface.OperandOther,
 }
 
-// typeOpAtoms are the type-inspection operators — each a single full-kind byteExact region, kept in
-// catalogue declaration order.
-var typeOpAtoms = []string{"$type", "$isArray", "$isNumber", "$binarySize", "$bsonSize"}
+// typeOpAtoms are the type-inspection operators — each a single full-kind byteExact region (genuinely total:
+// they classify an operand of any type without rejecting), kept in catalogue declaration order.
+var typeOpAtoms = []string{"$type", "$isArray", "$isNumber"}
 
 // typeOpPartition is the input-space partition for the type-inspection operators: one full-kind ("any type")
 // byteExact region (docs/design/surface.md §3.1) — the step-1 single-region shape for an operator that is
@@ -333,6 +341,61 @@ func TypeOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(typeOpAtoms))
 	for _, n := range typeOpAtoms {
 		m[n] = typeOpPartition()
+	}
+	return m
+}
+
+// binarySizeAtoms is $binarySize — a §3.1-honest per-outcome cover (region-outcome-split): byteExact on a
+// string OR BinData operand (an Int32 byte/data length), a null result on null/missing, and an eval-time error
+// (51276) on any other non-nullish operand. Derisked from the prod impl (internal/expr/typeops.go binarySizeOf,
+// mirroring mongod ExpressionBinarySize::evaluate). The success boundary (string ∨ BinData) is VALUE-LEVEL
+// within OperandOther/OperandString — operandKind cannot single out a BinData — so it is a ClassifierToken
+// (binarySizeable), not a KindSet.
+var binarySizeAtoms = []string{"$binarySize"}
+
+func binarySizePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("binary-sizeable", "binarySizeable", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-sizeable error", "binarySizeError"),
+	}}
+}
+
+// BinarySizePartitions maps $binarySize to its §3.1-honest per-outcome partition (binary-sizeable / null /
+// non-sizeable error; §3.1, §11.5).
+func BinarySizePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(binarySizeAtoms))
+	for _, n := range binarySizeAtoms {
+		m[n] = binarySizePartition()
+	}
+	return m
+}
+
+// bsonSizeAtoms is $bsonSize — a §3.1-honest per-outcome cover (region-outcome-split): byteExact on a document
+// operand (an Int32 serialized-BSON size), a null result on null/missing, and an eval-time error (31393) on any
+// other non-nullish operand (incl. an array, which is NOT a document). Derisked from the prod impl
+// (internal/expr/typeops.go bsonSizeOf, mirroring mongod ExpressionBsonSize::evaluate). The success boundary (a
+// *Document within OperandOther — an array/string/BinData are all "other" too) is VALUE-LEVEL, so it is a
+// ClassifierToken (bsonSizeable), not a KindSet. byteExact is sound for a read-through document: mongod's
+// $bsonSize is arg.getDocument().toBson().objsize(), and toBson re-appends each field's ORIGINAL element bytes
+// verbatim (Document::toBson), so the size equals the bytes moncko serialized and inserted — agreeing even where
+// a byte-compare of a payload (a NaN double / a Decimal128 NaN) would diverge, since those are fixed-width.
+var bsonSizeAtoms = []string{"$bsonSize"}
+
+func bsonSizePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("bson-sizeable", "bsonSizeable", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-document error", "bsonSizeError"),
+	}}
+}
+
+// BsonSizePartitions maps $bsonSize to its §3.1-honest per-outcome partition (bson-sizeable / null /
+// non-document error; §3.1, §11.5).
+func BsonSizePartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(bsonSizeAtoms))
+	for _, n := range bsonSizeAtoms {
+		m[n] = bsonSizePartition()
 	}
 	return m
 }

@@ -122,6 +122,26 @@ func classifierPred(token string) func([]value.Value) bool {
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isValidYear(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
+	case "binarySizeable":
+		// $binarySize's success region: a string (byte length) OR a BinData (data length). Value-level — a BinData
+		// is OperandOther, indistinguishable by kind. Mirrors binarySizeOf's String||BinData accept.
+		return func(args []value.Value) bool { return len(args) == 1 && isBinarySizeableVal(args[0]) }
+	case "binarySizeError":
+		// $binarySize's error region: a non-string non-BinData, non-nullish operand (51276). A nullish operand is
+		// the null region; a string/BinData is the success region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isBinarySizeableVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
+	case "bsonSizeable":
+		// $bsonSize's success region: a document (serialized size). Value-level — a document is OperandOther, as
+		// are the array/string/BinData it must be distinguished from. Mirrors bsonSizeOf's Object accept.
+		return func(args []value.Value) bool { return len(args) == 1 && isBsonSizeableVal(args[0]) }
+	case "bsonSizeError":
+		// $bsonSize's error region: a non-document, non-nullish operand (31393), INCLUDING an array (not a
+		// document). A nullish operand is the null region; a document is the success region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isBsonSizeableVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
 	case "stringCoercible":
 		// $substr*'s success region: a value coerceToString succeeds on — string/symbol/code, a number, OR a nullish
 		// (→ ""). NO null region (nullish coerces to "" success). Mirrors coerceToString's nil-error cases.

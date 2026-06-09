@@ -6,8 +6,10 @@ import (
 )
 
 // typeOpExprOps are the type-inspection operators driven by the "any type" region (the family's operator
-// set; the spine owns the region, mongotest owns the generators — docs/design/surface.md §3.1).
-var typeOpExprOps = []string{"$type", "$isArray", "$isNumber", "$binarySize", "$bsonSize"}
+// set; the spine owns the region, mongotest owns the generators — docs/design/surface.md §3.1). $binarySize/
+// $bsonSize are NOT here — they reject the kinds they cannot size, so they carry honest per-outcome covers of
+// their own (expr_typeopsize_regions_test.go).
+var typeOpExprOps = []string{"$type", "$isArray", "$isNumber"}
 
 // genAnyTypeOperand roams an "any type" region's claimed operand domain — one value of each OperandKind
 // (int/long/double/decimal/nullish/other) drawn uniformly so the §3.1 coverage proof has teeth on every

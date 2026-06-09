@@ -50,6 +50,15 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "ts", label: "timestamp", atom: "$tsSecond", region: "timestamp", operand: genTimestampV},
 		{family: "ts", label: "null", atom: "$tsSecond", region: "null", operand: genTsNullishV},
 		{family: "ts", label: "non-timestamp error", atom: "$tsSecond", region: "non-timestamp error", operand: genTsErrorV},
+		// $binarySize / $bsonSize: the ts value-level shape — a sizeable operand (string/BinData; or a document)
+		// → byteExact length/size, nullish → null, any other non-nullish operand → 51276 / 31393. The success
+		// boundary is within OperandOther (a BinData / a document), so a ClassifierToken, not a KindSet.
+		{family: "binarySize", label: "binary-sizeable", atom: "$binarySize", region: "binary-sizeable", operand: genBinarySizeableV},
+		{family: "binarySize", label: "binary null", atom: "$binarySize", region: "null", operand: genStrNullishV},
+		{family: "binarySize", label: "binary error", atom: "$binarySize", region: "non-sizeable error", operand: genNonBinarySizeableV},
+		{family: "bsonSize", label: "bson-sizeable", atom: "$bsonSize", region: "bson-sizeable", operand: genBsonDocV},
+		{family: "bsonSize", label: "bson null", atom: "$bsonSize", region: "null", operand: genStrNullishV},
+		{family: "bsonSize", label: "bson error", atom: "$bsonSize", region: "non-document error", operand: genNonBsonDocV},
 		{family: "roundTrunc", label: "int/long/decimal", atom: "$round", region: "int/long/decimal", operand: genRoundExactV},
 		{family: "roundTrunc", label: "double", atom: "$round", region: "double", operand: genRoundDoubleV},
 		{family: "roundTrunc", label: "null", atom: "$round", region: "null", operand: genRoundNullishV},

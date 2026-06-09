@@ -417,9 +417,10 @@ var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+
 // region runs (string-or-nullish success / non-string error, driven by TestDiffRegions) hold at a valid
 // constant (regions ⊥ agreement, domain-algebra.md §6); safeFindPatterns is their shared pattern corpus.
 
-// The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
-// spine by TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.
-// genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
+// The type-inspection family ($type/$isArray/$isNumber) is driven per region from the spine by TestDiffRegions
+// (docs/design/surface.md §11.5): the single byteExact "any type" region (these three are total over every
+// kind). genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
+// ($binarySize/$bsonSize are split into honest success/null/error covers — expr_typeopsize_regions_diff_test.go.)
 
 // genFieldArg draws the 'field' operand for $getField/$setField/$unsetField: a bare constant name (a
 // literal field name), a {$literal: name} (incl. dotted/$-prefixed, which is still a literal name), a
