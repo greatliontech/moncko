@@ -192,6 +192,21 @@ framing assumed — looking closely, each non-math family carries real structure
   **New pattern for date/array/object families:** where a nullish input produces a DEFINED comparable result (not
   a distinct null/error outcome), fold it into the success region via a `stringOrNullish`-style closure — do NOT
   force a separate nullish region whose outcome value would be heterogeneous across the family's atoms.
+- **`arrayOp` ($reverseArray/$slice/$indexOfArray) — LANDED** (`test(mongotest): split the arrayOp family into
+  honest per-outcome regions`): the FIRST array family, the `isString` shape with `isArray`. Derisked from the
+  prod impl (`internal/expr/array.go`): an array INPUT → byteExact result, a nullish input → null (checked before
+  the type/position checks), a non-array non-nullish input → eval error (per-op 34435/28724/40090). An array is
+  within OperandOther (like a string), so the success/error boundary is value-level (`ClassifierToken` `isArray`
+  / `nonArray`). The positional index/count/search args are held valid in the region runs; their error space is a
+  `TestDiffArrayOpAgreement` run (§6). **DISCOVERY (shapes the remaining array slices):** `arrayOpPartition` was
+  SHARED by `$sortArray`/`$zip`/setOps, so the split first over-widened to 4 families — the meta-test
+  `TestRegionsCoverDeclaredRegionRows` caught it (`$setDifference region=null` driven by no run). Fixed by a new
+  byte-identical `lumpedArrayPartition` for the still-unsplit array-VALUED families (each has its own shape to
+  derisk: `$zip` options/defaults, `$setEquals`/`$setIsSubset` bool result, `$sortArray` sortBy). generator⊆Domain
+  enforced (the 9th family). **Remaining array families** ($reduce, $map/$filter, $sortArray, $zip, setOps, and
+  the asymmetric `arrayLogical` cluster — $size/$in/$anyElementTrue/$allElementsTrue ERROR on nullish while
+  $arrayElemAt/$first/$last/$concatArrays return null, a $concat/$strLen-style per-atom split) each on the proven
+  pattern; some positional ($slice/$arrayElemAt/$indexOfArray index args → the agreement run).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
