@@ -229,6 +229,12 @@ framing assumed — looking closely, each non-math family carries real structure
   remaining array-valued families** (all null-PROPAGATING — array/null/non-array-error, ready for the proven
   pattern): $map/$filter/$reduce (mapfilter.go: nullish input→null), $sortArray (sortarray.go: →null), $zip
   (zip.go: →null, but variadic inputs-of-arrays + options — its operand shape is unusual, derisk the spec form).
+- **`mapFilter` ($map/$filter) — LANDED** (`test(mongotest): split the mapFilter family into honest per-outcome
+  regions`): the 13th enforced family. Both null-propagate (mapfilter.go), so they REUSE
+  `arrayLogicalNullPropPartition` (logicalOrdered isArray / null / non-array error) — no new partition. Single-
+  operand $a with the element transform held at an identity ($map `in:$$this` / $filter `cond:true`); the
+  transform / 'as' / limit / arg-shape parse space → `TestDiffMapFilterAgreement` (§6). Removed the now-unused
+  `mapFilterPartition` + `genMapFilterOperand`. **Remaining array-valued**: $reduce, $sortArray, $zip.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
