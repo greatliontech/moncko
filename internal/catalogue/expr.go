@@ -407,27 +407,11 @@ func ArrayOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// stringConcatKinds is the lumped {int,nullish,other} "string" claim still used by the COERCING substring cluster
-// ($substr*, StringByteExactPartitions) — success on a string, non-string errors, nullish rides free through
-// compareResults. $concat/$strLen, the null-propagating string-strict cluster ($split/$trim*/$replace*/$indexOf*),
-// and regex have all migrated off it to honest per-outcome ClassifierToken partitions (stringNullPropPartition /
-// strLenPartition / regexPartition).
-var stringConcatKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
-
 // stringConcatAtoms are the string-REQUIRED operators ($concat/$strLenBytes/$strLenCP) — §3.1-honest per-outcome
 // covers with a VALUE-LEVEL string success (a string vs a bool/array is within OperandOther, so a ClassifierToken
 // isString, not a KindSet). They DIFFER on nullish: $concat returns null (left-to-right short-circuit), $strLen
 // ERRORS (34473/34471) — so they carry DIFFERENT partitions (stringNullPropPartition vs strLenPartition).
 var stringConcatAtoms = []string{"$concat", "$strLenBytes", "$strLenCP"}
-
-// stringConcatPartition is the LUMPED byteExact "string" region — retained for the still-unsplit coercing
-// substring cluster (StringByteExactPartitions) and structurally mirrored by regex; the honest string-strict
-// operators no longer use it.
-func stringConcatPartition() surface.Partition {
-	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("string", stringConcatKinds, surface.CompareByteExact),
-	}}
-}
 
 // stringNullPropPartition is the per-outcome cover shared by the null-PROPAGATING string-strict operators —
 // $concat AND the byteExact cluster $split/$trim/$ltrim/$rtrim/$replaceOne/$replaceAll/$indexOfBytes/$indexOfCP:
@@ -690,19 +674,36 @@ func RoundTruncPartitions() map[string]surface.Partition {
 	return m
 }
 
-// stringByteExactAtoms are the COERCING substring operators ($substrBytes/$substr/$substrCP) — still on the
-// lumped byteExact "string" region (stringConcatPartition, {int,nullish,other}): they coerce the input to a
-// string (a number → its decimal form, null/missing → "" — a SUCCESS, not null), reject a bool/array (16007),
-// and the index/length arg errors ride free through the outcome-aware compareResults. Their input boundary is
-// value-level coercion (not the string/nullish/non-string split below), so they keep the lumped region until
-// their own slice (region-outcome-split). The corpus emits only int among the numerics — claim what is proven.
+// stringByteExactAtoms are the COERCING substring operators ($substrBytes/$substr/$substrCP) — a §3.1-honest
+// VALUE-LEVEL two-region cover (substrPartition), NO null region. Derisked from the prod impl (internal/expr/
+// string.go coerceToString): the input is COERCED to a string, so a string / number / NULLISH operand all
+// succeed (a number → its decimal form, null/missing → "" — a SUCCESS, not null), while a bool/array/object/etc.
+// rejects (16007). The boundary is value-level (a ClassifierToken stringCoercible, not a KindSet — a Date is
+// OperandOther yet neither succeeds nor 16007-errors). Date/Timestamp are EXCLUDED from the corpus: mongod
+// coerces them (ISO/pretty) but moncko loud-fails (Unimplemented 115, never a silent wrong string), a deliberate
+// divergence, so they belong to neither region. The success generator stays on the proven-byteExact subset
+// (string / int / nullish); double/decimal coercion (%g / canonical) is excluded as not-yet-proven (the prior
+// corpus already claimed only int). The index/length arg-shape / range / UTF-8-split error space is a
+// regions-⊥-agreement run (TestDiffSubstrAgreement).
 var stringByteExactAtoms = []string{"$substrBytes", "$substr", "$substrCP"}
 
-// StringByteExactPartitions maps each lumped substring atom to the shared "string" partition (§3.1, §11.5).
+// substrPartition is the per-outcome cover for the coercing substring operators: byteExact on a string-coercible
+// operand (a string / number / nullish → the substring of the coerced string) and an eval error (16007) on a
+// non-coercible, non-date operand. There is NO null region — a nullish operand coerces to "" (a success). The two
+// regions are disjoint by construction (stringCoercible | non-coercible-non-date); Date/Timestamp are in neither
+// (loud-unimplemented, excluded from the corpus).
+func substrPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("string-coercible", "stringCoercible", surface.CompareByteExact),
+		exprClassifierErrorRegion("non-coercible error", "nonStringCoercible"),
+	}}
+}
+
+// StringByteExactPartitions maps each coercing substring atom to its honest per-outcome partition (§3.1, §11.5).
 func StringByteExactPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringByteExactAtoms))
 	for _, n := range stringByteExactAtoms {
-		m[n] = stringConcatPartition()
+		m[n] = substrPartition()
 	}
 	return m
 }

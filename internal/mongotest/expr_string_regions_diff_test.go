@@ -61,20 +61,7 @@ func genStrictStringSpec(t *rapid.T) bson.D {
 	}
 }
 
-// --- $substr* ---
-func genSubstrDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	if v := genSubstrStr(t); !value.IsMissing(v) {
-		d.Set("s", v)
-	}
-	return mustRawDoc(d)
-}
-func genSubstrSpec(t *rapid.T) bson.D {
-	op := rapid.SampledFrom([]string{"$substrBytes", "$substr", "$substrCP"}).Draw(t, "subop")
-	strOperand := rapid.SampledFrom([]any{"$s", "héllo", "abcdef", int32(123)}).Draw(t, "sstr")
-	return bD(bE("r", bD(bE(op, bson.A{strOperand, genSubstrIdx(t), genSubstrIdx(t)}))))
-}
+// ($substr* moved to expr_substr_regions_diff_test.go when it split into honest per-outcome regions.)
 
 // --- the null-propagating string-strict cluster: the agreement run's mixed spec generators ---
 //

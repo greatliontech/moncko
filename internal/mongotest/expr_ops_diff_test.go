@@ -400,10 +400,11 @@ func genSubstrIdx(t *rapid.T) any {
 	}
 }
 
-// The byteExact string families ($substr*/$split/$trim*/$indexOf*/$replace*) are driven per region from the
-// spine by TestDiff{Substr,Split,Trim,IndexOf,Replace}Regions (docs/design/surface.md §11.5): the shared
-// byteExact "string" region. Their corpus generators (genSubstrStr/genSubstrIdx/genStrFieldV) remain here;
-// the per-family doc + $project spec generators live in expr_string_regions_diff_test.go.
+// The coercing substring operators ($substr*) and the null-propagating string-strict cluster ($split/$trim*/
+// $indexOf*/$replace*) are driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
+// $substr* on the value-level string-coercible / non-coercible cover, the cluster on the string / null / non-
+// string cover. genSubstrStr / genSubstrIdx feed $substr*'s orthogonal index/length agreement run
+// (TestDiffSubstrAgreement, in expr_substr_regions_diff_test.go); genStrFieldV feeds the cluster's agreement run.
 
 // safeFindPatterns are RE2-compatible, NON-ANCHORED patterns (no ^/$/\b) for $regexFind/$regexFindAll —
 // the suffix-slice iteration anchors ^ to the slice, so anchored patterns are excluded — including some

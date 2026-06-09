@@ -147,6 +147,11 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "dateFromParts", label: "date success", atom: "$dateFromParts", region: "date", operand: genValidYearV},
 		{family: "dateFromParts", label: "date null", atom: "$dateFromParts", region: "null", operand: genStrNullishV},
 		{family: "dateFromParts", label: "date error", atom: "$dateFromParts", region: "invalid-year error", operand: genInvalidYearV},
+		// substr ($substrBytes/$substr/$substrCP): the COERCING value-level cover — a string-coercible operand
+		// (string/number/nullish, since nullish → "" is a SUCCESS — NO null region) → byteExact substring, a
+		// non-coercible non-date operand → 16007. Date/Timestamp are excluded (loud-unimplemented 115).
+		{family: "string", label: "string-coercible", atom: "$substrBytes", region: "string-coercible", operand: genStringCoercibleV},
+		{family: "string", label: "non-coercible error", atom: "$substrBytes", region: "non-coercible error", operand: genNonStringCoercibleV},
 	}
 }
 

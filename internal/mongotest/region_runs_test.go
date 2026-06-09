@@ -242,11 +242,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The coercing substring operators ($substrBytes/$substr/$substrCP): one honest VALUE-LEVEL two-region
+			// cover (substrPartition) — a string-coercible operand (a string / number / nullish, since nullish → ""
+			// is a SUCCESS, NO null region) → the byteExact substring, a non-coercible non-date operand → the 16007
+			// error. Date/Timestamp are excluded (loud-unimplemented 115). The index/length args are held valid; their
+			// arg-shape / range / UTF-8-split error space is a separate agreement run (TestDiffSubstrAgreement).
 			name:     "string",
 			parts:    catalogue.StringByteExactPartitions(),
-			coverage: genStringConcatOperand,
+			coverage: genSubstrOperand,
 			runs: []regionRunMeta{
-				{label: "substr", atom: "$substrBytes", region: "string", ops: []string{"$substrBytes", "$substr", "$substrCP"}},
+				{label: "string-coercible", atom: "$substrBytes", region: "string-coercible", ops: substrExprOps},
+				{label: "non-coercible error", atom: "$substrBytes", region: "non-coercible error", ops: substrExprOps},
 			},
 		},
 		{

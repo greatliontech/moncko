@@ -122,6 +122,16 @@ func classifierPred(token string) func([]value.Value) bool {
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isValidYear(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
+	case "stringCoercible":
+		// $substr*'s success region: a value coerceToString succeeds on — string/symbol/code, a number, OR a nullish
+		// (→ ""). NO null region (nullish coerces to "" success). Mirrors coerceToString's nil-error cases.
+		return func(args []value.Value) bool { return len(args) == 1 && isStringCoercibleVal(args[0]) }
+	case "nonStringCoercible":
+		// $substr*'s error region: a NON-coercible, NON-date operand (bool/array/object/… → 16007). Date/Timestamp
+		// are excluded — they loud-fail (115) in moncko though mongod coerces them, so they are in neither region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isStringCoercibleVal(args[0]) && !isDateOrTimestampVal(args[0])
+		}
 	default:
 		panic("mongotest: no predicate bound for classifier token " + token)
 	}
