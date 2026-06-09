@@ -258,6 +258,20 @@ framing assumed — looking closely, each non-math family carries real structure
   zero-divisor). **(4) $mod** = cohort-exact | double | null | non-numeric error (incl Date) | + agreement
   (double⊕decimal, zero-divisor 16610/5733415). Shared infra: reuse the existing decimal-cohort region + the
   derisked double byteExact; new closures `arithNull`/`arithTypeError` (per-op order), `arithDate`. ~4 commits.
+  **REFINEMENT (the single-operand-identity trick collapses this to ~2 SHAPES):** apply each op as `{op:[$a, K]}`
+  with `K` a fixed op-appropriate IDENTITY (`$multiply`/`$divide`→`1`, `$add`/`$subtract`→`0`, `$mod`→a non-zero
+  constant) — the identity never nulls/errors, so `$a`'s kind/value alone drives the outcome AND `$a op K` never
+  forms the double⊕decimal mix (that needs a genuinely multi-operand tuple → agreement). The success region then
+  spans ALL numeric kinds `{int,long,double,decimal}` byteExact (no separate double region needed for the
+  single-operand runs — `$a op K` preserves `$a`'s type exactly). Two partition shapes:
+  **A. `arithStrict` ($multiply/$divide/$mod)** = `{int,long,double,decimal}` byteExact | `{nullish}` null |
+  `{other}` error (Date is an error operand here). A clean KindSet 3-region partition — same shape as the math
+  family. **B. `arithDate` ($add/$subtract)** = numeric∨date byteExact (ClassifierToken — Date is success:
+  `date±0→date`) | nullish null | other∧¬date∧¬nullish error (ClassifierToken). Each op also carries a
+  regions-⊥-agreement run for its multi-operand space (double⊕decimal, zero-divisor, two-dates/date−date,
+  overflow, the LTR/RTL order-dependent null-vs-error). **GATED DERISKS before building** (the identity claims):
+  (i) `$divide`/`$mod` over int/long `$a` — `$a/1` and `$a mod K` convert int/long→double in mongod; confirm
+  byteExact moncko-vs-oracle; (ii) `$add`/`$subtract` over a Date `$a` — `date±0 → date` byteExact. ~1-2 commits.
 - **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
   the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
   into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
