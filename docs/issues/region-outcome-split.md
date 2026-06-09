@@ -235,6 +235,18 @@ framing assumed — looking closely, each non-math family carries real structure
   operand $a with the element transform held at an identity ($map `in:$$this` / $filter `cond:true`); the
   transform / 'as' / limit / arg-shape parse space → `TestDiffMapFilterAgreement` (§6). Removed the now-unused
   `mapFilterPartition` + `genMapFilterOperand`. **Remaining array-valued**: $reduce, $sortArray, $zip.
+- **`sortArray` ($sortArray) — LANDED** (`test(mongotest): split the sortArray family into honest per-outcome
+  regions`): the 14th enforced family — a clean REUSE of `arrayOpPartition` (byteExact isArray / null / non-array
+  error), the same shape as arrayOp/mapFilter. Derisked from `internal/expr/sortarray.go`: isNullish→Null,
+  non-array→`CodeSortArrayInputNotArray`, array→byteExact sorted result. **byteExact-on-sort soundness:** mongod's
+  std::sort is a stable insertion sort for ≤16 elements and the success source `genArrayV` draws ≤4-element arrays,
+  so value-equal-but-byte-distinct ties (1 vs NumberLong(1)) keep input order on both backends — byteExact holds.
+  The sortBy spec (direction / by-field / 2942505-07 parse errors) is held at the constant `1` in the region runs;
+  its full space → the agreement run `TestDiffSortArrayAgreement` (§6), the old mixed gens relocated to
+  `expr_sortarray_regions_diff_test.go`, compared **byteExact** (not Logical — $sortArray passes elements through
+  unchanged, so document elements stay byte-stable, unlike $map which constructs them; the prior lumped-region
+  byteExact strength is preserved, not weakened). `$zip` is the last array-valued op left lumped. **Remaining
+  array-valued**: $reduce, $zip.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
