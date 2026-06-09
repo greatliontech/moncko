@@ -146,13 +146,14 @@ func exprDecls() []surface.AtomDecl {
 	return decls
 }
 
-// lumpedKinds is the §3.1-DISHONEST success claim still used by the families whose per-outcome split has not
-// yet landed (arrayOp, reduce, dateFromParts, …): int/long/double plus nullish and other lumped under one
-// success compare, where the generator roams them and compareResults realizes the per-outcome guarantee —
-// null/missing → a null result, the kinds the op rejects → a matching eval error code. The NAME says only what
-// it is (a lumped set), not "numeric": an arrayOp region claims it though only an array succeeds. The
-// per-outcome split removes it family by family (region-outcome-split): math has migrated to the honest split
-// (KindSet success + nullResultRegion + exprEvalErrorRegion); the rest follow.
+// lumpedKinds is the §3.1-DISHONEST success claim still used by the one unsplit date constructor $dateFromParts
+// (the sole remaining user; its per-outcome split has not yet landed): int/long/double plus nullish and other
+// lumped under one success compare, where the generator roams them and compareResults realizes the per-outcome
+// guarantee — null/missing → a null result, the kinds the op rejects → a matching eval error code. The NAME says
+// only what it is (a lumped set), not "numeric": a dateFromParts region claims it though only an in-range part
+// document succeeds. The per-outcome split removes it family by family (region-outcome-split): the array-valued
+// families (arrayOp/reduce/sortArray/zip) and the numeric/string ones have all migrated to honest splits;
+// $dateFromParts follows.
 var lumpedKinds = []surface.OperandKind{
 	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
 	surface.OperandNullish, surface.OperandOther,
@@ -407,17 +408,6 @@ func arrayOpPartition() surface.Partition {
 	}}
 }
 
-// lumpedArrayPartition is the §3.1-DISHONEST single byteExact "array" region (lumpedKinds) the still-unsplit
-// array-VALUED $zip uses: an array input produces the byteExact result, while the non-array error and the
-// nullish-null outcomes ride free through the outcome-aware compareResults. $zip's inputs-of-arrays operand +
-// options/defaults shape is derisked before splitting, so it keeps the lumped region until its own slice
-// (region-outcome-split).
-func lumpedArrayPartition() surface.Partition {
-	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
-	}}
-}
-
 // ArrayOpPartitions maps each byteExact array atom to its input-space partition — the spine source from which
 // exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
@@ -624,20 +614,22 @@ func RangePartitions() map[string]surface.Partition {
 // region runs; its variation/error space is a regions-⊥-agreement run (TestDiffSortArrayAgreement).
 var sortArrayAtoms = []string{"$sortArray"}
 
-// zipAtoms ($zip) is the remaining array-valued operator on the LUMPED byteExact "array" region
-// (lumpedArrayPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
-// (34468) and a nullish input yields null, riding free through compareResults. Its inputs-of-arrays operand +
-// options/defaults shape is derisked on its own slice (region-outcome-split) before splitting.
+// zipAtoms ($zip) is the parallel-array transpose — a §3.1-honest per-outcome cover (arrayOpPartition). Derisked
+// from the prod impl (internal/expr/zip.go): the region collapses $zip to a SINGLE input (inputs: [$a]), so $a's
+// kind alone drives the outcome — an array INPUT → the byteExact transpose [[a0],[a1],…], a nullish input → null
+// (the first nullish input short-circuits), a non-array non-nullish input → eval error (CodeZipInputNonArray,
+// 34468). The genuinely $zip-specific machinery (multiple inputs, min/max length, useLongestLength, defaults, and
+// the order-dependent null-vs-error precedence across the inputs list) is the orthogonal joint space → a
+// regions-⊥-agreement run (TestDiffZipAgreement), not a region.
 var zipAtoms = []string{"$zip"}
 
-// SortArrayPartitions maps $sortArray to its honest per-outcome partition (arrayOpPartition: byteExact array /
-// null / non-array error); ZipPartitions maps $zip to the still-LUMPED byteExact "array" partition
-// (docs/design/surface.md §3.1, §11.5).
+// SortArrayPartitions maps $sortArray, ZipPartitions maps $zip, each to its honest per-outcome partition
+// (arrayOpPartition: byteExact array / null / non-array error) (docs/design/surface.md §3.1, §11.5).
 func SortArrayPartitions() map[string]surface.Partition {
 	return map[string]surface.Partition{"$sortArray": arrayOpPartition()}
 }
 func ZipPartitions() map[string]surface.Partition {
-	return map[string]surface.Partition{"$zip": lumpedArrayPartition()}
+	return map[string]surface.Partition{"$zip": arrayOpPartition()}
 }
 
 // setOpAtoms are the set expressions — §3.1-honest per-outcome covers with the $concat/$strLen asymmetry (isArray).

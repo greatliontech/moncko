@@ -116,6 +116,12 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "reduce", label: "array success", atom: "$reduce", region: "array", operand: genArrayV},
 		{family: "reduce", label: "array null", atom: "$reduce", region: "null", operand: genStrNullishV},
 		{family: "reduce", label: "array error", atom: "$reduce", region: "non-array error", operand: genNonArrayV},
+		// zip ($zip): the parallel-array transpose collapsed to a single input (inputs: [$a]) — array → byteExact
+		// transpose, nullish → null, non-array → eval error. The multi-input/length/defaults space is the agreement
+		// run; the single input $a alone is the characterized Domain.
+		{family: "zip", label: "array success", atom: "$zip", region: "array", operand: genArrayV},
+		{family: "zip", label: "array null", atom: "$zip", region: "null", operand: genStrNullishV},
+		{family: "zip", label: "array error", atom: "$zip", region: "non-array error", operand: genNonArrayV},
 	}
 }
 

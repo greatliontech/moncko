@@ -290,11 +290,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $zip: the parallel-array transpose, collapsed to a SINGLE input (inputs: [$a]) so $a's kind alone
+			// drives one honest three-region cover (an array input → byteExact transpose, nullish → null, non-array
+			// → eval error), the isArray shape. The multi-input / length / useLongestLength / defaults machinery is
+			// a separate agreement run (TestDiffZipAgreement, regions ⊥ agreement).
 			name:     "zip",
 			parts:    catalogue.ZipPartitions(),
-			coverage: genNumericKindsOperand,
+			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$zip", region: "array", ops: []string{"$zip"}},
+				{label: "array success", atom: "$zip", region: "array", ops: []string{"$zip"}},
+				{label: "array null", atom: "$zip", region: "null", ops: []string{"$zip"}},
+				{label: "array error", atom: "$zip", region: "non-array error", ops: []string{"$zip"}},
 			},
 		},
 		{

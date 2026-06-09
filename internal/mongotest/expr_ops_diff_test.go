@@ -645,9 +645,11 @@ func genZipInput(t *rapid.T) any {
 	}
 }
 
-// $zip is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
-// byteExact "array" region. genSetFieldV / genZipInput are its bound corpus + input generators (genZipDoc /
-// genZipSpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec from them).
+// $zip's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
+// the honest array / null / non-array-error cover collapses $zip to a single input (genZip{Success,Null,Error}Doc
+// + genZipRegionSpec). genSetFieldV / genZipInput are the corpus + input generators for the orthogonal
+// multi-input / length / defaults space — the agreement run TestDiffZipAgreement (genZipDoc / genZipSpec in
+// expr_zip_regions_diff_test.go build the doc + $project spec from them).
 
 // --- find/sort over a multikey (array) sort field differential ---
 
