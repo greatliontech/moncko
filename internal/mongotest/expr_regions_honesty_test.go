@@ -54,6 +54,11 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "roundTrunc", label: "double", atom: "$round", region: "double", operand: genRoundDoubleV},
 		{family: "roundTrunc", label: "null", atom: "$round", region: "null", operand: genRoundNullishV},
 		{family: "roundTrunc", label: "non-numeric error", atom: "$round", region: "non-numeric error", operand: genNonNumeric},
+		{family: "stringConcat", label: "concat string", atom: "$concat", region: "string", operand: genStringV},
+		{family: "stringConcat", label: "concat null", atom: "$concat", region: "null", operand: genStrNullishV},
+		{family: "stringConcat", label: "concat error", atom: "$concat", region: "non-string error", operand: genConcatNonStringV},
+		{family: "stringConcat", label: "strLen string", atom: "$strLenBytes", region: "string", operand: genStringV},
+		{family: "stringConcat", label: "strLen error", atom: "$strLenBytes", region: "non-string error", operand: genStrLenNonStringV},
 	}
 }
 

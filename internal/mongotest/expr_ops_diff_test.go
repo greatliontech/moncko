@@ -324,10 +324,10 @@ func genStrOperand(t *rapid.T) any {
 	}
 }
 
-// The string-required family ($concat/$strLenBytes/$strLenCP) is driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "string" region.
-// genStrFieldV / genStrOperand are its bound corpus + operand generators (genStringConcatDoc /
-// genStringConcatSpec in expr_stringconcat_regions_diff_test.go build the doc + $project spec from them).
+// genStrFieldV / genStrOperand are the shared string corpus + operand generators for the still-lumped byteExact
+// string cluster ($substr*/$split/$trim*/$indexOf*/$replace*, expr_string_regions_diff_test.go) and the
+// coercing case operators (expr_stringcase_regions_diff_test.go). ($concat/$strLenBytes/$strLenCP have migrated
+// to per-outcome regions with their own sources — expr_stringconcat_regions_{test,diff_test}.go.)
 
 // genCaseFieldV draws a corpus value for the coercing case operators: strings (mixed case + multibyte,
 // to pin ASCII-only folding), the full numeric span (int/long/double incl. the %g-precision-6 corners

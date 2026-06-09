@@ -114,7 +114,11 @@ func regionFamilies() []regionFamilySpec {
 			parts:    catalogue.StringConcatPartitions(),
 			coverage: genStringConcatOperand,
 			runs: []regionRunMeta{
-				{label: "string", atom: "$concat", region: "string", ops: stringConcatExprOps},
+				{label: "concat string", atom: "$concat", region: "string", ops: []string{"$concat"}},
+				{label: "concat null", atom: "$concat", region: "null", ops: []string{"$concat"}},
+				{label: "concat error", atom: "$concat", region: "non-string error", ops: []string{"$concat"}},
+				{label: "strLen string", atom: "$strLenBytes", region: "string", ops: []string{"$strLenBytes", "$strLenCP"}},
+				{label: "strLen error", atom: "$strLenBytes", region: "non-string error", ops: []string{"$strLenBytes", "$strLenCP"}},
 			},
 		},
 		{

@@ -70,6 +70,18 @@ func classifierPred(token string) func([]value.Value) bool {
 		return rangeInvalid
 	case "isTimestamp":
 		return func(args []value.Value) bool { return len(args) == 1 && isTimestamp(args[0]) }
+	case "isString":
+		return func(args []value.Value) bool { return len(args) == 1 && isStringVal(args[0]) }
+	case "concatNonString":
+		// $concat's error region: a non-string, non-nullish operand (16702). A nullish operand is the null
+		// region (left-to-right short-circuit: $concat returns null on the first nullish).
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isStringVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
+	case "strLenNonString":
+		// $strLenBytes/$strLenCP's error region: ANY non-string operand, INCLUDING nullish ($strLen errors on
+		// null/missing — 34473/34471 — unlike $concat which returns null).
+		return func(args []value.Value) bool { return len(args) == 1 && !isStringVal(args[0]) }
 	case "tsError":
 		// the $tsSecond/$tsIncrement error region: a non-timestamp, non-nullish operand (a nullish operand is
 		// the null region; a Timestamp is the success region).

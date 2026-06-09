@@ -390,33 +390,56 @@ func ArrayOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// stringConcatKinds are the operand kinds the string-required operators ($concat/$strLenBytes/$strLenCP)
-// claim: a string (byteExact success, OperandOther), an int (→ non-string error: 16702 for $concat,
-// 34473/34471 for $strLen), and nullish (→ null). The corpus emits no long/double/decimal, so the region
-// claims only int among the numerics (claim what is proven; widening can add the rest).
+// stringConcatKinds is the lumped {int,nullish,other} "string" claim still used by the byteExact string CLUSTER
+// ($substr*/$split/$trim*/$indexOf*/$replace*, StringByteExactPartitions) and regex (stringLogicalPartition) —
+// success on a string, non-string errors, nullish rides free through compareResults. $concat/$strLen have
+// migrated off it to honest per-outcome ClassifierToken partitions (below).
 var stringConcatKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
 
-// stringConcatAtoms are the string-required operators — each a single byteExact "string" region.
+// stringConcatAtoms are the string-REQUIRED operators ($concat/$strLenBytes/$strLenCP) — §3.1-honest per-outcome
+// covers with a VALUE-LEVEL string success (a string vs a bool/array is within OperandOther, so a ClassifierToken
+// isString, not a KindSet). They DIFFER on nullish: $concat returns null (left-to-right short-circuit), $strLen
+// ERRORS (34473/34471) — so they carry DIFFERENT partitions (concatPartition vs strLenPartition).
 var stringConcatAtoms = []string{"$concat", "$strLenBytes", "$strLenCP"}
 
-// stringConcatPartition is the input-space partition for the string-required operators: one byteExact
-// "string" region (the success holds for a string operand; non-string errors, nullish yields null, riding
-// free through the outcome-aware compareResults).
+// stringConcatPartition is the LUMPED byteExact "string" region — retained for the still-unsplit byteExact string
+// cluster (StringByteExactPartitions) and structurally mirrored by regex; $concat/$strLen no longer use it.
 func stringConcatPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("string", stringConcatKinds, surface.CompareByteExact),
 	}}
 }
 
-// StringConcatPartitions maps each string-required atom to its input-space partition — the spine source from
-// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions
-// and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
+// concatPartition is $concat's per-outcome cover: byteExact on an all-string operand tuple, a null result on a
+// nullish operand (the first-nullish short-circuit), and an eval error (16702) on a non-string non-nullish
+// operand. The order-dependent MIXED multi-operand space is an agreement run (regions ⊥ agreement), not a region.
+func concatPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("string", "isString", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-string error", "concatNonString"),
+	}}
+}
+
+// strLenPartition is $strLenBytes/$strLenCP's per-outcome cover: byteExact on a string operand (→ an int length),
+// and an eval error (34473/34471) on ANY non-string operand — INCLUDING nullish ($strLen errors on null/missing,
+// unlike $concat). So there is NO null region; the error region (strLenNonString = ¬isString) claims every
+// non-string. Unary — no order-dependence, no agreement run.
+func strLenPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("string", "isString", surface.CompareByteExact),
+		exprClassifierErrorRegion("non-string error", "strLenNonString"),
+	}}
+}
+
+// StringConcatPartitions maps each string-required atom to its per-outcome partition — $concat null-propagates
+// (concatPartition), $strLen* error on nullish (strLenPartition) (docs/design/surface.md §3.1, §11.5).
 func StringConcatPartitions() map[string]surface.Partition {
-	m := make(map[string]surface.Partition, len(stringConcatAtoms))
-	for _, n := range stringConcatAtoms {
-		m[n] = stringConcatPartition()
+	return map[string]surface.Partition{
+		"$concat":      concatPartition(),
+		"$strLenBytes": strLenPartition(),
+		"$strLenCP":    strLenPartition(),
 	}
-	return m
 }
 
 // stringCaseAtoms are the coercing string-case operators: $toLower/$toUpper (coerce a number/decimal to its
