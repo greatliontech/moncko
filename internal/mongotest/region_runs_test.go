@@ -57,11 +57,22 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The arithmetic operators, two op-groups (the single-operand-with-identity characterization: $a op K
+			// with a fixed identity, so $a's kind/value drives the outcome). $multiply/$divide/$mod (arithStrict):
+			// numeric → byteExact, nullish → null, other (incl Date) → error. $add/$subtract (arithDate): numeric
+			// OR Date → byteExact (date±0→date), nullish → null, other-non-date → error. The multi-operand
+			// promotion / zero-divisor / date space is the agreement runs (TestDiffArithmeticRapid,
+			// TestDiffArithDecimalAgreement), regions ⊥ agreement.
 			name:     "arith",
 			parts:    catalogue.ArithPartitions(),
-			coverage: genArithByteOperand,
+			coverage: genArithCoverageV,
 			runs: []regionRunMeta{
-				{label: "decimal byte-exact", atom: "$add", region: "decimal+int/long", ops: exprDecimalArithByteExactOps},
+				{label: "strict numeric", atom: "$multiply", region: "numeric", ops: arithStrictExprOps},
+				{label: "strict null", atom: "$multiply", region: "null", ops: arithStrictExprOps},
+				{label: "strict error", atom: "$multiply", region: "non-numeric error", ops: arithStrictExprOps},
+				{label: "date numeric-or-date", atom: "$add", region: "numeric-or-date", ops: arithDateExprOps},
+				{label: "date null", atom: "$add", region: "null", ops: arithDateExprOps},
+				{label: "date error", atom: "$add", region: "non-numeric error", ops: arithDateExprOps},
 			},
 		},
 		{

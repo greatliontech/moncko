@@ -40,7 +40,7 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(name, ExprPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
-	for _, name := range arithByteExactAtoms {
+	for _, name := range arithAtomOrder {
 		decls = append(decls, exprAtom(name, ArithPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 
@@ -260,37 +260,56 @@ func ExprPartitions() map[string]surface.Partition {
 	return m
 }
 
-// arithKinds are the operand kinds the decimal arithmetic byte-exact region claims: a decimal operand
-// combined with decimal/int/long. Double is deliberately excluded — mongod's double→decimal coercion uses a
-// non-contractual NaN payload (Intel-BID) and a 15-digit cohort, so double⊕decimal byte-fidelity is not a
-// clean contract. The byte-exact representation is this partition's concern; the broader value+error parity
-// over the full numeric/date domain (double, dates, type-mismatch, null) is a separate guarantee owned by
-// the differential's TestDiffArithmeticRapid (an $expr-filter value/error parity test), not a region here.
-var arithKinds = []surface.OperandKind{surface.OperandDecimal, surface.OperandInt, surface.OperandLong}
+// arithStrictAtoms are the arithmetic operators that REJECT a Date operand ($multiply/$divide/$mod →
+// TypeMismatch). Their §3.1-honest per-outcome cover (arithStrictPartition) is characterized single-operand
+// (`$a op <identity>`, identity 1 for $multiply/$divide, a non-zero constant for $mod): a byteExact numeric $a →
+// byteExact, a nullish $a → null, any other kind (string/bool/array/DATE) → an eval error. The multi-operand
+// promotion space (double⊕decimal, zero divisors) and the non-finite-double edge are the agreement runs.
+var arithStrictAtoms = []string{"$multiply", "$divide", "$mod"}
 
-// arithByteExactAtoms are the arithmetic operators whose decimal result is byte-exact (the IEEE cohort —
-// coefficient AND exponent) on the decimal+int/long region, kept in catalogue declaration order.
-var arithByteExactAtoms = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
-
-// arithByteExactPartition is the input-space partition for the decimal arithmetic operators: a single
-// byteExact region over decimal+int/long (docs/design/surface.md §3.1) — the strong byte-exact
-// representation layer (same shape as the math decimal region). The full-domain value+error parity is owned
-// by TestDiffArithmeticRapid, not modeled as a region here (see arithKinds).
-func arithByteExactPartition() surface.Partition {
+// arithStrictPartition: byteExact-numeric success | null | non-numeric error ({other}, which INCLUDES Date —
+// these ops reject it). The success is a ClassifierToken `arithByteNumeric` (int/long/decimal or a FINITE double:
+// a non-finite double yields a non-contractual NaN through $mod, so it is agreement-only — the value-level edge
+// a plain KindSet would §3.1-DISHONESTLY over-claim; decimal NaN/±Inf encode canonically and stay byteExact).
+func arithStrictPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("decimal+int/long", arithKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("numeric", "arithByteNumeric", surface.CompareByteExact),
+		nullResultRegion(),
+		exprEvalErrorRegion("non-numeric error", nonNumericKinds),
 	}}
 }
 
-// ArithPartitions maps each decimal arithmetic atom to its input-space partition — the spine source from
-// which exprDecls derives the arithmetic guarantee rows and which internal/mongotest reads to drive the
-// per-region differential (TestDiffRegions) and the partition meta-tests (docs/design/surface.md §3.1,
-// §11.5). Kept separate from ExprPartitions (the math families) because its coverage generator roams a
-// different operand domain; the end-state generic driver unifies them.
+// arithDateAtoms are the arithmetic operators that ACCEPT a Date operand ($add/$subtract → date±ms→date,
+// Date−Date→ms). Their cover (arithDatePartition) moves Date INTO success: single-operand `$a±0` makes a numeric
+// $a itself (byteExact) and a Date $a `date±0=date` (byteExact). So success is value-level (numeric ∨ date — a
+// ClassifierToken, since a Date is OperandOther, indistinguishable by kind from a string), and the error region
+// claims only the non-numeric NON-date others (string/bool/array). The multi-operand date space (two dates,
+// number−date, overflow) is the agreement run.
+var arithDateAtoms = []string{"$add", "$subtract"}
+
+func arithDatePartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("numeric-or-date", "arithByteNumericOrDate", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-numeric error", "arithNonNumericNonDate"),
+	}}
+}
+
+// arithAtomOrder keeps the five arithmetic atoms in catalogue declaration order across the two partition shapes.
+var arithAtomOrder = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
+
+// ArithPartitions maps each arithmetic atom to its per-outcome partition — $multiply/$divide/$mod reject Date
+// (arithStrictPartition), $add/$subtract accept it (arithDatePartition); the spine source exprDecls derives the
+// arithmetic rows from and internal/mongotest reads to drive TestDiffRegions and the partition meta-tests
+// (docs/design/surface.md §3.1, §11.5). The multi-operand promotion / zero-divisor / date space is the agreement
+// runs (TestDiffArithmeticRapid + TestDiffArithDecimalAgreement), regions ⊥ agreement (domain-algebra.md §6).
 func ArithPartitions() map[string]surface.Partition {
-	m := make(map[string]surface.Partition, len(arithByteExactAtoms))
-	for _, n := range arithByteExactAtoms {
-		m[n] = arithByteExactPartition()
+	m := make(map[string]surface.Partition, len(arithAtomOrder))
+	for _, n := range arithStrictAtoms {
+		m[n] = arithStrictPartition()
+	}
+	for _, n := range arithDateAtoms {
+		m[n] = arithDatePartition()
 	}
 	return m
 }

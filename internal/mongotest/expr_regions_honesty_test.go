@@ -75,6 +75,15 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "arrayOp", label: "array success", atom: "$reverseArray", region: "array", operand: genArrayV},
 		{family: "arrayOp", label: "array null", atom: "$reverseArray", region: "null", operand: genStrNullishV},
 		{family: "arrayOp", label: "array error", atom: "$reverseArray", region: "non-array error", operand: genNonArrayV},
+		// arith, single-operand-with-identity ($a op K). $multiply/$divide/$mod (arithStrict): numeric success,
+		// null, other(incl Date) error. $add/$subtract (arithDate): numeric-OR-date success (date±0→date), null,
+		// other-non-date error.
+		{family: "arith", label: "strict numeric", atom: "$multiply", region: "numeric", operand: genArithNumericV},
+		{family: "arith", label: "strict null", atom: "$multiply", region: "null", operand: genStrNullishV},
+		{family: "arith", label: "strict error", atom: "$multiply", region: "non-numeric error", operand: genArithStrictErrorV},
+		{family: "arith", label: "date numeric-or-date", atom: "$add", region: "numeric-or-date", operand: genArithNumOrDateV},
+		{family: "arith", label: "date null", atom: "$add", region: "null", operand: genStrNullishV},
+		{family: "arith", label: "date error", atom: "$add", region: "non-numeric error", operand: genArithNonNumNonDateV},
 	}
 }
 

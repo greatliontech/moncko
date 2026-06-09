@@ -130,9 +130,11 @@ func TestDiffArithmeticRapid(t *testing.T) {
 
 // --- decimal arithmetic BYTE-fidelity differential ($add/$subtract/$multiply/$divide/$mod over decimals) ---
 //
-// Driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the byteExact
-// decimal+int/long region. genDecArithNum is that region's bound operand generator (genDecArithDoc /
-// genDecArithSpec, in expr_arith_regions_diff_test.go, build the doc + $project spec from it).
+// genDecArithNum is the bound operand generator for TestDiffArithDecimalAgreement (the multi-operand decimal
+// byte-fidelity agreement run, regions ⊥ agreement — domain-algebra.md §6; in expr_arith_regions_diff_test.go),
+// which asserts the byte-identical Decimal128 cohort over a decimal-promoting [$a, $b] tuple. The single-operand
+// arith REGION runs (TestDiffRegions) apply an int identity, so they never form a decimal⊕decimal tuple — this
+// agreement run carries the strong decimal-representation claim the old lumped decimal+int/long region made.
 
 // genDecArithNum draws a decimal128 (incl. decimal NaN/±Inf, which encode canonically) or an int/long
 // (exact coercion). Doubles are deliberately EXCLUDED from the byte test: mongod's double→decimal

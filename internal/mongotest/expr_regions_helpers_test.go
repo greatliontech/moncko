@@ -74,6 +74,21 @@ func classifierPred(token string) func([]value.Value) bool {
 		return func(args []value.Value) bool { return len(args) == 1 && isStringVal(args[0]) }
 	case "isArray":
 		return func(args []value.Value) bool { return len(args) == 1 && isArrayVal(args[0]) }
+	case "arithByteNumeric":
+		// $multiply/$divide/$mod success: a byteExact numeric (int/long/decimal or a FINITE double — a non-finite
+		// double yields a non-contractual NaN through $mod, so it is agreement-only, not this region).
+		return func(args []value.Value) bool { return len(args) == 1 && isArithByteNumeric(args[0]) }
+	case "arithByteNumericOrDate":
+		// $add/$subtract success: a byteExact numeric OR a Date operand (date±0 → date). A Date is OperandOther,
+		// indistinguishable by kind, so this is value-level; a non-finite double is excluded (agreement-only).
+		return func(args []value.Value) bool {
+			return len(args) == 1 && (isArithByteNumeric(args[0]) || isDateVal(args[0]))
+		}
+	case "arithNonNumericNonDate":
+		// $add/$subtract error: a non-numeric, non-Date, non-nullish operand (string/bool/array → TypeMismatch).
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !value.IsNumeric(args[0]) && !isDateVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
 	case "nonArray":
 		// the array operators' error region: a non-array non-nullish operand (per-op code 34435/28724/40090).
 		// A nullish operand is the null region; an array is the success region.
