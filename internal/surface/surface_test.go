@@ -2,41 +2,6 @@ package surface
 
 import "testing"
 
-func TestRegistryDispatchAndMetadata(t *testing.T) {
-	reg := NewRegistry(FamilyExpr, func(name string) error { return errString(name) }, []Entry[string]{
-		{Name: "$b", Exec: "bee"},
-		{Name: "$a", Exec: "aye", Guarantees: []Guarantee{{Region: "all", Expectation: ExpectationParity, Compare: CompareByteExact, Oracle: OracleStandaloneOK, Placement: PlacementEvalTime, Evidence: Evidence{Runner: EvidenceExprParity}}}},
-	})
-	if got := reg.Names(); len(got) != 2 || got[0] != "$a" || got[1] != "$b" {
-		t.Fatalf("Names() = %v", got)
-	}
-	if exec, err := reg.Dispatch("$a"); err != nil || exec != "aye" {
-		t.Fatalf("Dispatch($a) = %q, %v", exec, err)
-	}
-	if _, err := reg.Dispatch("$missing"); err == nil {
-		t.Fatal("Dispatch($missing) succeeded")
-	}
-	rows := reg.Guarantees()
-	if len(rows) != 1 {
-		t.Fatalf("Guarantees len = %d", len(rows))
-	}
-	if rows[0].Atom.Family != FamilyExpr || rows[0].Atom.Name != "$a" || rows[0].Region != "all" {
-		t.Fatalf("Guarantees()[0] = %#v", rows[0])
-	}
-}
-
-func TestRegistryRejectsDuplicateNames(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("NewRegistry accepted duplicate names")
-		}
-	}()
-	_ = NewRegistry(FamilyCommand, func(name string) error { return errString(name) }, []Entry[int]{
-		{Name: "x", Exec: 1},
-		{Name: "x", Exec: 2},
-	})
-}
-
 func TestEnumValidity(t *testing.T) {
 	for _, v := range []Expectation{ExpectationParity, ExpectationFailLoud, ExpectationError} {
 		if !v.Valid() {

@@ -1,6 +1,10 @@
 package surface
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
 
 // FamilyCatalogue and Registry are both the non-generic metadata view.
 var (
@@ -105,6 +109,23 @@ func TestBindGuaranteesIncludeUnboundAtoms(t *testing.T) {
 	}
 }
 
+func TestRegistryNamesSorted(t *testing.T) {
+	// Names()/Unbound() return deterministic (sorted) order regardless of declaration or map-iteration
+	// order. Twenty atoms declared in reverse make a dropped sort detectable — a random map order is
+	// essentially never ascending — unlike a 2–3 element fixture, whose tiny-map order is near-stable.
+	var decls []AtomDecl
+	for i := 19; i >= 0; i-- {
+		decls = append(decls, AtomDecl{Atom: Atom{Name: fmt.Sprintf("$a%02d", i)}})
+	}
+	reg := Bind(NewFamilyCatalogue(FamilyStage, errUnknown, errUnimpl, decls), map[string]string{})
+	if got := reg.Names(); !slices.IsSorted(got) || len(got) != 20 {
+		t.Fatalf("Names() not sorted (len %d): %v", len(got), got)
+	}
+	if got := reg.Unbound(); !slices.IsSorted(got) || len(got) != 20 {
+		t.Fatalf("Unbound() not sorted (len %d): %v", len(got), got)
+	}
+}
+
 func TestNewFamilyCatalogueValidation(t *testing.T) {
 	ok := []AtomDecl{{Atom: Atom{Name: "$a"}}}
 	mustPanic(t, "empty family", func() { NewFamilyCatalogue("", errUnknown, errUnimpl, ok) })
@@ -121,14 +142,4 @@ func TestNewFamilyCatalogueValidation(t *testing.T) {
 	mustPanic(t, "atom family mismatch", func() {
 		NewFamilyCatalogue(FamilyStage, errUnknown, errUnimpl, []AtomDecl{{Atom: Atom{Family: FamilyExpr, Name: "$a"}}})
 	})
-}
-
-func TestNewRegistryEveryAtomBound(t *testing.T) {
-	reg := NewRegistry(FamilyExpr, errUnknown, []Entry[string]{{Name: "$a", Exec: "aye"}})
-	if !reg.Bound("$a") {
-		t.Fatal("Bound($a) = false; want true for NewRegistry")
-	}
-	if got := reg.Unbound(); len(got) != 0 {
-		t.Fatalf("Unbound() = %v; want empty for NewRegistry", got)
-	}
 }

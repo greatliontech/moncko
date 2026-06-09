@@ -452,7 +452,8 @@ is independently reviewable (one commit per family or tighter):
    `NewRegistry` path compiling beside it during the move. *(Landed: `surface.FamilyCatalogue` +
    `surface.Bind` + `Registry.Bound`/`Unbound`, commit `feat(surface): add the definition-spine
    bind-against-catalogue mechanism`. The `internal/catalogue` content package lands with step 2 to
-   avoid a dead empty package.)*
+   avoid a dead empty package. The legacy `NewRegistry` constructor kept alongside during the move was
+   removed once the migration completed — `Bind` is the sole Registry constructor.)*
 2. **Stages first** — migrate `internal/pipeline`: move `stageSpecs` (names + constraints + guarantee
    rows, now as **input-space regions**, §3.1, fully realized as the explicit `Partition` at §11.5) into
    the catalogue; the package keeps only the parser bindings. This retires `implemented bool`,
