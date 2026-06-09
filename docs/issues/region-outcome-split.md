@@ -274,6 +274,20 @@ framing assumed — looking closely, each non-math family carries real structure
   renamed → `expr_zip_regions_diff_test.go`. **The array-valued cluster is complete.** Remaining lumped families:
   `$dateFromParts` (and the other date families), `$substr*` (coercing), `typeOp` $binarySize/$bsonSize, the
   object families, and the structural-arity slice.
+- **`dateExtract` (the 13 UTC component extractors $year/$month/…/$isoWeekYear) — LANDED** (`test(mongotest):
+  split the dateExtract family into honest per-outcome regions`): the 17th enforced family, the first of the date
+  cluster — a clean MIRROR of the `ts` value-level split (success/null/error). Derisked from
+  `internal/expr/date.go`: a date-coercible operand (Datetime/Timestamp/ObjectID per `coerceToDateMillis` — all
+  OperandOther, so a value-level `ClassifierToken isDateCoercible`, not a KindSet) → the byteExact component, a
+  nullish operand → null (short-circuit before coercion), a non-date non-nullish → `CodeConvertToDate` (16006).
+  The new `isDateCoercibleVal` test closure is a **faithful mirror** of `coerceToDateMillis`; `nonDateCoercible` is
+  its non-nullish complement. byteExact carries no new exposure — the success source `genDateCoercibleV` draws the
+  same per-type ranges the prior (green) lumped corpus did. The timezone argument is held at the bare-operand UTC
+  default; its full arg-shape / parse-error space (40535/40539/40536) + the nullish-timezone→null path → the
+  agreement run `TestDiffDateExtractAgreement`. The now-unused `dateExtractKinds` was deleted. **Remaining date
+  families**: `$dateFromParts` (`lumpedKinds`' sole user), `dateValue` (dateToParts/dateMath), `dateToString`,
+  `dateFromString` — derisk each (richer coercion + part-document constructors). Other remaining: `$substr*`
+  (coercing), `typeOp` $binarySize/$bsonSize, object families, structural-arity.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
