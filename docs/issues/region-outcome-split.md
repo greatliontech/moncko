@@ -226,6 +226,15 @@ framing assumed — looking closely, each non-math family carries real structure
   oracle — confirm whether homogeneous-double `$add/$subtract/$multiply/$divide/$mod` is `byteExact` (IEEE-754
   identical) or needs `boundedDoubleApprox`; the double region's declared compare is whatever that derisk proves.
   The bespoke `TestDiffArithmeticRapid` folds into the standard per-outcome-regions + agreement shape.
+  **DERISK DONE (2026-06-09): double region compare = `byteExact`.** A direct-projection probe (`{op:[$a,$b]}`,
+  not inside an `$expr` comparison) over homogeneous doubles — incl. 3-operand variadic fold, `1e300`→Inf
+  overflow, the `9007199254740993` rounding boundary, `0.1/0.2/0.3`, signed zero, max double, and both-error
+  divide-by-zero — was byte-identical at 2000 checks (correctly-rounded IEEE-754 binary64, matching left-to-right
+  fold). So the `double` region declares `CompareByteExact`. **REMAINING DESIGN (the slice's real work):** the
+  double region's Domain is multi-operand and value-level — operands in {int,long,double} with at least one
+  double, NO decimal (the non-contractual mix goes to the agreement run), and no zero divisor for `$divide`/`$mod`
+  (which goes to the error region). Carving this multi-operand promotion space into clean regions vs the
+  agreement run is the slice's substantive design, to be done fresh.
 - **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
   the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
   into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
