@@ -624,9 +624,10 @@ func genSortBy(t *rapid.T) any {
 	}
 }
 
-// $sortArray is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
-// the byteExact "array" region. genSortArrayFieldV / genSortBy are its bound corpus + sortBy generators
-// (genSortArrayDoc / genSortArraySpec in expr_arrayvalue_regions_diff_test.go build the doc + $project spec).
+// $sortArray's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest array / null / non-array-error cover (genSortArray{Success,Null,Error}Doc). genSortArrayFieldV
+// / genSortBy are the corpus + sortBy generators for the orthogonal sortBy variation/error space — the agreement
+// run TestDiffSortArrayAgreement (genSortArrayDoc / genSortArraySpec in expr_sortarray_regions_diff_test.go).
 
 // --- $zip differential ---
 

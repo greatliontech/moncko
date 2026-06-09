@@ -269,11 +269,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $sortArray: an array-input operator with a byteExact (sorted) result — one honest three-region
+			// cover (an array input → byteExact success, nullish → null, non-array → eval error), the isArray
+			// shape. The sortBy spec (direction / by-field path / parse errors) is held at a valid constant; its
+			// variation/error space is a separate agreement run (TestDiffSortArrayAgreement, regions ⊥ agreement).
 			name:     "sortArray",
 			parts:    catalogue.SortArrayPartitions(),
-			coverage: genNumericKindsOperand,
+			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$sortArray", region: "array", ops: []string{"$sortArray"}},
+				{label: "array success", atom: "$sortArray", region: "array", ops: []string{"$sortArray"}},
+				{label: "array null", atom: "$sortArray", region: "null", ops: []string{"$sortArray"}},
+				{label: "array error", atom: "$sortArray", region: "non-array error", ops: []string{"$sortArray"}},
 			},
 		},
 		{

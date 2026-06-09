@@ -8,23 +8,8 @@ import (
 	"pgregory.net/rapid"
 )
 
-// The $sortArray / $zip corpus + spec generators that regionRunGens binds to the sortArray / zip "array" runs
-// of TestDiffRegions.
-
-// genSortArrayDoc builds {_id, a} with a $sortArray corpus value (array of mixed scalar/document, or a
-// non-array scalar/null/absent to exercise the error/null paths).
-func genSortArrayDoc(t *rapid.T, id int) bson.Raw {
-	d := value.NewDocument()
-	d.Set("_id", value.Int32(int32(id)))
-	if v := genSortArrayFieldV(t); !value.IsMissing(v) {
-		d.Set("a", v)
-	}
-	return mustRawDoc(d)
-}
-
-func genSortArraySpec(t *rapid.T) bson.D {
-	return bD(bE("r", bD(bE("$sortArray", bD(bE("input", "$a"), bE("sortBy", genSortBy(t)))))))
-}
+// The $zip corpus + spec generators that regionRunGens binds to the zip "array" run of TestDiffRegions.
+// ($sortArray's gens moved to expr_sortarray_regions_diff_test.go when it split into honest per-outcome regions.)
 
 // genZipDoc builds {_id, a, b, c} with $zip corpus values (array of small scalars, or non-array/null/absent).
 func genZipDoc(t *rapid.T, id int) bson.Raw {

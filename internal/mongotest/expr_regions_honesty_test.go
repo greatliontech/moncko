@@ -105,6 +105,11 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "mapFilter", label: "mf array", atom: "$map", region: "array", operand: genArrayV},
 		{family: "mapFilter", label: "mf null", atom: "$map", region: "null", operand: genStrNullishV},
 		{family: "mapFilter", label: "mf error", atom: "$map", region: "non-array error", operand: genNonArrayV},
+		// sortArray ($sortArray): null-propagating array-input — array → byteExact sorted result, nullish → null,
+		// non-array → eval error. The sortBy spec is held at a valid constant (the agreement run covers its space).
+		{family: "sortArray", label: "array success", atom: "$sortArray", region: "array", operand: genArrayV},
+		{family: "sortArray", label: "array null", atom: "$sortArray", region: "null", operand: genStrNullishV},
+		{family: "sortArray", label: "array error", atom: "$sortArray", region: "non-array error", operand: genNonArrayV},
 	}
 }
 

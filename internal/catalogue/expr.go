@@ -408,10 +408,10 @@ func arrayOpPartition() surface.Partition {
 }
 
 // lumpedArrayPartition is the §3.1-DISHONEST single byteExact "array" region (lumpedKinds) the still-unsplit
-// array-VALUED families ($sortArray/$zip/setOps) use: an array input produces the byteExact result, while the
-// non-array error and the nullish-null outcomes ride free through the outcome-aware compareResults. Each has its
-// own shape to derisk before splitting ($zip's options/defaults, $setEquals/$setIsSubset's bool result), so they
-// keep the lumped region until their own slice (region-outcome-split).
+// array-VALUED $zip uses: an array input produces the byteExact result, while the non-array error and the
+// nullish-null outcomes ride free through the outcome-aware compareResults. $zip's inputs-of-arrays operand +
+// options/defaults shape is derisked before splitting, so it keeps the lumped region until its own slice
+// (region-outcome-split).
 func lumpedArrayPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
@@ -618,16 +618,27 @@ func RangePartitions() map[string]surface.Partition {
 	return m
 }
 
-// sortArrayAtoms ($sortArray) and zipAtoms ($zip) are array-valued operators sharing the LUMPED byteExact "array"
-// region (lumpedArrayPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
-// (2942505… / 34468) and a nullish input yields null, riding free through compareResults.
+// sortArrayAtoms ($sortArray) is an array-input operator with a byteExact (sorted) result — a §3.1-honest
+// per-outcome cover (arrayOpPartition). Derisked from the prod impl (internal/expr/sortarray.go): an array
+// INPUT → the byteExact sorted result, a nullish input short-circuits to null (isNullish→Null), a non-array
+// non-nullish input rejects (CodeSortArrayInputNotArray). byteExact is sound because mongod's std::sort is a
+// stable insertion sort for ≤16 elements, so for the small arrays the success source emits (genArrayV, ≤4
+// elements) value-equal-but-byte-distinct entries (e.g. 1 vs NumberLong(1)) keep their input order on both
+// backends. The sortBy spec (direction / by-field path / parse errors) is held at a valid constant in the
+// region runs; its variation/error space is a regions-⊥-agreement run (TestDiffSortArrayAgreement).
 var sortArrayAtoms = []string{"$sortArray"}
+
+// zipAtoms ($zip) is the remaining array-valued operator on the LUMPED byteExact "array" region
+// (lumpedArrayPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
+// (34468) and a nullish input yields null, riding free through compareResults. Its inputs-of-arrays operand +
+// options/defaults shape is derisked on its own slice (region-outcome-split) before splitting.
 var zipAtoms = []string{"$zip"}
 
-// SortArrayPartitions / ZipPartitions map their atom to the shared LUMPED byteExact "array" partition
+// SortArrayPartitions maps $sortArray to its honest per-outcome partition (arrayOpPartition: byteExact array /
+// null / non-array error); ZipPartitions maps $zip to the still-LUMPED byteExact "array" partition
 // (docs/design/surface.md §3.1, §11.5).
 func SortArrayPartitions() map[string]surface.Partition {
-	return map[string]surface.Partition{"$sortArray": lumpedArrayPartition()}
+	return map[string]surface.Partition{"$sortArray": arrayOpPartition()}
 }
 func ZipPartitions() map[string]surface.Partition {
 	return map[string]surface.Partition{"$zip": lumpedArrayPartition()}
