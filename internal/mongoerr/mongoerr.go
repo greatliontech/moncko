@@ -365,6 +365,8 @@ const (
 	CodeDateArithAmount    Code = 5166405 // 'amount' is not an integer
 	CodeDateAddAmountRange Code = 5976500 // 'amount' is outside the acceptable range for the unit
 	CodeDateSubtractMin    Code = 6045000 // $dateSubtract 'amount' is LLONG_MIN (cannot be negated)
+	CodeDateAddOverflow    Code = 5166406 // dateAdd result overflows the representable date range (sse*1000)
+	// (the millisecond-unit dateAdd add overflow is mongod DurationOverflow / CodeDurationOverflow=159, codes.go)
 
 	// $dateDiff (ExpressionDateDiff).
 	CodeDateDiffNotObj   Code = 5166301 // argument is not an object
@@ -373,6 +375,7 @@ const (
 	CodeDateDiffNoEnd    Code = 5166304 // missing 'endDate'
 	CodeDateDiffNoUnit   Code = 5166305 // missing 'unit'
 	CodeDateDiffDateType Code = 5166307 // startDate/endDate not coercible to a date
+	CodeDateDiffOverflow Code = 5166308 // dateDiff (millisecond unit) overflows int64 (endMillis - startMillis)
 
 	// $dateTrunc (ExpressionDateTrunc).
 	CodeDateTruncNotObj   Code = 5439007 // argument is not an object
@@ -383,6 +386,13 @@ const (
 	CodeDateTruncBinType  Code = 5439017 // 'binSize' is not a 64-bit integer
 	CodeDateTruncBinPos   Code = 5439018 // 'binSize' is not greater than 0
 	CodeDateTruncBinRange Code = 5439006 // 'binSize' exceeds the supported maximum (day-or-larger units)
+	// $dateTrunc fixed-unit overflow guards (date_time_support.cpp truncateDateMillis / binSizeInMillis), each a
+	// distinct mongod code for the same "dateTrunc overflowed" outcome; the differential pins the exact code. (The
+	// calendar-unit path's 5439004 dist-subtraction guard is unreachable given the binSize≤1e11 cap and the
+	// bounded distance — see truncateDate — so it is not mirrored; calendar overflow surfaces via dateAdd's 5166406.)
+	CodeDateTruncOverflowShift   Code = 5439000 // fixed-unit: date - referencePoint overflows
+	CodeDateTruncOverflowResult  Code = 5439001 // fixed-unit: date - distanceToBinLowerBound(shifted, binMs) overflows
+	CodeDateTruncOverflowBinSize Code = 5439002 // fixed-unit: binSize * millisPerUnit overflows (binSizeInMillis)
 
 	// $dateToString (ExpressionDateToString) + the strftime format layer (date_time_support.cpp).
 	CodeDateToStringNotObj     Code = 18629 // argument is not an object

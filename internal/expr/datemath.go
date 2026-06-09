@@ -177,37 +177,56 @@ func floorDiv(a, b int64) int64 {
 	return q
 }
 
+// mulOverflow returns a*b and whether the signed multiplication overflowed int64 (mongod's overflow::mul,
+// used by date_time_support.cpp's dateAdd / binSizeInMillis guards). b is always a positive constant here
+// (1000, or a unitFixedMillis), so it is never 0 or -1 — the r/b round-trip is exact and cannot itself trap.
+func mulOverflow(a, b int64) (int64, bool) {
+	r := a * b
+	if b != 0 && r/b != a {
+		return r, true
+	}
+	return r, false
+}
+
 // --- dateDiff (date_time_support.cpp) ---
 
-func dateDiffUnit(startMillis, endMillis int64, unit timeUnit, loc *time.Location, sow dayOfWeek) int64 {
+func dateDiffUnit(startMillis, endMillis int64, unit timeUnit, loc *time.Location, sow dayOfWeek) (int64, error) {
 	if unit == unitMillisecond {
-		return endMillis - startMillis
+		// mongod's dateDiffMillisecond guards the raw difference (date_time_support.cpp); a difference across
+		// the int64 extremes (e.g. int64 max − int64 min) overflows and errors 5166308. The non-millisecond
+		// units below diff broken-down components (years ≈ ±2.9e8, days ≈ ±1.1e11), which cannot overflow int64,
+		// matching mongod's unguarded paths.
+		d, of := subMs(endMillis, startMillis)
+		if of {
+			return 0, mongoerr.New(mongoerr.CodeDateDiffOverflow, "dateDiff overflowed")
+		}
+		return d, nil
 	}
 	s := localCivil(loc, startMillis)
 	e := localCivil(loc, endMillis)
 	diffDay := civilDays(e.y, e.mo, e.d) - civilDays(s.y, s.mo, s.d)
 	switch unit {
 	case unitYear:
-		return e.y - s.y
+		return e.y - s.y, nil
 	case unitQuarter:
-		return int64((e.mo-1)/3-(s.mo-1)/3) + (e.y-s.y)*4
+		return int64((e.mo-1)/3-(s.mo-1)/3) + (e.y-s.y)*4, nil
 	case unitMonth:
-		return int64(e.mo-s.mo) + (e.y-s.y)*12
+		return int64(e.mo-s.mo) + (e.y-s.y)*12, nil
 	case unitWeek:
-		return (diffDay + int64(dowIndex(s.y, s.mo, s.d, sow)) - int64(dowIndex(e.y, e.mo, e.d, sow))) / 7
+		return (diffDay + int64(dowIndex(s.y, s.mo, s.d, sow)) - int64(dowIndex(e.y, e.mo, e.d, sow))) / 7, nil
 	case unitDay:
-		return diffDay
+		return diffDay, nil
 	case unitHour:
-		return int64(e.h-s.h) + diffDay*24 + (s.offsetSecs-e.offsetSecs)/3600
+		return int64(e.h-s.h) + diffDay*24 + (s.offsetSecs-e.offsetSecs)/3600, nil
 	case unitMinute:
 		noCorrHour := int64(e.h-s.h) + diffDay*24
-		return int64(e.mi-s.mi) + noCorrHour*60 + (s.offsetSecs-e.offsetSecs)/60
+		return int64(e.mi-s.mi) + noCorrHour*60 + (s.offsetSecs-e.offsetSecs)/60, nil
 	case unitSecond:
 		noCorrHour := int64(e.h-s.h) + diffDay*24
 		noCorrMin := int64(e.mi-s.mi) + noCorrHour*60
-		return int64(e.s-s.s) + noCorrMin*60 + (s.offsetSecs - e.offsetSecs)
+		return int64(e.s-s.s) + noCorrMin*60 + (s.offsetSecs - e.offsetSecs), nil
 	}
-	return 0
+	return 0, nil
 }
 
 // --- dateAdd (date_time_support.cpp) ---
@@ -245,7 +264,14 @@ func dateAddMaxAmount(unit timeUnit) int64 {
 // floored second by a known timelib quirk that mongod reproduces).
 func dateAddUnit(millis int64, unit timeUnit, amount int64, loc *time.Location) (int64, error) {
 	if unit == unitMillisecond {
-		return millis + amount, nil
+		// mongod's dateAdd millisecond path is `date + Milliseconds(amount)`, whose Duration add is checked
+		// (util/duration.h) and errors DurationOverflow (159) on int64 overflow — distinct from the day-or-larger
+		// units' sse*1000 guard (5166406) below, since the millisecond unit never reaches the seconds multiply.
+		r, of := addMs(millis, amount)
+		if of {
+			return 0, mongoerr.New(mongoerr.CodeDurationOverflow, "Overflow while adding milliseconds to date")
+		}
+		return r, nil
 	}
 	if max := dateAddMaxAmount(unit); !(-max < amount && amount < max) {
 		return 0, mongoerr.Newf(mongoerr.CodeDateAddAmountRange,
@@ -290,7 +316,14 @@ func dateAddUnit(millis int64, unit timeUnit, amount int64, loc *time.Location) 
 			newSse = wallToInstant(loc, naiveWallSeconds(c.y, int64(c.mo), int64(c.d)+intervalDays, int64(c.h), int64(c.mi), int64(c.s)))
 		}
 	}
-	return newSse*1000 + usRemMs, nil
+	// mongod's dateAdd guard (date_time_support.cpp): the result seconds→millis multiply is checked, but the
+	// subsequent + usRemMs is NOT (mongod adds the sub-second term unguarded after the mul check) — mirror both
+	// so an extreme-date result errors 5166406 exactly where mongod does, and wraps in the same absolute corner.
+	res, of := mulOverflow(newSse, 1000)
+	if of {
+		return 0, mongoerr.New(mongoerr.CodeDateAddOverflow, "dateAdd overflowed")
+	}
+	return res + usRemMs, nil
 }
 
 // --- dateTrunc (date_time_support.cpp) ---
@@ -345,9 +378,23 @@ func defaultReferencePoint(loc *time.Location, unit timeUnit, sow dayOfWeek) dat
 func truncateDate(millis int64, unit timeUnit, binSize int64, loc *time.Location, sow dayOfWeek) (int64, error) {
 	switch unit {
 	case unitMillisecond, unitSecond, unitMinute, unitHour:
-		binMs := binSize * unitFixedMillis(unit)
+		// mongod's truncateDateMillis path (date_time_support.cpp): binSizeInMillis (the binSize×millisPerUnit
+		// multiply, 5439002), then date−referencePoint (5439000), then date−distanceToBinLowerBound (5439001) —
+		// each checked, since an extreme date or a large fixed-unit binSize overflows int64.
+		binMs, of := mulOverflow(binSize, unitFixedMillis(unit))
+		if of {
+			return 0, mongoerr.New(mongoerr.CodeDateTruncOverflowBinSize, "dateTrunc overflowed")
+		}
 		ref := defaultReferencePoint(loc, unit, sow)
-		return millis - distanceToBinLowerBound(millis-ref.ms, binMs), nil
+		shifted, of := subMs(millis, ref.ms)
+		if of {
+			return 0, mongoerr.New(mongoerr.CodeDateTruncOverflowShift, "dateTrunc overflowed")
+		}
+		res, of := subMs(millis, distanceToBinLowerBound(shifted, binMs))
+		if of {
+			return 0, mongoerr.New(mongoerr.CodeDateTruncOverflowResult, "dateTrunc overflowed")
+		}
+		return res, nil
 	default:
 		if binSize > 100000000000 {
 			return 0, mongoerr.Newf(mongoerr.CodeDateTruncBinRange, "dateTrunc unsupported binSize value")
@@ -368,6 +415,11 @@ func truncateDate(millis int64, unit timeUnit, binSize int64, loc *time.Location
 		case unitYear:
 			dist = e.y - ref.y
 		}
+		// mongod's truncateDate calendar path re-expands via dateAdd (which carries the 5166406 overflow guard
+		// above). mongod also guards the distance−binLowerBound subtraction (5439004), but that step cannot
+		// overflow here: this branch is only reached for binSize ≤ 1e11, and dist is a whole-unit distance from
+		// the y2000 reference bounded by ±(int64-millis ÷ 86400000) ≈ ±1.1e11 — so the difference stays within
+		// ±2.1e11, far inside int64. The guard is unreachable, so it is omitted (no differential can exercise it).
 		binLowerFromRef := dist - distanceToBinLowerBound(dist, binSize)
 		return dateAddUnit(ref.ms, unit, binLowerFromRef, loc)
 	}
@@ -595,7 +647,11 @@ func (e *dateDiffExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	}
 	sm, _ := coerceToDateMillis(sd)
 	em, _ := coerceToDateMillis(ed)
-	return value.Int64(dateDiffUnit(sm, em, unit, loc, sow)), nil
+	d, err := dateDiffUnit(sm, em, unit, loc, sow)
+	if err != nil {
+		return nil, err
+	}
+	return value.Int64(d), nil
 }
 
 func (e *dateDiffExpr) Optimize() (Expr, error) {

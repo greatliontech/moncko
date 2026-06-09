@@ -3,6 +3,7 @@
 package mongotest
 
 import (
+	"math"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/bsoncompare"
@@ -17,10 +18,10 @@ import (
 // NON-OVERFLOWING Datetime / Timestamp / ObjectID; genStrNullishV — null/missing; genNonDateV — a non-date
 // non-nullish value), so the corpus cannot drift from the region's Domain claim (domain-algebra.md §5). Every
 // other argument is held valid so $a alone drives the outcome. The success operand is bounded to the
-// non-overflowing date window (genDateValueDateV) because date arithmetic overflows mongod's range on extreme
-// Datetimes while moncko silently wraps (docs/issues/date-arith-overflow.md) — the date-arithmetic success
-// region's §3.1 true edge; the null and error sources reuse dateExtract's (a nullish/non-date operand short-
-// circuits before any arithmetic, so they carry no overflow exposure).
+// non-overflowing date window (genDateValueDateV) to keep this a byteExact-SUCCESS region: date arithmetic on
+// an extreme Datetime overflows the representable range and ERRORS on both backends (a both-error outcome,
+// exercised by TestDiffDateArithOverflow, not a success operand). The null and error sources reuse dateExtract's
+// (a nullish/non-date operand short-circuits before any arithmetic, so they carry no overflow exposure).
 func genDateValueSuccessDoc(t *rapid.T, id int) bson.Raw {
 	return regionFieldDoc(t, id, genDateValueDateV, "a")
 }
@@ -185,6 +186,96 @@ func TestDiffDateMathAgreement(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	trial := projectTrial(6, false, genDateMathDoc, genDateMathSpec, bsoncompare.ByteExact())
+	rapid.Check(t, func(t *rapid.T) {
+		runTrial(t, b, coll, trial)
+	})
+}
+
+// --- date-arithmetic overflow agreement (regions ⊥ agreement) ---
+
+// genDateOverflowMillis draws Datetime millis at and near the int64 boundary (and mid-range), where date
+// arithmetic overflows mongod's representable range. The run exercises BOTH the overflow outcome (both backends
+// error, same code) and the non-overflow boundary (both byteExact) — which the per-outcome dateValue "date"
+// success region deliberately excludes (its source genDateValueDateV stays in the non-overflowing window to keep
+// it an honest byteExact-SUCCESS region; overflow is a both-error outcome, so it lives here in the agreement run).
+//
+// Operands are EXACT-SECOND multiples: at a SUB-second NEGATIVE millis within ~1s of the int64 floor/ceiling,
+// moncko's floorDiv-based seconds and mongod's timelib seconds differ by one at the extreme, so the overflow
+// boundary lands a hair apart (moncko a valid in-range Datetime, mongod 5166406) — a distinct ±1-second edge
+// effect filed in docs/issues/date-extreme-subsecond-boundary.md, NOT the gross overflow this run pins (a
+// day-magnitude result clears the int64 range by far more than that ±1000ms, so it agrees regardless). Second
+// alignment (floor == trunc, usRemMs == 0) isolates this run to the gross overflow the guards address.
+func genDateOverflowMillis(t *rapid.T, label string) int64 {
+	secs := rapid.SampledFrom([]int64{
+		math.MinInt64 / 1000, math.MaxInt64 / 1000,
+		math.MinInt64/1000 + 1, math.MaxInt64/1000 - 1,
+		math.MinInt64/1000 + 86400, math.MaxInt64/1000 - 86400, // ~1 day inside the boundary
+		dateValueSafeMin / 1000, dateValueSafeMax / 1000, 0,
+		rapid.Int64Range(math.MinInt64/1000, math.MaxInt64/1000).Draw(t, label+"rand"),
+	}).Draw(t, label)
+	return secs * 1000
+}
+
+// genDateOverflowDoc seeds {_id, d, e}: two near-boundary Datetimes — d is the operand under test, e the
+// opposite endpoint for $dateDiff (so an extreme−extreme difference overflows the millisecond unit).
+func genDateOverflowDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("d", value.Datetime(genDateOverflowMillis(t, "d")))
+	d.Set("e", value.Datetime(genDateOverflowMillis(t, "e")))
+	return mustRawDoc(d)
+}
+
+// dateOverflowUnits spans every unit (the calendar units overflow via dateAdd's re-expansion 5166406; the
+// fixed units via truncateDateMillis 5439000/5439001; the millisecond unit via $dateDiff 5166308).
+var dateOverflowUnits = []any{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"}
+
+// dateOverflowZones are UTC / fixed offsets only — extreme dates reach years far outside the curated named-zone
+// envelope (date-tz-snapshot), and offsets have no transitions, so the overflow boundary is exact at any instant.
+var dateOverflowZones = []any{nil, "UTC", "+05:30", "-08:00"}
+
+// genDateOverflowSpec applies one date operator to $d (with the opposite endpoint $e for $dateDiff) over an
+// extreme unit/amount/binSize, so the result overflows the representable range and both backends must agree on
+// the rejection code (or, off the boundary, the byteExact result). $dateAdd's amount stays within the per-unit
+// dateAddMaxAmount range (a small ±1, or a wide-but-valid value) so the OVERFLOW guard (5166406) fires, not the
+// amount-range guard (5976500) — both agree either way, but ±1 on an extreme date is the overflow case.
+func genDateOverflowSpec(t *rapid.T) bson.D {
+	unit := rapid.SampledFrom(dateOverflowUnits).Draw(t, "u")
+	tz := rapid.SampledFrom(dateOverflowZones).Draw(t, "tz")
+	withTz := func(args bson.D) bson.D {
+		if tz != nil {
+			args = append(args, bE("timezone", tz))
+		}
+		return args
+	}
+	switch rapid.IntRange(0, 3).Draw(t, "op") {
+	case 0, 1:
+		op := "$dateAdd"
+		if rapid.Bool().Draw(t, "sub") {
+			op = "$dateSubtract"
+		}
+		amount := rapid.SampledFrom([]any{int32(1), int32(-1), int64(1_000_000_000), int64(-1_000_000_000)}).Draw(t, "amt")
+		return bD(bE("r", bD(bE(op, withTz(bson.D{bE("startDate", "$d"), bE("unit", unit), bE("amount", amount)})))))
+	case 2:
+		return bD(bE("r", bD(bE("$dateDiff", withTz(bson.D{bE("startDate", "$d"), bE("endDate", "$e"), bE("unit", unit)})))))
+	default:
+		// binSize: 1/5 (boundary via the date), plus a huge value that overflows binSize×millisPerUnit for a
+		// FIXED unit (5439002) — calendar units cap binSize at 1e11 (5439006) before that multiply.
+		binSize := rapid.SampledFrom([]any{int32(1), int64(5), int64(1_000_000_000_000_000_000)}).Draw(t, "bin")
+		return bD(bE("r", bD(bE("$dateTrunc", withTz(bson.D{bE("date", "$d"), bE("unit", unit), bE("binSize", binSize)})))))
+	}
+}
+
+// TestDiffDateArithOverflow is the date-arithmetic overflow agreement differential: it drives
+// $dateAdd/$dateSubtract/$dateDiff/$dateTrunc over near-int64-boundary Datetimes and
+// asserts both backends agree on the outcome — the same overflow rejection code (5166406 / 5166308 / 5439000 /
+// 5439001 / 5439002) where the result leaves the representable range, or the same byteExact result off the
+// boundary. Pre-fix moncko silently wrapped (a wrong Datetime) where mongod errors; this pins the parity.
+func TestDiffDateArithOverflow(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	trial := projectTrial(6, false, genDateOverflowDoc, genDateOverflowSpec, bsoncompare.ByteExact())
 	rapid.Check(t, func(t *rapid.T) {
 		runTrial(t, b, coll, trial)
 	})
