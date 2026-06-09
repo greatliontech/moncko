@@ -393,8 +393,23 @@ framing assumed — looking closely, each non-math family carries real structure
   rides existing region rows). Derisked from `internal/expr` + pinned mongod r8.0.23. `docs/design/surface.md §3.2`
   amended to describe the two-code split. The case↔fixture consistency is mutation-confirmed hermetically, the
   case→code mapping against the live oracle; fresh-eyes review found no H/M; conformance green at CHECKS=1000.
-  **This is the last family of the region-outcome-split chunk** — every §3.1-DISHONEST lumped region is now an
-  honest per-outcome cover, and the structural (arity) axis carries its own fixed/ranged parse-error rows.
+  This completes the structural (arity) axis. **CORRECTION (post-landing derisk):** the earlier "vacuous SKIPPED"
+  assessment of `stringCase`/`getSetField` was WRONG — both are still §3.1-DISHONEST lumped regions, so the chunk
+  is NOT complete (see Remaining below). The genuinely-vacuous (total, never-error) families are
+  `$type`/`$isArray`/`$isNumber`, `hashed`, `comparisonBoolean`, and `$getField` (a non-object input → missing,
+  not an error); `convert` is coupled/multi-arm (separate assessment).
+- **stringCase ($toLower/$toUpper) — REMAINING (dishonest lumped region).** Derisked from `internal/expr/string.go`
+  caseExpr.Eval: both COERCE via `coerceToString` — the EXACT $substr shape. So the honest cover is the substr
+  two-region cover (string-coercible success / non-coercible 16007 error, **NO null region** — nullish → "" is a
+  success; Date/Timestamp excluded loud-115), REUSING the existing `stringCoercible`/`nonStringCoercible`
+  ClassifierTokens + `genStringCoercibleV`/`genNonStringCoercibleV` sources. The current `stringCasePartition`
+  dishonestly claims byteExact "string-coercible" over `anyTypeKinds` (a bool → 16007, riding free).
+- **getSetField ($setField/$unsetField) — REMAINING (dishonest lumped region; the $concat/$strLen asymmetry).**
+  Derisked from `internal/expr/field.go`: `$getField` is genuinely TOTAL on its input (non-object → missing, never
+  errors — stays a single vacuous region), but `$setField`/`$unsetField` are the ts 3-region shape with isObject —
+  an object input → byteExact set/remove, a nullish input → null, a non-object input → `CodeSetFieldInputType`
+  (riding free under the current lumped "object" over `anyTypeKinds` region). REUSES the existing `isObject` /
+  `nonObjectError` ClassifierTokens (the field-arg validation 3041704/4161106-4161108 is positional → agreement).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
