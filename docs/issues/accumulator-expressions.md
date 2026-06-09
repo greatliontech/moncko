@@ -15,11 +15,11 @@ This is the largest cluster of recognized-but-unimplemented atoms with **no deci
 
 ## The reusable kernels already exist
 
-`internal/pipeline/group.go` `newAccumulator` (~line 642) implements the accumulator math moncko would reuse:
-`sumAcc` (mongo's split `DoubleDoubleSummation` — int/long/double byte-exact, plus the finite-decimal split state,
-per `group-sum-double-summation.md`), `avgAcc`, `minMaxAcc` (BSON total-order min/max), and `stdDevAcc`
-(population/sample). So the expression forms add an expression node that folds the existing kernel over a single
-array/scalar operand — no new math.
+`internal/accumulator` (`Sum`/`Avg`/`Min`/`Max`/`StdDevPop`/`StdDevSamp`) holds the accumulator math moncko would
+reuse — the kernels the `$group` stage already drives: `sumAcc` (mongo's split `DoubleDoubleSummation` —
+int/long/double byte-exact, plus the finite-decimal split state, per `group-sum-double-summation.md`), `avgAcc`,
+`minMaxAcc` (BSON total-order min/max), and `stdDevAcc` (population/sample). So the expression forms add an
+expression node that folds the existing kernel over a single array/scalar operand — no new math.
 
 ## The clean subset (this issue) vs out of scope
 
@@ -39,9 +39,9 @@ array/scalar operand — no new math.
    passes through (`$sum`/`$avg`); a non-numeric/empty yields the op's identity (`$sum`→`0`, `$avg`/`$min`/`$max`/
    stddev→`null`); `{$op: [e1,e2,…]}` is the array-literal multi-arg form. Confirm each op's exact
    empty/non-numeric/single-value behaviour against the oracle.
-2. **Bind** the six expression parsers in `internal/expr` (reusing the `group.go` kernels — likely hoist the kernel
-   math to a shared spot both `pipeline` and `expr` can call, respecting the §7 package graph), and remove their
-   `unimplementedGuarantees` entries in `catalogue/expr.go`.
+2. **Bind** the six expression parsers in `internal/expr` (reusing the shared `internal/accumulator` kernels —
+   `Sum`/`Avg`/`Min`/`Max`/`StdDevPop`/`StdDevSamp`, the leaf package both `pipeline` and `expr` import), and remove
+   their `unimplementedGuarantees` entries in `catalogue/expr.go`.
 3. **Region differential** — each becomes a spine `Partition` + a per-region run on the generic `TestDiffRegions`
    driver (the region-outcome-split mechanism): a numeric-array success region (logicalOrdered/byteExact per op),
    the non-numeric/empty edges, nullish. `$sum`/`$avg`/stddev with decimal operands ride the existing accumulator's

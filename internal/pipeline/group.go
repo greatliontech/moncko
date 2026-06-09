@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	accums "github.com/greatliontech/moncko/internal/accumulator"
 	"github.com/greatliontech/moncko/internal/expr"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
@@ -632,21 +633,32 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 
 // --- accumulators ---
 
-// accumulator is a per-group accumulation state. add returns an error only for accumulators that
-// validate their input ($mergeObjects rejects a non-object, 40400).
+// accumulator is the pipeline-local per-group accumulation state ($group and $setWindowFields). add
+// returns an error only for accumulators that validate their input ($mergeObjects rejects a non-object,
+// 40400). The six accumulators mongod also exposes as aggregation expressions ($sum/$avg/$min/$max/
+// $stdDevPop/$stdDevSamp) are the shared internal/accumulator kernels, adapted in via kernelAcc; the
+// rest are $group-only and defined below.
 type accumulator interface {
 	add(v value.Value) error
 	result() value.Value
 }
 
+// kernelAcc adapts a shared internal/accumulator.Accumulator (exported Add/Result) to the pipeline-local
+// accumulator interface (add/result), so $group/$setWindowFields reuse the $sum/$avg/$min/$max/$stdDev*
+// kernels without the pipeline package depending on their exported method names.
+type kernelAcc struct{ accums.Accumulator }
+
+func (k kernelAcc) add(v value.Value) error { return k.Add(v) }
+func (k kernelAcc) result() value.Value     { return k.Result() }
+
 func newAccumulator(k accumKind) accumulator {
 	switch k {
 	case accAvg:
-		return &avgAcc{}
+		return kernelAcc{accums.Avg()}
 	case accMin:
-		return &minMaxAcc{sense: 1}
+		return kernelAcc{accums.Min()}
 	case accMax:
-		return &minMaxAcc{sense: -1}
+		return kernelAcc{accums.Max()}
 	case accFirst:
 		return &firstAcc{}
 	case accLast:
@@ -660,72 +672,12 @@ func newAccumulator(k accumKind) accumulator {
 	case accMergeObjects:
 		return &mergeObjectsAcc{out: value.NewDocument()}
 	case accStdDevPop:
-		return &stdDevAcc{}
+		return kernelAcc{accums.StdDevPop()}
 	case accStdDevSamp:
-		return &stdDevAcc{samp: true}
+		return kernelAcc{accums.StdDevSamp()}
 	default:
-		return &sumAcc{}
+		return kernelAcc{accums.Sum()}
 	}
-}
-
-// sumAcc sums the numeric inputs (non-numeric ignored); an empty sum is Int32(0). The non-decimal total
-// uses mongo's DoubleDoubleSummation (value.SumNonDecimalDD) so int/long/double sums are byte-exact with
-// the oracle. A group containing any decimal follows AccumulatorSum's split state: decimal inputs in a
-// Decimal128 total, non-decimals in DoubleDoubleSummation, then decimalTotal + nonDecimalTotal.getDecimal.
-type sumAcc struct{ nums []value.Value }
-
-func (a *sumAcc) add(v value.Value) error {
-	if value.IsNumeric(v) {
-		a.nums = append(a.nums, v)
-	}
-	return nil
-}
-func (a *sumAcc) result() value.Value {
-	if anyDecimal(a.nums) {
-		return value.SumDecimalDD(a.nums)
-	}
-	return value.SumNonDecimalDD(a.nums)
-}
-
-// avgAcc averages the numeric inputs (non-numeric ignored); an empty group is null. For non-decimal
-// inputs the result is a double = DoubleDoubleSummation total / count (mongo's
-// nonDecimalTotal.getDouble()/count). A group containing any decimal uses the same split decimal/non-
-// decimal state as sumAcc, then divides the Decimal128 total by the count.
-type avgAcc struct {
-	nums  []value.Value
-	count int64
-}
-
-func (a *avgAcc) add(v value.Value) error {
-	if value.IsNumeric(v) {
-		a.nums = append(a.nums, v)
-		a.count++
-	}
-	return nil
-}
-func (a *avgAcc) result() value.Value {
-	if a.count == 0 {
-		return value.Null{}
-	}
-	if anyDecimal(a.nums) {
-		return value.AvgDecimalDD(a.nums, a.count)
-	}
-	var dd value.DoubleDoubleSum
-	for _, v := range a.nums {
-		dd.AddNumeric(v)
-	}
-	return value.Double(dd.GetDouble() / float64(a.count))
-}
-
-// anyDecimal reports whether any value is a NumberDecimal — the guard that routes $sum/$avg to the
-// deferred decimal path (the non-decimal path is the byte-exact DoubleDoubleSummation).
-func anyDecimal(nums []value.Value) bool {
-	for _, v := range nums {
-		if _, ok := v.(value.Decimal); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // numToFloat converts an integral/double numeric value to float64. Decimal is part of the deferred
@@ -741,34 +693,6 @@ func numToFloat(v value.Value) float64 {
 	default:
 		return 0
 	}
-}
-
-// minMaxAcc keeps the canonical min (sense=1) or max (sense=-1) of the non-nullish inputs; an empty
-// group (no non-nullish value) is null. Among value-EQUAL inputs of different numeric type (e.g.
-// Int32(0) and Double(0.0), which value.Compare ranks equal), the LAST one seen is kept — mongod's
-// observed accumulator behaviour: a tie replaces the running value (verified differentially; the
-// distinction is invisible for same-type ties and is otherwise non-contractual).
-type minMaxAcc struct {
-	sense int
-	best  value.Value
-	have  bool
-}
-
-func (a *minMaxAcc) add(v value.Value) error {
-	if nullish(v) {
-		return nil
-	}
-	if !a.have || value.Compare(a.best, v)*a.sense >= 0 {
-		a.best = v
-		a.have = true
-	}
-	return nil
-}
-func (a *minMaxAcc) result() value.Value {
-	if !a.have {
-		return value.Null{}
-	}
-	return a.best
 }
 
 func nullish(v value.Value) bool {
@@ -946,43 +870,6 @@ func (a *firstLastNAcc) add(v value.Value) error {
 }
 
 func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.vals...) }
-
-// stdDevAcc computes the population ($stdDevPop) or sample ($stdDevSamp) standard deviation of the
-// numeric inputs (non-numeric ignored), via Welford's online algorithm exactly as mongod does
-// (accumulator_std_dev.cpp / sbe/vm/arith.cpp aggStdDevImpl — the two engines do the identical
-// operations in the same order). Inputs are evaluated as float64 (numToFloat). The result is
-// sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an empty group (pop) or
-// fewer than two values (samp) is null. Because the accumulation operations and order match mongod, the
-// differential compares the result exactly.
-type stdDevAcc struct {
-	samp  bool
-	count int64
-	mean  float64
-	m2    float64
-}
-
-func (a *stdDevAcc) add(v value.Value) error {
-	if !value.IsNumeric(v) {
-		return nil // non-numeric values do not affect the standard deviation
-	}
-	val := numToFloat(v)
-	a.count++
-	delta := val - a.mean
-	a.mean += delta / float64(a.count)
-	a.m2 += delta * (val - a.mean)
-	return nil
-}
-
-func (a *stdDevAcc) result() value.Value {
-	if a.count == 0 || (a.samp && a.count == 1) {
-		return value.Null{} // standard deviation is not well defined here
-	}
-	adjusted := a.count
-	if a.samp {
-		adjusted = a.count - 1
-	}
-	return value.Double(math.Sqrt(a.m2 / float64(adjusted)))
-}
 
 // percentileAcc implements $percentile (an array result, one value per requested p) and $median (a
 // single value, p=[0.5]) — accumulator_percentile.cpp. 8.0.23 uses the t-digest "approximate" method,
