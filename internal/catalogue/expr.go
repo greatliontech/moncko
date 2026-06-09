@@ -37,7 +37,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 
 	for _, name := range mathAtomOrder {
-		decls = append(decls, exprAtom(name, ExprPartitions()[name].Rows(surface.Atom{Name: name})...))
+		// $pow/$log/$atan2 are fixed-arity-2; a wrong count is a 16020 parse-error row alongside their region
+		// partition (region-outcome-split: the structural axis). Other math atoms pass through unchanged.
+		decls = append(decls, exprAtom(name, exprRowsWithArity(name, ExprPartitions()[name].Rows(surface.Atom{Name: name}))...))
 	}
 
 	for _, name := range arithAtomOrder {
@@ -57,7 +59,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 
 	for _, name := range bitwiseAtoms {
-		decls = append(decls, exprAtom(name, BitwisePartitions()[name].Rows(surface.Atom{Name: name})...))
+		// $bitNot is fixed-arity-1; a wrong count is a 16020 parse-error row (the variadic $bitAnd/$bitOr/$bitXor
+		// have no fixed arity, so pass through unchanged).
+		decls = append(decls, exprAtom(name, exprRowsWithArity(name, BitwisePartitions()[name].Rows(surface.Atom{Name: name}))...))
 	}
 
 	for _, name := range arrayOpAtoms {
@@ -81,7 +85,9 @@ func exprDecls() []surface.AtomDecl {
 	}
 
 	for _, name := range rangeAtoms {
-		decls = append(decls, exprAtom(name, RangePartitions()[name].Rows(surface.Atom{Name: name})...))
+		// $range is ranged-arity [2,3]; a wrong count is a 28667 parse-error row alongside its valid/invalid
+		// value-level regions (region-outcome-split: the structural axis).
+		decls = append(decls, exprAtom(name, exprRowsWithArity(name, RangePartitions()[name].Rows(surface.Atom{Name: name}))...))
 	}
 
 	for _, name := range sortArrayAtoms {
@@ -94,11 +100,9 @@ func exprDecls() []surface.AtomDecl {
 		decls = append(decls, exprAtom(name, SetOpPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
 	for _, name := range roundTruncAtoms {
-		// $round/$trunc take 1 or 2 args; a 3+-arg form is a parse-time arity error (28667) — a structural
-		// row alongside the "numeric" operand-kind region (region-outcome-split R2a).
-		rows := RoundTruncPartitions()[name].Rows(surface.Atom{Name: name})
-		rows = append(rows, exprParseError(name, "arity", surface.EvidenceCaseExprArity))
-		decls = append(decls, exprAtom(name, rows...))
+		// $round/$trunc are ranged-arity [1,2]; a 3+-arg form is a 28667 parse-error row alongside the "numeric"
+		// operand-kind region (region-outcome-split: the structural axis).
+		decls = append(decls, exprAtom(name, exprRowsWithArity(name, RoundTruncPartitions()[name].Rows(surface.Atom{Name: name}))...))
 	}
 	for _, name := range stringByteExactAtoms {
 		decls = append(decls, exprAtom(name, StringByteExactPartitions()[name].Rows(surface.Atom{Name: name})...))
@@ -1199,6 +1203,33 @@ func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Gu
 // single source, so this row carries only the case.
 func exprParseError(atom, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Row(surface.EvidenceExprParseError, surface.Atom{Name: atom}, region, evidenceCase)
+}
+
+// exprArityCase returns an atom's structural-arity parse-error case, and whether it has one. mongod splits the
+// arity code by SHAPE (derisked from internal/expr): a FIXED-arity op (exactly N args — $bitNot:1, $pow/$log/
+// $atan2:2) rejects a wrong count at parse time with 16020 (EvidenceCaseExprFixedArity); a RANGED-arity op (a
+// [min,max] — $round/$trunc:[1,2], $range:[2,3]) with 28667 (EvidenceCaseExprRangedArity). This is the minimal
+// non-vacuous proof of BOTH cases: every such atom already carries its operand-kind region rows, so the arity
+// row is ADDITIONAL structural-axis attribution (region-outcome-split), not a §3.2 totality requirement on
+// every fixed-arity atom.
+func exprArityCase(atom string) (surface.EvidenceCase, bool) {
+	switch atom {
+	case "$bitNot", "$pow", "$log", "$atan2":
+		return surface.EvidenceCaseExprFixedArity, true
+	case "$round", "$trunc", "$range":
+		return surface.EvidenceCaseExprRangedArity, true
+	}
+	return "", false
+}
+
+// exprRowsWithArity appends an atom's structural-arity parse-error row to its region rows when it has one (per
+// exprArityCase) — the single attachment point so the row rides the atom's existing exprAtom decl rather than a
+// duplicate. Atoms without a declared arity row pass through unchanged.
+func exprRowsWithArity(atom string, rows []surface.Guarantee) []surface.Guarantee {
+	if c, ok := exprArityCase(atom); ok {
+		rows = append(rows, exprParseError(atom, "arity", c))
+	}
+	return rows
 }
 
 func unimplementedGuarantees(name string) []surface.Guarantee {

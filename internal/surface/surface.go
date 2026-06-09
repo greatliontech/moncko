@@ -237,11 +237,16 @@ const (
 	EvidenceCaseMetaScoreFeatureFlag                      EvidenceCase = "metaScoreFeatureFlag"
 	EvidenceCaseMetaScoreDetailsFeatureFlag               EvidenceCase = "metaScoreDetailsFeatureFlag"
 	EvidenceCaseRenameStateMatrix                         EvidenceCase = "renameStateMatrix"
-	// EvidenceCaseExprArity is the expr structural-parse-error case (docs/design/surface.md §3.2): an
-	// expression operator invoked with an argument count outside its declared [min,max] range, rejected at
-	// parse time with CodeRangedArity (28667). The structural axis is orthogonal to a region's operand-kind
-	// axis (region-outcome-split): arity characterizes the EXPRESSION shape, not the operand.
-	EvidenceCaseExprArity EvidenceCase = "exprArity"
+	// EvidenceCaseExprRangedArity / EvidenceCaseExprFixedArity are the expr structural-parse-error cases
+	// (docs/design/surface.md §3.2): an expression operator invoked with the wrong argument COUNT, rejected at
+	// parse time. mongod splits the code by arity SHAPE — a RANGED operator (a declared [min,max], e.g.
+	// $round/$trunc/$range) raises CodeRangedArity (28667, ExpressionRangedArity); a FIXED operator (exactly N
+	// args, e.g. $bitNot/$pow/$log/$atan2) raises CodeExprArity (16020, ExpressionFixedArity). Each case maps 1:1
+	// to its code (exprParseErrorExpectedCode), so they are distinct cases, not one. The structural axis is
+	// orthogonal to a region's operand-kind axis (region-outcome-split): arity characterizes the EXPRESSION
+	// shape, not the operand.
+	EvidenceCaseExprRangedArity EvidenceCase = "exprRangedArity"
+	EvidenceCaseExprFixedArity  EvidenceCase = "exprFixedArity"
 )
 
 // Valid reports whether c is one of the declared evidence case enum values.
@@ -277,7 +282,7 @@ func (c EvidenceCase) Valid() bool {
 		EvidenceCaseListDatabasesNameOnly, EvidenceCaseListDatabasesFull,
 		EvidenceCaseMetaNonString, EvidenceCaseMetaUnknownName,
 		EvidenceCaseMetaScoreFeatureFlag, EvidenceCaseMetaScoreDetailsFeatureFlag,
-		EvidenceCaseRenameStateMatrix, EvidenceCaseExprArity:
+		EvidenceCaseRenameStateMatrix, EvidenceCaseExprRangedArity, EvidenceCaseExprFixedArity:
 		return true
 	default:
 		return false
@@ -481,7 +486,7 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Oracle:       OracleStandaloneRejects,
 		Compare:      []Compare{CompareErrorCode},
 		Placement:    []Placement{PlacementParseTime},
-		AllowedCases: []EvidenceCase{EvidenceCaseExprArity},
+		AllowedCases: []EvidenceCase{EvidenceCaseExprRangedArity, EvidenceCaseExprFixedArity},
 	},
 	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/
 	// $const/$expr) — which have no operand-kind partition (the result kind is a sub-expression's, §3.1) —

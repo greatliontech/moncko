@@ -246,8 +246,10 @@ func exprParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
 	}
 	for evidenceCase := range cases {
 		switch evidenceCase {
-		case surface.EvidenceCaseExprArity:
+		case surface.EvidenceCaseExprRangedArity:
 			return mongoerr.CodeRangedArity, true
+		case surface.EvidenceCaseExprFixedArity:
+			return mongoerr.CodeExprArity, true
 		}
 	}
 	return 0, false

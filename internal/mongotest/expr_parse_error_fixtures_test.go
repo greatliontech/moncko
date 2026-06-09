@@ -27,16 +27,28 @@ func exprParseErrorEvidenceLabel(name string) string {
 	return "TestDiffExprParseErrorSurfaceGuarantees/" + name
 }
 
-// exprArityPipeline applies op to a 3-element argument array — one past the [1,2] max arity of every
-// roundTrunc atom — so parsing the expression rejects with the ranged-arity code (28667) before any document
-// flows. Literal args (no field reference) keep the failure purely structural: it fires on an empty corpus.
-func exprArityPipeline(op string) bson.A {
-	return bson.A{bD(bE("$project", bD(bE("r", bD(bE(op, bson.A{int32(1), int32(2), int32(3)}))))))}
+// exprArityPipelineN applies op to an n-element LITERAL argument array — a wrong argument count for op — so
+// parsing the expression rejects with the arity code (16020 fixed / 28667 ranged) before any document flows.
+// Literal args (no field reference) keep the failure purely structural: it fires on an empty corpus. n is
+// chosen one past the op's max (or below its min) so it is unambiguously a wrong count.
+func exprArityPipelineN(op string, n int) bson.A {
+	args := make(bson.A, n)
+	for i := range args {
+		args[i] = int32(i + 1)
+	}
+	return bson.A{bD(bE("$project", bD(bE("r", bD(bE(op, args))))))}
 }
 
 var exprParseErrorFixtures = []exprParseErrorFixture{
-	{name: "round arity", pipeline: exprArityPipeline("$round"), evidenceCase: surface.EvidenceCaseExprArity, evidence: []surfaceRef{{surface.FamilyExpr, "$round", "arity"}}},
-	{name: "trunc arity", pipeline: exprArityPipeline("$trunc"), evidenceCase: surface.EvidenceCaseExprArity, evidence: []surfaceRef{{surface.FamilyExpr, "$trunc", "arity"}}},
+	// Ranged-arity ($round/$trunc [1,2], $range [2,3]) → 28667. n past the max.
+	{name: "round arity", pipeline: exprArityPipelineN("$round", 3), evidenceCase: surface.EvidenceCaseExprRangedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$round", "arity"}}},
+	{name: "trunc arity", pipeline: exprArityPipelineN("$trunc", 3), evidenceCase: surface.EvidenceCaseExprRangedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$trunc", "arity"}}},
+	{name: "range arity", pipeline: exprArityPipelineN("$range", 4), evidenceCase: surface.EvidenceCaseExprRangedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$range", "arity"}}},
+	// Fixed-arity ($bitNot exactly 1; $pow/$log/$atan2 exactly 2) → 16020. n past the exact count.
+	{name: "bitNot arity", pipeline: exprArityPipelineN("$bitNot", 2), evidenceCase: surface.EvidenceCaseExprFixedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$bitNot", "arity"}}},
+	{name: "pow arity", pipeline: exprArityPipelineN("$pow", 3), evidenceCase: surface.EvidenceCaseExprFixedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$pow", "arity"}}},
+	{name: "log arity", pipeline: exprArityPipelineN("$log", 3), evidenceCase: surface.EvidenceCaseExprFixedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$log", "arity"}}},
+	{name: "atan2 arity", pipeline: exprArityPipelineN("$atan2", 3), evidenceCase: surface.EvidenceCaseExprFixedArity, evidence: []surfaceRef{{surface.FamilyExpr, "$atan2", "arity"}}},
 }
 
 func addExprParseErrorEvidence(m map[string][]string) {
