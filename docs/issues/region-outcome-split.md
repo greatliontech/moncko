@@ -157,10 +157,24 @@ framing assumed — looking closely, each non-math family carries real structure
   nullish — `$concat` null-propagates (string / null / non-string-error `concatNonString`=¬str∧¬nullish, 16702;
   variadic + order-dependent → a `TestDiffConcatMixedAgreement` agreement run), `$strLen*` ERROR on nullish
   (string / non-string-error `strLenNonString`=¬str incl. nullish, 34473/34471; unary, no null region) — so they
-  carry separate partitions (`concatPartition` vs `strLenPartition`). The lumped `stringConcatPartition` is
-  RETAINED for the still-unsplit byteExact string cluster ($substr*/$split/$trim*/$indexOf*/$replace*) + regex.
+  carry separate partitions (`stringNullPropPartition` vs `strLenPartition`). The lumped `stringConcatPartition`
+  is RETAINED for the still-unsplit coercing $substr* cluster + regex.
   **Pattern for the remaining string families:** derisk each atom's null handling from the prod impl (comments
   lie) — atoms that look alike can split differently.
+- **`stringStrict` ($split/$trim/$ltrim/$rtrim/$replaceOne/$replaceAll/$indexOfBytes/$indexOfCP) — LANDED**
+  (`test(mongotest): split the null-propagating string-strict cluster into honest per-outcome regions`): the
+  null-PROPAGATING string-strict cluster. Derisked from the prod impl (`internal/expr/string.go`): each rejects a
+  non-string non-nullish INPUT with a per-op code (40085/50699/40091/40093/51746), returns null on a nullish
+  input (checked BEFORE the other-arg type checks), succeeds byteExact on a string — the EXACT three-region shape
+  $concat already carries, so the cluster reuses $concat's partition (`concatPartition`→renamed
+  `stringNullPropPartition`, shared) and its operand sources (`genStringV`/`genStrNullishV`/`genConcatNonStringV`)
+  verbatim. The new `stringStrict` region family drives all 8 ops through three honest runs (string/null/
+  non-string error); `genStrictStringSpec` holds the OTHER args (separator/token/find/replacement) at valid
+  constants so the INPUT operand alone drives the outcome. The positional / arg-shape space (a non-string
+  separator/token, an out-of-range index, a missing/unknown object field) is a regions-⊥-agreement run
+  (`TestDiffStringClusterAgreement`, §6) reusing the old mixed gens verbatim — zero coverage loss. The coercing
+  $substr* trio stays lumped (it coerces its input: null→"" success, bool/array→16007, date/timestamp
+  loud-unimplemented — a genuinely different split, its own slice). generator⊆Domain enforced (the 7th family).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
