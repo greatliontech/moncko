@@ -412,12 +412,18 @@ framing assumed — looking closely, each non-math family carries real structure
   region runs hold its 2nd operand at a valid constant ("abc"); the two-operand / comparison space → the agreement
   run `TestDiffStringCaseAgreement`. generator⊆Domain enforced; fresh-eyes review found no H/M (one L + a nit
   fixed). **Remaining**: getSetField.
-- **getSetField ($setField/$unsetField) — REMAINING (dishonest lumped region; the $concat/$strLen asymmetry).**
-  Derisked from `internal/expr/field.go`: `$getField` is genuinely TOTAL on its input (non-object → missing, never
-  errors — stays a single vacuous region), but `$setField`/`$unsetField` are the ts 3-region shape with isObject —
-  an object input → byteExact set/remove, a nullish input → null, a non-object input → `CodeSetFieldInputType`
-  (riding free under the current lumped "object" over `anyTypeKinds` region). REUSES the existing `isObject` /
-  `nonObjectError` ClassifierTokens (the field-arg validation 3041704/4161106-4161108 is positional → agreement).
+- **getSetField ($getField/$setField/$unsetField) — LANDED** (`test(mongotest): split the getSetField family into
+  honest per-outcome regions`): the 28th enforced family — **the last lumped region; the per-outcome work of the
+  region-outcome-split chunk is COMPLETE.** The $concat/$strLen asymmetry with isObject. Derisked from
+  `internal/expr/field.go` + pinned mongod r8.0.23: `$getField` is genuinely TOTAL on its input (non-object →
+  missing, never errors), so it stays a vacuous byteExact "any type" region (like $type/$isArray/hashed — no
+  error/null sub-region, no honesty entry); `$setField`/`$unsetField` REJECT a non-object input (4161105 =
+  `CodeSetFieldInputType` = mongod `uassert(4161105)`), so they get the isObject 3-region cover (object byteExact
+  set/remove, field order preserved / null / non-object error), REUSING the object-family `isObject`/`nonObjectError`
+  closures + sources. The lumped byteExact "object over anyTypeKinds" region (the $setField/$unsetField non-object
+  error rode free) is retired. The field arg held at "a" + the $setField value at a constant isolate the input axis;
+  the field-arg validation (3041704/4161106-4161108) / `$$REMOVE` / `$getField` shorthand / full input roam → the
+  agreement run `TestDiffGetSetFieldAgreement`. generator⊆Domain enforced; fresh-eyes review found no H/M.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
