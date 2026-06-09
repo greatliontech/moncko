@@ -272,6 +272,16 @@ framing assumed — looking closely, each non-math family carries real structure
   overflow, the LTR/RTL order-dependent null-vs-error). **GATED DERISKS before building** (the identity claims):
   (i) `$divide`/`$mod` over int/long `$a` — `$a/1` and `$a mod K` convert int/long→double in mongod; confirm
   byteExact moncko-vs-oracle; (ii) `$add`/`$subtract` over a Date `$a` — `date±0 → date` byteExact. ~1-2 commits.
+  **DERISKS DONE (2026-06-09): both green at 3000 checks — the design is VERIFIED, ready to build.** A
+  single-operand probe (`{op:[$a, K]}`, `$a` roaming int/long/double/decimal/Date/null/missing/string/bool/array,
+  identities `$add`/`$subtract`→0, `$multiply`/`$divide`→1, `$mod`→7) was byte-identical moncko-vs-oracle across
+  all 5 ops: `$divide`/`$mod` int/long→double conversion exact; `date±0→date` exact; numeric→byteExact,
+  nullish→null, non-numeric(incl Date for mul/div/mod)→error all matched. So `arithStrict` ($multiply/$divide/$mod)
+  is a math-shaped KindSet 3-region partition and `arithDate` ($add/$subtract) is that + a Date-in-success
+  ClassifierToken. **READY TO IMPLEMENT** (no open questions): reuse the existing decimal-cohort region's spine
+  slot, widen the success KindSet to `{int,long,double,decimal}`, add null + error regions, the `arithDate` date
+  ClassifierToken, and per-op agreement runs (the existing `TestDiffArithmeticRapid` folds in / supplements them
+  for the multi-operand double⊕decimal / zero-divisor / two-dates / order-dependent space).
 - **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
   the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
   into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
