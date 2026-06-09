@@ -235,6 +235,29 @@ framing assumed — looking closely, each non-math family carries real structure
   double, NO decimal (the non-contractual mix goes to the agreement run), and no zero divisor for `$divide`/`$mod`
   (which goes to the error region). Carving this multi-operand promotion space into clean regions vs the
   agreement run is the slice's substantive design, to be done fresh.
+  **DESIGN MAP (2026-06-09, from reading `internal/expr/arith.go`): arith is a CLUSTER of per-op splits, NOT one
+  uniform partition** — the 5 ops diverge enough to need ~4 partition shapes:
+  - *Result type*: `$divide` ALWAYS yields double (int/int → `2.0`) or decimal — it has NO int/long-cohort exact
+    region; its numeric-success region is `numeric→double` byteExact. The other four preserve the operand cohort.
+  - *Dates*: `$add`/`$subtract` accept a Date (date±ms→date, date−date→int64 ms; `$add` rejects two dates,
+    `$subtract` rejects number−date) → a date region/agreement; `$multiply`/`$divide`/`$mod` treat Date as a
+    non-numeric TypeMismatch (so their error region claims Date, the add/subtract error region does not).
+  - *Null-vs-error order*: `$add`/`$multiply` variadic LTR — the FIRST nullish short-circuits to null but a
+    non-numeric BEFORE it errors first (order-dependent, like `$concat`); `$subtract`/`$divide`/`$mod` binary —
+    ANY nullish → null (null always wins). The null/error closures must mirror THIS per-op.
+  - *Zero divisor*: `$divide`→`CodeBadValue`; `$mod`→`CodeModByZero` (or `CodeModByZeroDecimal` if decimal); a
+    positional value-level error → the agreement/error space, not a kind region.
+  - *Eval order*: `$subtract`/`$divide` RTL, `$mod` LTR (digest-pinned to the oracle's C++ arg-eval order) — the
+    agreement runs must respect it for which sub-expression eval-error surfaces.
+  Proposed decomposition (single varying operand `$a`, other operand a fixed op-appropriate identity so `$a`'s
+  kind/value drives the outcome; messy multi-operand/date/zero/double⊕decimal space → per-op agreement runs):
+  **(1) $add/$subtract** = cohort-exact {int,long,decimal} byteExact | double byteExact | date | null |
+  non-numeric-non-date error, + agreement (double⊕decimal, two-dates/number−date, overflow). **(2) $multiply** =
+  cohort-exact | double | null | non-numeric error (incl Date), + agreement (double⊕decimal). **(3) $divide** =
+  numeric→double byteExact | decimal | null | non-numeric error (incl Date) | + agreement (double⊕decimal,
+  zero-divisor). **(4) $mod** = cohort-exact | double | null | non-numeric error (incl Date) | + agreement
+  (double⊕decimal, zero-divisor 16610/5733415). Shared infra: reuse the existing decimal-cohort region + the
+  derisked double byteExact; new closures `arithNull`/`arithTypeError` (per-op order), `arithDate`. ~4 commits.
 - **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
   the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
   into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
