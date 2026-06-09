@@ -53,7 +53,7 @@ assumptions that keep forcing escape hatches:
    string. `$convert` accepts a *convertible* `(input, to)` cell. No `KindSet` can say this; the model's only
    answer today is the **widening discipline** used as a dodge ("the generator avoids the bad values, and the
    error rides free through `compareResults`") — which is precisely the dishonest "claim a kind the strength
-   doesn't hold on" that the region-outcome-split is removing.
+   doesn't hold on" that the per-outcome region split removed (`surface.md` §12.7).
 2. **There is one operand.** False for every multi-arg atom: `$range(start, end, step)` constrains *step* (≠0)
    differently from start/end; `$arrayElemAt(array, index)` wants **different kinds per position** (array vs
    integral-number); `$convert`'s validity is a **joint** `(input, to)` predicate. `Domain` cannot even
@@ -193,11 +193,12 @@ double/null/error/mixed domain into a separate `TestDiffArithmeticRapid`. **Regi
 Modeling exact first-match temporal logic in the algebra is therefore *not* needed and would be
 over-engineering — but the mixed space is **covered**, not abandoned.
 
-> **NB (a debt this names):** the region-outcome-split's per-family kind-splits narrow each run to clean
-> operands, so the mixed multi-operand agreement that the old single lumped run covered must be **re-added as an
-> agreement run** per multi-operand family, or that coverage is silently lost. bitwise (landed) is the first —
-> its agreement run is restored immediately (regions ⊥ agreement); `$range` and the other multi-operand atoms
-> get theirs as they migrate.
+> **NB (a debt this named — now PAID):** the per-outcome kind-splits (`surface.md` §12.7) narrow each run to
+> clean operands, so the mixed multi-operand agreement the old single lumped run covered is **re-added as an
+> agreement run** per multi-operand family (regions ⊥ agreement), or that coverage is silently lost. Every
+> migrated family carries its agreement run — bitwise was the first; arith, the array-valued / set / string /
+> date / object / field-access families and `$range` each restored theirs as they landed — so no coverage was
+> lost to the splits.
 
 ## 7. Migration plan (each step a full-rigor slice)
 
@@ -225,5 +226,6 @@ over-engineering — but the mixed space is **covered**, not abandoned.
    params. Avoids a token explosion as the same shape recurs with different bounds, and leaves room for static
    reasoning over params later without mandating it.
 4. **Decision-#2 retired.** "Refine `OperandKind` vs add a `Classifier`" is superseded — kind-refinement and
-   classifiers unify as `KindAt ∧ ValueAt` in this one model. The region-outcome-split issue doc records the
-   supersession.
+   classifiers unify as `KindAt ∧ ValueAt` in this one model. The predicate model of §0 above (a region's
+   `Domain` is a predicate over the argument tuple) IS the supersession: the question is moot, not deferred
+   (the per-outcome region split that exercised it is `surface.md` §12.7).

@@ -528,6 +528,25 @@ Each step lands with the adversarial review loop per chunk; the suite (incl. the
    "disposition-only" variants because the redundancy is a structural-enforcement violation worth
    collapsing fully.
 
+7. **Per-outcome region split (region-outcome-split)** — **landed.** §3.1's honest model is that a region's
+   `Domain` is *exactly* the inputs its strength holds on, so **success / null / error are distinct declared
+   regions** — never one success-region absorbing the null/error outcomes through `compareResults`'
+   outcome-awareness. The §11.5 math pilot's deferred shortcut (a single success-region claiming its whole
+   governed kind set, the null/error outcomes "riding free") is removed across every expr family. The operand-
+   **kind** axis is a layered cover of `exprParity` (byteExact/logicalOrdered/boundedApprox success) /
+   `nullResultRegion` (byte-exact null) / `exprEvalError` (errorCode) regions, with **`ClassifierToken`s**
+   (test-side predicates that faithfully mirror prod — `domain-algebra.md` §0) for success/error boundaries
+   *within* `OperandOther` (a string, a Timestamp, a date, a document, a valid-pair array). The orthogonal
+   **structural** axis (wrong argument count) is `exprParseError` rows — ranged 28667 / fixed 16020 — declared
+   *alongside*, never inside, the kind partition (§3.2). The multi-operand / positional / arg-shape space a
+   single varying operand cannot reach rides a **regions-⊥-agreement** run per family (`domain-algebra.md` §6).
+   Enforced by the generic run-them-all `TestDiffRegions` + the `TestRegionRunGeneratorsHonest` generator⊆Domain
+   meta-test + the partition consistency/coverage/cover-declared-rows nets (§8). Genuinely **total** atoms — a
+   strength that holds on every kind with no error/null sub-space ($type/$isArray/$isNumber, $getField,
+   comparison/boolean, $toHashedIndexKey) — stay honestly single-region. This reconciles §3.1's "`Kinds` = the
+   inputs on which the strength holds" with the runner set. (Promoted here at chunk close from the tracking doc
+   that drove the migration; its history is in `git log --all -- docs/issues/region-outcome-split.md`.)
+
 **Pinned at migration, not here:** the exact metadata fields per family (1) and the partition authoring
 structure (3) — both finalized when stages migrate (§11.2) against real examples, per "design
 holistically, build incrementally."

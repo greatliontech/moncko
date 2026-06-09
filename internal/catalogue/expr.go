@@ -1169,8 +1169,8 @@ func ConvertUUIDPartitions() map[string]surface.Partition {
 // truthiness coercion over any value → a byteExact bool). Both are **total** (they never error on operand
 // kind, and null is a value in the order / a falsy success, not an error or null-result), so each is a single
 // byteExact "any type" region claiming anyTypeKinds — there is no error/null/strength sub-space to split, so
-// these stay single-region permanently (the per-outcome tightening of docs/issues/region-outcome-split.md
-// does not apply). Arity/shape parse errors are data-independent and covered by TestDiffExprErrorsRapid.
+// these stay single-region permanently (genuinely total, so the per-outcome split of surface.md §12.7 does not
+// apply). Arity/shape parse errors are data-independent and covered by TestDiffExprErrorsRapid.
 var comparisonBooleanAtoms = []string{
 	"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$cmp",
 	"$and", "$or", "$not",
