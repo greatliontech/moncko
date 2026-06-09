@@ -344,11 +344,18 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $dateFromParts: a part-document constructor collapsed to a SINGLE proxy part (the 'year', others
+			// defaulted) so the year's VALUE-LEVEL Domain drives one honest three-region cover — a validYear (an
+			// integer in [1,9999]) → byteExact Date, nullish → null, an invalidYear (non-integral / out-of-range) →
+			// the 40515/40523 error. The multi-part / iso-form / timezone / mixing space is a separate agreement run
+			// (TestDiffDateFromPartsAgreement, regions ⊥ agreement — the $zip case).
 			name:     "dateFromParts",
 			parts:    catalogue.DateFromPartsPartitions(),
-			coverage: genNumericKindsOperand,
+			coverage: genDateFromPartsOperand,
 			runs: []regionRunMeta{
-				{label: "date", atom: "$dateFromParts", region: "date", ops: []string{"$dateFromParts"}},
+				{label: "date success", atom: "$dateFromParts", region: "date", ops: dateFromPartsExprOps},
+				{label: "date null", atom: "$dateFromParts", region: "null", ops: dateFromPartsExprOps},
+				{label: "date error", atom: "$dateFromParts", region: "invalid-year error", ops: dateFromPartsExprOps},
 			},
 		},
 		{

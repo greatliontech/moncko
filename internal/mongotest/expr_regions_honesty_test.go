@@ -141,6 +141,12 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "dateToString", label: "date success", atom: "$dateToString", region: "date", operand: genDateCoercibleV},
 		{family: "dateToString", label: "date null", atom: "$dateToString", region: "null", operand: genStrNullishV},
 		{family: "dateToString", label: "date error", atom: "$dateToString", region: "non-date error", operand: genNonDateV},
+		// dateFromParts: the part-document constructor collapsed to the single 'year' proxy part (others defaulted),
+		// a VALUE-LEVEL split — a validYear (integer in [1,9999]) → byteExact Date, nullish → null, an invalidYear
+		// (non-integral / out-of-range) → 40515/40523. The multi-part / iso / tz space is the agreement run.
+		{family: "dateFromParts", label: "date success", atom: "$dateFromParts", region: "date", operand: genValidYearV},
+		{family: "dateFromParts", label: "date null", atom: "$dateFromParts", region: "null", operand: genStrNullishV},
+		{family: "dateFromParts", label: "date error", atom: "$dateFromParts", region: "invalid-year error", operand: genInvalidYearV},
 	}
 }
 

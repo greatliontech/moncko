@@ -146,18 +146,6 @@ func exprDecls() []surface.AtomDecl {
 	return decls
 }
 
-// lumpedKinds is the §3.1-DISHONEST success claim still used by the one unsplit date constructor $dateFromParts
-// (the sole remaining user; its per-outcome split has not yet landed): int/long/double plus nullish and other
-// lumped under one success compare, where the generator roams them and compareResults realizes the per-outcome
-// guarantee — null/missing → a null result, the kinds the op rejects → a matching eval error code. The NAME says
-// only what it is (a lumped set), not "numeric": a dateFromParts region claims it though only an in-range part
-// document succeeds. The per-outcome split removes it family by family (region-outcome-split): the array-valued
-// families (arrayOp/reduce/sortArray/zip) and the numeric/string ones have all migrated to honest splits;
-// $dateFromParts follows.
-var lumpedKinds = []surface.OperandKind{
-	surface.OperandInt, surface.OperandLong, surface.OperandDouble,
-	surface.OperandNullish, surface.OperandOther,
-}
 var decimalKinds = []surface.OperandKind{surface.OperandDecimal}
 
 // intLongDoubleKinds are the three non-decimal numeric kinds — a math success region's HONEST claim once the
@@ -900,17 +888,23 @@ func DateValuePartitions() map[string]surface.Partition {
 	return m
 }
 
-// dateFromPartsAtoms is $dateFromParts — a constructor whose input space is parametrized by the kind of its
-// part values (year/month/day/…), not a single date operand. Its single byteExact "date" region claims
-// lumpedKinds because the parts span int/long/double (integral and fractional → 40515), nullish (→ null),
-// and non-numeric "other" (→ 40515); the over/out-of-range and natural/ISO mixing errors ride free through
-// the outcome-aware compareResults. (The hermetic coverage proof samples a single part-kind as the proxy
-// operand; the conformance corpus exercises the full part document.)
+// dateFromPartsAtoms is $dateFromParts — a part-document constructor ({year, month, day, …}), not a single date
+// operand. Derisked from the prod impl (internal/expr/date.go): each part is evaluated in order, a nullish part
+// short-circuits the whole result to null, and a bad part errors; the multi-part joint behaviour (which part
+// errors, the order-dependent precedence, iso-vs-natural mixing, unknown fields, timezone) is the $zip case —
+// NOT a clean region (domain-algebra.md §6), it is the agreement run (TestDiffDateFromPartsAgreement). The region
+// runs collapse $dateFromParts to a SINGLE proxy part (the 'year', others defaulted) and characterize its
+// VALUE-LEVEL Domain: 'year' is value-level (a ClassifierToken, not a KindSet) because a fractional double or an
+// out-of-[1,9999] integer is numeric-kind yet errors. validYear (an integer in [1,9999] per value.Integral64) →
+// the byteExact Date; a nullish 'year' → null; an invalidYear (non-integral or out-of-range, non-nullish) → the
+// 40515 / 40523 error. byteExact carries no overflow exposure (year ≤ 9999 → millis well within int64).
 var dateFromPartsAtoms = []string{"$dateFromParts"}
 
 func dateFromPartsPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("date", lumpedKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("date", "validYear", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("invalid-year error", "invalidYear"),
 	}}
 }
 

@@ -9,26 +9,6 @@ import (
 	"pgregory.net/rapid"
 )
 
-// genNumericKindsOperand roams the numericKinds domain — int/long/double (success or ride-free per family),
-// null (nullish), and a non-numeric string ("other") — one value of each kind drawn uniformly, for the §8
-// coverage proof of any single-region family whose operand domain is numericKinds (no decimal). A family
-// whose "other" success is specifically an array (e.g. $sortArray/$zip) still coverages here via the string
-// "other" — coverage is kind-level, and array also maps to OperandOther.
-func genNumericKindsOperand(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 4).Draw(t, "nko") {
-	case 0:
-		return value.Int32(rapid.Int32().Draw(t, "nki"))
-	case 1:
-		return value.Int64(rapid.Int64().Draw(t, "nkl"))
-	case 2:
-		return value.Double(genFloat(t))
-	case 3:
-		return value.Null{}
-	default:
-		return value.Str("x")
-	}
-}
-
 // regionPred returns the test-side predicate for a region's Domain — the closure form of "which inputs this
 // region claims" (docs/design/domain-algebra.md). A KindSet claims a (non-empty) tuple iff every arg's kind is
 // in the set (the single/symmetric-operand form; for a 1-tuple it is that operand's kind). A ClassifierToken's
@@ -130,6 +110,17 @@ func classifierPred(token string) func([]value.Value) bool {
 		// a non-date "other" → 16006). A nullish operand is the null region; a date-coercible is the success region.
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isDateCoercibleVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
+	case "validYear":
+		// $dateFromParts' single-proxy-part (year) success region: an integer in [1,9999]. Value-level (a fractional
+		// double or an out-of-range int is numeric-kind yet errors). A FAITHFUL mirror of evalDatePart + the
+		// [1,9999] year check (internal/expr/date.go) — value.Integral64 is the same function prod uses.
+		return func(args []value.Value) bool { return len(args) == 1 && isValidYear(args[0]) }
+	case "invalidYear":
+		// $dateFromParts' year error region: a non-integral or out-of-[1,9999] 'year', non-nullish (→ 40515 / 40523).
+		// A nullish 'year' is the null region; a validYear is the success region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isValidYear(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
 	default:
 		panic("mongotest: no predicate bound for classifier token " + token)
