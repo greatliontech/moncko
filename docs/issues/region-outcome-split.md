@@ -378,14 +378,29 @@ framing assumed — looking closely, each non-math family carries real structure
   var (the lumped partition was its last user) removed. `value.Undefined` kept out of all sources
   (`docs/issues/operandkind-undefined-nullish.md`). generator⊆Domain enforced for all 8 runs; fresh-eyes review found
   no H/M. **Remaining**: the structural-arity slice ($bitNot/$pow/$log/$atan2 fixed-arity 16020, $range ranged-arity).
+- **structural-arity slice — LANDED** (`test(mongotest): split expr arity into fixed and ranged parse-error
+  cases`): the STRUCTURAL axis (parse-error rows), not an operand-kind region split. mongod splits the arity
+  parse code by SHAPE — a **ranged** op (a declared [min,max]) raises 28667 (ExpressionRangedArity), a **fixed**
+  op (exactly N args) raises 16020 (ExpressionFixedArity) — so the R2a single `EvidenceCaseExprArity`→28667
+  (which conflated both) splits into `EvidenceCaseExprRangedArity` (28667) + `EvidenceCaseExprFixedArity` (16020),
+  each mapping 1:1 to its code (`exprParseErrorExpectedCode`, the single source; the fixture carries no code).
+  Arity rows declared via catalogue helpers `exprArityCase`/`exprRowsWithArity` (the single attachment point,
+  wired through the math/bitwise/range/roundTrunc exprDecls loops; the roundTrunc bespoke append folded into the
+  shared helper) for `$range` (ranged), `$bitNot`/`$pow`/`$log`/`$atan2` (fixed), + `$round`/`$trunc` retargeted
+  ranged. Each row + a fixture (`exprArityPipelineN(op, n)` — n literal args past the count, so the parse
+  rejection fires on an empty corpus). The arity row is **ADDITIONAL structural-axis attribution** alongside each
+  atom's operand-kind region rows — NOT a §3.2 totality requirement on every fixed-arity atom (the broader sweep
+  rides existing region rows). Derisked from `internal/expr` + pinned mongod r8.0.23. `docs/design/surface.md §3.2`
+  amended to describe the two-code split. The case↔fixture consistency is mutation-confirmed hermetically, the
+  case→code mapping against the live oracle; fresh-eyes review found no H/M; conformance green at CHECKS=1000.
+  **This is the last family of the region-outcome-split chunk** — every §3.1-DISHONEST lumped region is now an
+  honest per-outcome cover, and the structural (arity) axis carries its own fixed/ranged parse-error rows.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
-- **structural-arity slice — move the remaining arity errors onto `exprParseError` rows.** Generalize the R2a
-  arity case per the R2b(bitwise) DISCOVERY: rename `EvidenceCaseExprArity`→`EvidenceCaseExprRangedArity` (28667),
-  add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
-  (ranged, 28667), the fixed-arity math binaries ($pow/$log/$atan2, 16020), etc. Each row + a fixture; the
-  mechanism is R2a's.
+- **structural-arity slice — LANDED** (see the "structural-arity slice" LANDED entry above): the R2a arity case
+  generalized into `EvidenceCaseExprRangedArity` (28667) + `EvidenceCaseExprFixedArity` (16020), with arity rows +
+  fixtures for `$bitNot`/`$pow`/`$log`/`$atan2` (fixed) and `$range` (ranged); `surface.md §3.2` amended.
 - **`arith` — LANDED** (`test(mongotest): split the arith family into honest per-outcome regions (full domain)`):
   the FULL per-outcome split, the 10th enforced family. Two partition shapes via the single-operand-with-identity
   trick — **arithStrict** ($multiply/$divide/$mod, reject Date): `arithByteNumeric` byteExact | null | non-numeric
