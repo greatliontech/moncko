@@ -247,6 +247,18 @@ framing assumed — looking closely, each non-math family carries real structure
   unchanged, so document elements stay byte-stable, unlike $map which constructs them; the prior lumped-region
   byteExact strength is preserved, not weakened). `$zip` is the last array-valued op left lumped. **Remaining
   array-valued**: $reduce, $zip.
+- **`reduce` ($reduce) — LANDED** (`test(mongotest): split the reduce family into honest per-outcome regions`):
+  the 15th enforced family — a clean REUSE of `arrayOpPartition` (byteExact isArray / null / non-array error), the
+  same shape as arrayOp/sortArray. Derisked from `internal/expr/mapfilter.go`: isNullish→Null (before
+  initialValue/in are evaluated), non-array→`CodeReduceInputNotArray`, array→byteExact fold result. The fold logic
+  is held at a **never-erroring rebuild fold** (initialValue `[]`, in: `$$value ++ [$$this]`) in the region runs —
+  it accepts any element type (unlike `$add`, which errors on a string element), so `$a`'s kind alone drives the
+  outcome and the success result (the rebuilt ≤4-element array) is byteExact on both backends. The full fold-logic
+  / initialValue / input-shape space (identity/last/sum/collect/max folds incl. type-clash errors, varied
+  accumulators, constant inputs) → the agreement run `TestDiffReduceAgreement` (§6), the old mixed gens compared
+  **byteExact** (folds yield scalars or arrays-of-scalars, never constructed documents). The now-unused
+  `reducePartition()` was deleted. **Remaining array-valued**: $zip (the last lumped one — its inputs-of-arrays
+  operand + useLongestLength/defaults shape needs derisking before the partition is chosen).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
