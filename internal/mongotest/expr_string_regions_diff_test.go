@@ -3,14 +3,17 @@
 package mongotest
 
 import (
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/bsoncompare"
 	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"pgregory.net/rapid"
 )
 
-// The byteExact string-cluster corpus + spec generators that regionRunGens binds to the "string" family runs
-// (substr/split/trim/indexOf/replace) of TestDiffRegions. genStrCorpusDoc is the shared {_id, a?} corpus; each
-// op has its own spec generator.
+// The string-cluster corpus + spec generators TestDiffRegions binds to the "string" (lumped coercing $substr*)
+// and "stringStrict" (honest null-propagating $split/$trim*/$replace*/$indexOf*) family runs. genStrCorpusDoc is
+// the shared mixed {_id, a?} corpus that feeds the agreement run (TestDiffStringClusterAgreement).
 
 func genStrCorpusDoc(t *rapid.T, id int) bson.Raw {
 	d := value.NewDocument()
@@ -19,6 +22,43 @@ func genStrCorpusDoc(t *rapid.T, id int) bson.Raw {
 		d.Set("a", v)
 	}
 	return mustRawDoc(d)
+}
+
+// --- the null-propagating string-strict cluster: honest per-outcome region runs ---
+
+// The three region corpora DERIVE the input field "a" from the per-region operand SOURCE (genStringV / genStrNullishV
+// / genConcatNonStringV — $concat's sources, the shared three-region Domain), so the corpus cannot drift from the
+// region's Domain claim (the generator⊆Domain honesty meta-test asserts over the same source; domain-algebra.md §5).
+func genStrictStringDoc(t *rapid.T, id int) bson.Raw { return regionFieldDoc(t, id, genStringV, "a") }
+func genStrictNullDoc(t *rapid.T, id int) bson.Raw   { return regionFieldDoc(t, id, genStrNullishV, "a") }
+func genStrictErrorDoc(t *rapid.T, id int) bson.Raw {
+	return regionFieldDoc(t, id, genConcatNonStringV, "a")
+}
+
+// genStrictStringSpec applies one of the eight null-propagating string-strict operators to the input field $a, with
+// every OTHER argument (separator / token / find / replacement) a valid constant — so the INPUT operand $a alone
+// drives the outcome: a string → byteExact success, nullish → null, non-string → the op's input-type eval error.
+// The same spec serves all three region runs (the source decides the outcome). $trim's 'chars' is omitted (the
+// default whitespace set); $indexOf*'s optional indices are omitted (arity 2).
+func genStrictStringSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 7).Draw(t, "ssop") {
+	case 0:
+		return bD(bE("r", bD(bE("$split", bson.A{"$a", ","}))))
+	case 1:
+		return bD(bE("r", bD(bE("$trim", bD(bE("input", "$a"))))))
+	case 2:
+		return bD(bE("r", bD(bE("$ltrim", bD(bE("input", "$a"))))))
+	case 3:
+		return bD(bE("r", bD(bE("$rtrim", bD(bE("input", "$a"))))))
+	case 4:
+		return bD(bE("r", bD(bE("$indexOfBytes", bson.A{"$a", "a"}))))
+	case 5:
+		return bD(bE("r", bD(bE("$indexOfCP", bson.A{"$a", "a"}))))
+	case 6:
+		return bD(bE("r", bD(bE("$replaceOne", bD(bE("input", "$a"), bE("find", "x"), bE("replacement", "y"))))))
+	default:
+		return bD(bE("r", bD(bE("$replaceAll", bD(bE("input", "$a"), bE("find", "x"), bE("replacement", "y"))))))
+	}
 }
 
 // --- $substr* ---
@@ -35,6 +75,15 @@ func genSubstrSpec(t *rapid.T) bson.D {
 	strOperand := rapid.SampledFrom([]any{"$s", "héllo", "abcdef", int32(123)}).Draw(t, "sstr")
 	return bD(bE("r", bD(bE(op, bson.A{strOperand, genSubstrIdx(t), genSubstrIdx(t)}))))
 }
+
+// --- the null-propagating string-strict cluster: the agreement run's mixed spec generators ---
+//
+// These per-op generators throw the FULL mixed space — non-string / nullish / field-path inputs AND the
+// orthogonal positional & arg-shape variations (an empty/non-string/nullish separator, a non-string token, an
+// out-of-range index, a missing or unknown object field) — at each operator. They feed the regions-⊥-agreement
+// run TestDiffStringClusterAgreement, which asserts only that the two backends AGREE on the outcome (a byteExact
+// result or the same rejection code), restoring the order-dependent / positional coverage the per-outcome region
+// runs narrow away (domain-algebra.md §6). The region runs alone characterize the input operand; these the rest.
 
 // --- $split ---
 func genSplitSpec(t *rapid.T) bson.D {
@@ -95,4 +144,35 @@ func genReplaceSpec(t *rapid.T) bson.D {
 		spec = bD(bE("input", input), bE("find", find), bE("replacement", repl))
 	}
 	return bD(bE("r", bD(bE(op, spec))))
+}
+
+// genStrClusterMixedSpec draws one of the four sub-families' mixed specs — the union of their positional /
+// arg-shape spaces over the shared {_id, a?} corpus.
+func genStrClusterMixedSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "scm") {
+	case 0:
+		return genSplitSpec(t)
+	case 1:
+		return genTrimSpec(t)
+	case 2:
+		return genIndexOfSpec(t)
+	default:
+		return genReplaceSpec(t)
+	}
+}
+
+// TestDiffStringClusterAgreement is the null-propagating string-strict cluster's agreement differential (regions ⊥
+// agreement, domain-algebra.md §6): mixed multi-arg $split/$trim*/$indexOf*/$replace* over an arbitrary-kind
+// corpus, asserting both backends agree on the outcome (a byteExact success — array / string / int — or the same
+// rejection code). It restores the positional / arg-shape coverage (a non-string separator/token, an out-of-range
+// index, a missing/unknown object field) that the per-outcome region runs narrow away by holding the other args
+// valid. The leading $sort (projectPipeline) fixes the stream so a first-error code is deterministic.
+func TestDiffStringClusterAgreement(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	trial := projectTrial(6, false, genStrCorpusDoc, genStrClusterMixedSpec, bsoncompare.ByteExact())
+	rapid.Check(t, func(t *rapid.T) {
+		runTrial(t, b, coll, trial)
+	})
 }

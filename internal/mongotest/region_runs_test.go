@@ -199,11 +199,22 @@ func regionFamilies() []regionFamilySpec {
 			parts:    catalogue.StringByteExactPartitions(),
 			coverage: genStringConcatOperand,
 			runs: []regionRunMeta{
-				{label: "substr", atom: "$split", region: "string", ops: []string{"$substrBytes", "$substr", "$substrCP"}},
-				{label: "split", atom: "$split", region: "string", ops: []string{"$split"}},
-				{label: "trim", atom: "$split", region: "string", ops: []string{"$trim", "$ltrim", "$rtrim"}},
-				{label: "indexOf", atom: "$split", region: "string", ops: []string{"$indexOfBytes", "$indexOfCP"}},
-				{label: "replace", atom: "$split", region: "string", ops: []string{"$replaceOne", "$replaceAll"}},
+				{label: "substr", atom: "$substrBytes", region: "string", ops: []string{"$substrBytes", "$substr", "$substrCP"}},
+			},
+		},
+		{
+			// The null-propagating string-strict cluster ($split/$trim*/$replace*/$indexOf*): one honest
+			// per-outcome cover (stringNullPropPartition) drives all eight ops — a string INPUT → byteExact
+			// success, nullish → null, non-string → eval error — with the other args held at valid constants.
+			// The positional / arg-shape space is a separate agreement run (TestDiffStringClusterAgreement,
+			// regions ⊥ agreement), not a region.
+			name:     "stringStrict",
+			parts:    catalogue.StringNullPropPartitions(),
+			coverage: genStringConcatOperand,
+			runs: []regionRunMeta{
+				{label: "strict string", atom: "$split", region: "string", ops: stringNullPropExprOps},
+				{label: "strict null", atom: "$split", region: "null", ops: stringNullPropExprOps},
+				{label: "strict error", atom: "$split", region: "non-string error", ops: stringNullPropExprOps},
 			},
 		},
 		{

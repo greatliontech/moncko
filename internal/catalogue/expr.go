@@ -95,6 +95,9 @@ func exprDecls() []surface.AtomDecl {
 	for _, name := range stringByteExactAtoms {
 		decls = append(decls, exprAtom(name, StringByteExactPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
+	for _, name := range stringNullPropAtoms {
+		decls = append(decls, exprAtom(name, StringNullPropPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
 	for _, name := range regexAtoms {
 		decls = append(decls, exprAtom(name, RegexPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
@@ -390,30 +393,38 @@ func ArrayOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// stringConcatKinds is the lumped {int,nullish,other} "string" claim still used by the byteExact string CLUSTER
-// ($substr*/$split/$trim*/$indexOf*/$replace*, StringByteExactPartitions) and regex (stringLogicalPartition) —
-// success on a string, non-string errors, nullish rides free through compareResults. $concat/$strLen have
-// migrated off it to honest per-outcome ClassifierToken partitions (below).
+// stringConcatKinds is the lumped {int,nullish,other} "string" claim still used by the COERCING substring cluster
+// ($substr*, StringByteExactPartitions) and regex (stringLogicalPartition) — success on a string, non-string
+// errors, nullish rides free through compareResults. $concat/$strLen and the null-propagating string-strict
+// cluster ($split/$trim*/$replace*/$indexOf*) have migrated off it to honest per-outcome ClassifierToken
+// partitions (stringNullPropPartition / strLenPartition).
 var stringConcatKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
 
 // stringConcatAtoms are the string-REQUIRED operators ($concat/$strLenBytes/$strLenCP) — §3.1-honest per-outcome
 // covers with a VALUE-LEVEL string success (a string vs a bool/array is within OperandOther, so a ClassifierToken
 // isString, not a KindSet). They DIFFER on nullish: $concat returns null (left-to-right short-circuit), $strLen
-// ERRORS (34473/34471) — so they carry DIFFERENT partitions (concatPartition vs strLenPartition).
+// ERRORS (34473/34471) — so they carry DIFFERENT partitions (stringNullPropPartition vs strLenPartition).
 var stringConcatAtoms = []string{"$concat", "$strLenBytes", "$strLenCP"}
 
-// stringConcatPartition is the LUMPED byteExact "string" region — retained for the still-unsplit byteExact string
-// cluster (StringByteExactPartitions) and structurally mirrored by regex; $concat/$strLen no longer use it.
+// stringConcatPartition is the LUMPED byteExact "string" region — retained for the still-unsplit coercing
+// substring cluster (StringByteExactPartitions) and structurally mirrored by regex; the honest string-strict
+// operators no longer use it.
 func stringConcatPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("string", stringConcatKinds, surface.CompareByteExact),
 	}}
 }
 
-// concatPartition is $concat's per-outcome cover: byteExact on an all-string operand tuple, a null result on a
-// nullish operand (the first-nullish short-circuit), and an eval error (16702) on a non-string non-nullish
-// operand. The order-dependent MIXED multi-operand space is an agreement run (regions ⊥ agreement), not a region.
-func concatPartition() surface.Partition {
+// stringNullPropPartition is the per-outcome cover shared by the null-PROPAGATING string-strict operators —
+// $concat AND the byteExact cluster $split/$trim/$ltrim/$rtrim/$replaceOne/$replaceAll/$indexOfBytes/$indexOfCP:
+// byteExact on a string operand (each op's success result — a string, an array, an int — is byte-identical), a
+// null result on a nullish operand (the input short-circuits to null), and an eval error on a non-string
+// non-nullish operand (a per-op code — 16702/40085/50699/40091/51746/… — code-parity is checked dynamically, not
+// declared). The three regions are disjoint by construction (isString | nullish | ¬string∧¬nullish). Each op's
+// ORTHOGONAL positional / arg-shape space (a non-string separator/token/find, an out-of-range index, a missing
+// arg) is an agreement run (regions ⊥ agreement, domain-algebra.md §6), not a region — the input operand alone is
+// the characterized Domain, the other args held at valid constants.
+func stringNullPropPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprClassifierParityRegion("string", "isString", surface.CompareByteExact),
 		nullResultRegion(),
@@ -433,10 +444,10 @@ func strLenPartition() surface.Partition {
 }
 
 // StringConcatPartitions maps each string-required atom to its per-outcome partition — $concat null-propagates
-// (concatPartition), $strLen* error on nullish (strLenPartition) (docs/design/surface.md §3.1, §11.5).
+// (stringNullPropPartition), $strLen* error on nullish (strLenPartition) (docs/design/surface.md §3.1, §11.5).
 func StringConcatPartitions() map[string]surface.Partition {
 	return map[string]surface.Partition{
-		"$concat":      concatPartition(),
+		"$concat":      stringNullPropPartition(),
 		"$strLenBytes": strLenPartition(),
 		"$strLenCP":    strLenPartition(),
 	}
@@ -637,21 +648,39 @@ func RoundTruncPartitions() map[string]surface.Partition {
 	return m
 }
 
-// stringByteExactAtoms are the byteExact string operators ($substr*/$split/$trim*/$indexOf*/$replace*) —
-// each on the shared byteExact "string" region (stringConcatPartition, {int,nullish,other}): a string
-// operand produces the byteExact result, a non-string rejects (per-op codes), a nullish operand yields
-// null, and the arg/shape errors ride free through the outcome-aware compareResults. The corpus emits only
-// int among the numerics (no long/double/decimal) — claim what is proven.
-var stringByteExactAtoms = []string{
-	"$substrBytes", "$substr", "$substrCP", "$split", "$trim", "$ltrim", "$rtrim",
-	"$indexOfBytes", "$indexOfCP", "$replaceOne", "$replaceAll",
-}
+// stringByteExactAtoms are the COERCING substring operators ($substrBytes/$substr/$substrCP) — still on the
+// lumped byteExact "string" region (stringConcatPartition, {int,nullish,other}): they coerce the input to a
+// string (a number → its decimal form, null/missing → "" — a SUCCESS, not null), reject a bool/array (16007),
+// and the index/length arg errors ride free through the outcome-aware compareResults. Their input boundary is
+// value-level coercion (not the string/nullish/non-string split below), so they keep the lumped region until
+// their own slice (region-outcome-split). The corpus emits only int among the numerics — claim what is proven.
+var stringByteExactAtoms = []string{"$substrBytes", "$substr", "$substrCP"}
 
-// StringByteExactPartitions maps each byteExact string atom to the shared "string" partition (§3.1, §11.5).
+// StringByteExactPartitions maps each lumped substring atom to the shared "string" partition (§3.1, §11.5).
 func StringByteExactPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringByteExactAtoms))
 	for _, n := range stringByteExactAtoms {
 		m[n] = stringConcatPartition()
+	}
+	return m
+}
+
+// stringNullPropAtoms are the null-PROPAGATING string-strict operators ($split/$trim*/$replace*/$indexOf*) —
+// each a §3.1-honest per-outcome cover (stringNullPropPartition): a string INPUT produces the byteExact result,
+// a nullish input short-circuits to null, a non-string non-nullish input rejects (per-op code). The other
+// arguments (separator/chars/token/find/replacement, optional indices) are held at valid constants in the region
+// runs; their positional / arg-shape error space is a regions-⊥-agreement run (domain-algebra.md §6).
+var stringNullPropAtoms = []string{
+	"$split", "$trim", "$ltrim", "$rtrim",
+	"$indexOfBytes", "$indexOfCP", "$replaceOne", "$replaceAll",
+}
+
+// StringNullPropPartitions maps each null-propagating string-strict atom to the shared three-region partition
+// (string success / null / non-string error) — the §3.1-honest split of the former lumped region (§3.1, §11.5).
+func StringNullPropPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(stringNullPropAtoms))
+	for _, n := range stringNullPropAtoms {
+		m[n] = stringNullPropPartition()
 	}
 	return m
 }

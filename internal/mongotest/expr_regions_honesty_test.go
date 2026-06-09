@@ -59,6 +59,13 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "stringConcat", label: "concat error", atom: "$concat", region: "non-string error", operand: genConcatNonStringV},
 		{family: "stringConcat", label: "strLen string", atom: "$strLenBytes", region: "string", operand: genStringV},
 		{family: "stringConcat", label: "strLen error", atom: "$strLenBytes", region: "non-string error", operand: genStrLenNonStringV},
+		// The null-propagating string-strict cluster shares $concat's three-region cover and its operand sources:
+		// a string input (genStringV) → byteExact success, a nullish input (genStrNullishV) → null, a non-string
+		// non-nullish input (genConcatNonStringV) → eval error. The differing per-op other-args are held valid in
+		// the differential (genStrictStringSpec); the input operand alone is the characterized Domain.
+		{family: "stringStrict", label: "strict string", atom: "$split", region: "string", operand: genStringV},
+		{family: "stringStrict", label: "strict null", atom: "$split", region: "null", operand: genStrNullishV},
+		{family: "stringStrict", label: "strict error", atom: "$split", region: "non-string error", operand: genConcatNonStringV},
 	}
 }
 
