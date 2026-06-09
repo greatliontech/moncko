@@ -215,7 +215,19 @@ framing assumed — looking closely, each non-math family carries real structure
   add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
   (ranged, 28667), the fixed-arity math binaries ($pow/$log/$atan2, 16020), etc. Each row + a fixture; the
   mechanism is R2a's.
-- **`arith` — FORK RESOLVED (user, 2026-06-09): FULL per-outcome regions.** Its partition is currently
+- **`arith` — LANDED** (`test(mongotest): split the arith family into honest per-outcome regions (full domain)`):
+  the FULL per-outcome split, the 10th enforced family. Two partition shapes via the single-operand-with-identity
+  trick — **arithStrict** ($multiply/$divide/$mod, reject Date): `arithByteNumeric` byteExact | null | non-numeric
+  error ({other}, incl Date); **arithDate** ($add/$subtract, accept Date): `arithByteNumericOrDate` byteExact
+  (date±0→date) | null | non-numeric-non-date error. **DISCOVERY (mid-build, shapes future numeric slices):** the
+  byteExact success must EXCLUDE non-finite doubles — `$mod:[+Inf,7]` → divergent NaN-payload bytes (the same
+  non-contractual-NaN class as double⊕decimal). The honest fix is a `arithByteNumeric` ClassifierToken declaring
+  the edge (finite double ∪ int/long ∪ decimal — decimal NaN/±Inf are canonical, byteExact), NOT a KindSet that
+  would §3.1-over-claim; non-finite doubles are beyond the edge → the `TestDiffArithmeticRapid` agreement run
+  (outcome-parity, NaN-byte-safe), the carve-out DECLARED at the coverage gen (surface.md §3.1 "until
+  byte-exactness breaks" + §6). The old decimal byte-fidelity run is `TestDiffArithDecimalAgreement`. Derisked at
+  3000 checks; fresh-eyes reviewed (2 stale-comment fixes); conformance green at CHECKS=1000.
+  --- ORIGINAL FORK RECORD (kept for provenance) --- Its partition was
   DELIBERATELY PARTIAL: only the byteExact `{decimal,int,long}` region is declared; the full double/null/error
   parity lives in a SEPARATE `TestDiffArithmeticRapid`, not regions (catalogue `arithKinds` comment). The user
   chose to model **every outcome as a region** rather than keep the partial-region+separate-test as a documented
