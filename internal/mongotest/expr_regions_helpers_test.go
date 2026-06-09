@@ -121,6 +121,16 @@ func classifierPred(token string) func([]value.Value) bool {
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isTimestamp(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
+	case "isDateCoercible":
+		// the date-component extractors' success region: a value coerceToDate accepts (Datetime/Timestamp/
+		// ObjectID — all OperandOther, so value-level, not kind-decidable). Mirrors coerceToDateMillis.
+		return func(args []value.Value) bool { return len(args) == 1 && isDateCoercibleVal(args[0]) }
+	case "nonDateCoercible":
+		// the date-component extractors' error region: a non-date-coercible, non-nullish operand (an int/double or
+		// a non-date "other" → 16006). A nullish operand is the null region; a date-coercible is the success region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isDateCoercibleVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
 	default:
 		panic("mongotest: no predicate bound for classifier token " + token)
 	}

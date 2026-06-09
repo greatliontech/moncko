@@ -122,6 +122,12 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "zip", label: "array success", atom: "$zip", region: "array", operand: genArrayV},
 		{family: "zip", label: "array null", atom: "$zip", region: "null", operand: genStrNullishV},
 		{family: "zip", label: "array error", atom: "$zip", region: "non-array error", operand: genNonArrayV},
+		// dateExtract (the UTC component extractors, $year/…): the ts shape with isDateCoercible — a date-coercible
+		// operand (Datetime/Timestamp/ObjectID) → byteExact component, nullish → null, a non-date non-nullish → the
+		// 16006 coercion error. The timezone arg is held at the bare-operand UTC default (the agreement run covers it).
+		{family: "dateExtract", label: "date success", atom: "$year", region: "date", operand: genDateCoercibleV},
+		{family: "dateExtract", label: "date null", atom: "$year", region: "null", operand: genStrNullishV},
+		{family: "dateExtract", label: "date error", atom: "$year", region: "non-date error", operand: genNonDateV},
 	}
 }
 

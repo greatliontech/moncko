@@ -505,17 +505,19 @@ func StringCasePartitions() map[string]surface.Partition {
 	return m
 }
 
-// dateExtractKinds are the operand kinds the UTC date-component extractors claim: a date-coercible value
-// (Datetime/Timestamp/ObjectID — byteExact success, all OperandOther), an int/double or non-date "other"
-// (→ 16006 coercion error), and nullish (→ null). The corpus emits no long/decimal. Argument-shape parse
-// errors (40535/40539/40536) also ride free through the outcome-aware compareResults.
-var dateExtractKinds = []surface.OperandKind{surface.OperandInt, surface.OperandDouble, surface.OperandNullish, surface.OperandOther}
-
-// dateExtractPartition is the input-space partition for the UTC date-component extractors: one byteExact
-// "date" region.
+// dateExtractPartition is the per-outcome cover for the UTC date-component extractors — the ts shape with
+// isDateCoercible. Derisked from the prod impl (internal/expr/date.go): a date-coercible operand (Datetime/
+// Timestamp/ObjectID, all OperandOther → a value-level ClassifierToken, not a KindSet) → the byteExact component;
+// a nullish operand short-circuits to null (before coercion); a non-date non-nullish operand (an int/double or a
+// non-date "other") → the CodeConvertToDate (16006) coercion error. The three regions are disjoint by
+// construction (isDateCoercible | nullish | ¬date∧¬nullish). The timezone argument is held at the bare-operand
+// UTC default in the region runs; its arg-shape / parse-error space (40535/40539/40536) is a regions-⊥-agreement
+// run (TestDiffDateExtractAgreement).
 func dateExtractPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("date", dateExtractKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("date", "isDateCoercible", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-date error", "nonDateCoercible"),
 	}}
 }
 

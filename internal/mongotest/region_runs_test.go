@@ -159,11 +159,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The UTC date-component extractors ($year/…): one honest three-region cover (a date-coercible operand
+			// → byteExact component, nullish → null, a non-date → the 16006 coercion error), the ts shape with
+			// isDateCoercible. The timezone arg is held at the bare-operand UTC default; its arg-shape / parse-error
+			// space is a separate agreement run (TestDiffDateExtractAgreement, regions ⊥ agreement).
 			name:     "dateExtract",
 			parts:    catalogue.DateExtractPartitions(),
 			coverage: genDateExtractOperand,
 			runs: []regionRunMeta{
-				{label: "date", atom: "$year", region: "date", ops: dateExtractExprOps},
+				{label: "date success", atom: "$year", region: "date", ops: dateExtractExprOps},
+				{label: "date null", atom: "$year", region: "null", ops: dateExtractExprOps},
+				{label: "date error", atom: "$year", region: "non-date error", ops: dateExtractExprOps},
 			},
 		},
 		{
