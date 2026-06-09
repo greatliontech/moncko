@@ -368,15 +368,32 @@ func BitwisePartitions() map[string]surface.Partition {
 	return m
 }
 
-// arrayOpAtoms are the array operators with a byteExact result region: $reverseArray (reversed array),
-// $slice (sub-array), $indexOfArray (the int index or -1). Each is a single byteExact "array" region — the
-// success holds for an array operand, while a non-array rejects (17043/17048/…) and a nullish operand yields
-// null, both riding free through the outcome-aware compareResults. The operand domain the corpus emits is
-// lumpedKinds (an array lands in OperandOther alongside non-numeric scalars; no decimal).
+// arrayOpAtoms are the array-input operators with a byteExact result: $reverseArray (reversed array),
+// $slice (sub-array), $indexOfArray (the int index or -1) — each a §3.1-honest per-outcome cover
+// (arrayOpPartition). Derisked from the prod impl (internal/expr/array.go): a string-strict-shaped split — an
+// array INPUT produces the byteExact result, a nullish input short-circuits to null, a non-array non-nullish
+// input rejects (per-op code 34435/28724/40090). The positional index/count/search args are held at valid
+// constants in the region runs; their error space is a regions-⊥-agreement run (domain-algebra.md §6).
 var arrayOpAtoms = []string{"$reverseArray", "$slice", "$indexOfArray"}
 
-// arrayOpPartition is the input-space partition for the byteExact array operators: one "array" region.
+// arrayOpPartition is the per-outcome cover for the array-input operators: byteExact on an array operand (an
+// array is within OperandOther — like a string — so the success/error boundary is value-level, a ClassifierToken
+// isArray / nonArray, not a KindSet), a null result on a nullish operand, and an eval error (34435/28724/40090)
+// on a non-array non-nullish operand. The three regions are disjoint by construction.
 func arrayOpPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("array", "isArray", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-array error", "nonArray"),
+	}}
+}
+
+// lumpedArrayPartition is the §3.1-DISHONEST single byteExact "array" region (lumpedKinds) the still-unsplit
+// array-VALUED families ($sortArray/$zip/setOps) use: an array input produces the byteExact result, while the
+// non-array error and the nullish-null outcomes ride free through the outcome-aware compareResults. Each has its
+// own shape to derisk before splitting ($zip's options/defaults, $setEquals/$setIsSubset's bool result), so they
+// keep the lumped region until their own slice (region-outcome-split).
+func lumpedArrayPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
 	}}
@@ -586,31 +603,31 @@ func RangePartitions() map[string]surface.Partition {
 	return m
 }
 
-// sortArrayAtoms ($sortArray) and zipAtoms ($zip) are array-valued operators sharing the byteExact "array"
-// region (arrayOpPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
+// sortArrayAtoms ($sortArray) and zipAtoms ($zip) are array-valued operators sharing the LUMPED byteExact "array"
+// region (lumpedArrayPartition, lumpedKinds): an array input produces the byteExact result, a non-array rejects
 // (2942505… / 34468) and a nullish input yields null, riding free through compareResults.
 var sortArrayAtoms = []string{"$sortArray"}
 var zipAtoms = []string{"$zip"}
 
-// SortArrayPartitions / ZipPartitions map their atom to the shared byteExact "array" partition
+// SortArrayPartitions / ZipPartitions map their atom to the shared LUMPED byteExact "array" partition
 // (docs/design/surface.md §3.1, §11.5).
 func SortArrayPartitions() map[string]surface.Partition {
-	return map[string]surface.Partition{"$sortArray": arrayOpPartition()}
+	return map[string]surface.Partition{"$sortArray": lumpedArrayPartition()}
 }
 func ZipPartitions() map[string]surface.Partition {
-	return map[string]surface.Partition{"$zip": arrayOpPartition()}
+	return map[string]surface.Partition{"$zip": lumpedArrayPartition()}
 }
 
-// setOpAtoms are the set expressions — each on the shared byteExact "array" region (arrayOpPartition,
+// setOpAtoms are the set expressions — each on the shared LUMPED byteExact "array" region (lumpedArrayPartition,
 // lumpedKinds): array operands produce the byteExact sorted/deduped result (or bool for $setEquals/
 // $setIsSubset), a non-array rejects and a nullish operand yields null, riding free through compareResults.
 var setOpAtoms = []string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}
 
-// SetOpPartitions maps each set expression to the shared byteExact "array" partition (§3.1, §11.5).
+// SetOpPartitions maps each set expression to the shared LUMPED byteExact "array" partition (§3.1, §11.5).
 func SetOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(setOpAtoms))
 	for _, n := range setOpAtoms {
-		m[n] = arrayOpPartition()
+		m[n] = lumpedArrayPartition()
 	}
 	return m
 }

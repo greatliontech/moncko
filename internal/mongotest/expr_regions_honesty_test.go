@@ -70,6 +70,11 @@ func singleOperandRuns() []singleOperandRun {
 		// error); only a non-string non-nullish input rejects (51104). The success source draws string-or-nullish.
 		{family: "regex", label: "regex success", atom: "$regexFind", region: "string-or-nullish", operand: genRegexDefinedV},
 		{family: "regex", label: "regex error", atom: "$regexFind", region: "non-string error", operand: genConcatNonStringV},
+		// arrayOp ($reverseArray/$slice/$indexOfArray): the isString shape with isArray — an array input →
+		// byteExact success, nullish → null, a non-array non-nullish input → eval error (34435/28724/40090).
+		{family: "arrayOp", label: "array success", atom: "$reverseArray", region: "array", operand: genArrayV},
+		{family: "arrayOp", label: "array null", atom: "$reverseArray", region: "null", operand: genStrNullishV},
+		{family: "arrayOp", label: "array error", atom: "$reverseArray", region: "non-array error", operand: genNonArrayV},
 	}
 }
 

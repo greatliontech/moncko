@@ -86,11 +86,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The array-input operators ($reverseArray/$slice/$indexOfArray): one honest three-region cover (an
+			// array input → byteExact success, nullish → null, non-array → eval error), the isString shape with
+			// isArray. The positional index/count/search args are held valid; their error space is a separate
+			// agreement run (TestDiffArrayOpAgreement, regions ⊥ agreement).
 			name:     "arrayOp",
 			parts:    catalogue.ArrayOpPartitions(),
 			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$reverseArray", region: "array", ops: arrayOpExprOps},
+				{label: "array success", atom: "$reverseArray", region: "array", ops: arrayOpExprOps},
+				{label: "array null", atom: "$reverseArray", region: "null", ops: arrayOpExprOps},
+				{label: "array error", atom: "$reverseArray", region: "non-array error", ops: arrayOpExprOps},
 			},
 		},
 		{
