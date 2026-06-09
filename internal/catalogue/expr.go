@@ -870,22 +870,24 @@ func ObjectPartitions() map[string]surface.Partition {
 	return m
 }
 
-// dateValueKinds are the operand kinds the date-value operators claim: a date-coercible value
-// (Datetime/Timestamp/ObjectID — byteExact success, all OperandOther), an int or non-date "other"
-// (→ coercion error), and nullish (→ null). The corpus emits no long/double/decimal among the numerics
-// (claim what is proven). Argument-shape parse errors ride free through the outcome-aware compareResults.
-var dateValueKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
-
-// dateValueAtoms are the date operators whose primary operand is a single date value: $dateToParts
-// (decompose) and the date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc). Each is a single
-// byteExact "date" region (dateValueKinds): a date input yields the byteExact result (the {year,…} document,
-// a Date, or a NumberLong for $dateDiff), a non-date rejects and a nullish input yields null, all riding free
-// through the outcome-aware compareResults.
+// dateValueAtoms are the date operators whose primary operand is a single date value: $dateToParts (decompose)
+// and the date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc) — a §3.1-honest per-outcome cover, the
+// same isDateCoercible shape as dateExtract. Derisked from the prod impl (internal/expr/date.go + datemath.go):
+// each coerces its primary date operand via coerceToDateMillis (Datetime/Timestamp/ObjectID, all OperandOther →
+// a value-level ClassifierToken), short-circuits a nullish operand to null, and rejects a non-date with a per-op
+// coercion error. The other arguments (unit/amount/endDate/timezone/binSize/iso8601/startOfWeek) are held at
+// valid constants in the region runs — REQUIRED, because each atom evaluates them BEFORE the date coercibility
+// check, so a nullish other-arg would short-circuit a non-date operand to null instead of the error (the error
+// region's §3.1 true edge). Their full arg-shape / parse-error space is a regions-⊥-agreement run
+// (TestDiffDateToPartsAgreement / TestDiffDateMathAgreement). $dateDiff's second date operand (endDate) is held
+// at a valid constant date so the startDate operand alone drives the outcome.
 var dateValueAtoms = []string{"$dateToParts", "$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc"}
 
 func dateValuePartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("date", dateValueKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("date", "isDateCoercible", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-date error", "nonDateCoercible"),
 	}}
 }
 

@@ -118,8 +118,9 @@ func regionRunGens() []regionRunGen {
 		{family: "ts", label: "non-timestamp error", ndocs: 6, genDoc: genTsErrorDoc, genSpec: genTsRegionSpec},
 		{family: "comparisonBoolean", label: "comparison", ndocs: 8, genDoc: genComparisonDoc, genSpec: genComparisonSpec},
 		{family: "comparisonBoolean", label: "boolean", ndocs: 8, genDoc: genBooleanDoc, genSpec: genBooleanSpec},
-		{family: "dateValue", label: "dateToParts", ndocs: 6, genDoc: genDateToPartsDoc, genSpec: genDateToPartsSpec},
-		{family: "dateValue", label: "dateMath", ndocs: 1, genDoc: genDateMathDoc, genSpec: genDateMathSpec},
+		{family: "dateValue", label: "date success", ndocs: 6, genDoc: genDateValueSuccessDoc, genSpec: genDateValueRegionSpec},
+		{family: "dateValue", label: "date null", ndocs: 6, genDoc: genDateValueNullDoc, genSpec: genDateValueRegionSpec},
+		{family: "dateValue", label: "date error", ndocs: 6, genDoc: genDateValueErrorDoc, genSpec: genDateValueRegionSpec},
 		{family: "dateFromParts", label: "date", ndocs: 1, genDoc: genDateFromPartsDoc, genSpec: genDateFromPartsSpec},
 		{family: "dateToString", label: "date", ndocs: 1, genDoc: genDateToStringDoc, genSpec: genDateToStringSpec},
 		// Coupled / multi-arm families (differential-core.md §6 class ii): a bespoke Trial, not genDoc/genSpec.

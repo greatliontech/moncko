@@ -329,12 +329,18 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The single-date-operand date operators ($dateToParts + the date arithmetic): one honest three-region
+			// cover (a date-coercible operand → byteExact result, nullish → null, a non-date → the per-op coercion
+			// error), the isDateCoercible shape shared with dateExtract. Every other argument (unit/amount/endDate/
+			// timezone/binSize/iso8601/startOfWeek) is held valid so the date operand alone drives the outcome; their
+			// arg-shape / parse-error space is separate agreement runs (TestDiffDateToParts/DateMathAgreement).
 			name:     "dateValue",
 			parts:    catalogue.DateValuePartitions(),
-			coverage: genStringConcatOperand,
+			coverage: genDateExtractOperand,
 			runs: []regionRunMeta{
-				{label: "dateToParts", atom: "$dateToParts", region: "date", ops: []string{"$dateToParts"}},
-				{label: "dateMath", atom: "$dateAdd", region: "date", ops: []string{"$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc"}},
+				{label: "date success", atom: "$dateToParts", region: "date", ops: dateValueExprOps},
+				{label: "date null", atom: "$dateToParts", region: "null", ops: dateValueExprOps},
+				{label: "date error", atom: "$dateToParts", region: "non-date error", ops: dateValueExprOps},
 			},
 		},
 		{

@@ -128,6 +128,13 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "dateExtract", label: "date success", atom: "$year", region: "date", operand: genDateCoercibleV},
 		{family: "dateExtract", label: "date null", atom: "$year", region: "null", operand: genStrNullishV},
 		{family: "dateExtract", label: "date error", atom: "$year", region: "non-date error", operand: genNonDateV},
+		// dateValue ($dateToParts + the date arithmetic): the same isDateCoercible shape. The date operand $a drives
+		// the outcome with every other arg held valid (genDateValueRegionSpec). The success source is bounded to the
+		// non-overflowing date window (genDateValueDateV) — date arithmetic overflows on extreme dates (a filed
+		// moncko bug); null/error reuse dateExtract's sources (they short-circuit before any arithmetic).
+		{family: "dateValue", label: "date success", atom: "$dateToParts", region: "date", operand: genDateValueDateV},
+		{family: "dateValue", label: "date null", atom: "$dateToParts", region: "null", operand: genStrNullishV},
+		{family: "dateValue", label: "date error", atom: "$dateToParts", region: "non-date error", operand: genNonDateV},
 	}
 }
 
