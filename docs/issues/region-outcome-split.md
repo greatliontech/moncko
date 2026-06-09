@@ -151,11 +151,19 @@ framing assumed — looking closely, each non-math family carries real structure
   double bounded-approx declaration **un-flaked the gate** (the pre-existing rare `roundTrunc/numeric` flake; the
   `roundtrunc-double-precision` issue is closed-out — the rationale promoted inline + retargeted to the shared
   `decimal-math-ops.md` root). The arity row (28667) stays.
+- **`stringConcat` ($concat/$strLenBytes/$strLenCP) — LANDED** (`test(mongotest): split the stringConcat family
+  into honest per-outcome regions`): the first VALUE-LEVEL split with a per-atom-DIFFERING partition. The success
+  is `ClassifierToken("isString")` (a string vs a bool/array is within OperandOther). The atoms DISAGREE on
+  nullish — `$concat` null-propagates (string / null / non-string-error `concatNonString`=¬str∧¬nullish, 16702;
+  variadic + order-dependent → a `TestDiffConcatMixedAgreement` agreement run), `$strLen*` ERROR on nullish
+  (string / non-string-error `strLenNonString`=¬str incl. nullish, 34473/34471; unary, no null region) — so they
+  carry separate partitions (`concatPartition` vs `strLenPartition`). The lumped `stringConcatPartition` is
+  RETAINED for the still-unsplit byteExact string cluster ($substr*/$split/$trim*/$indexOf*/$replace*) + regex.
+  **Pattern for the remaining string families:** derisk each atom's null handling from the prod impl (comments
+  lie) — atoms that look alike can split differently.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
-  and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean
-  kind-split (numeric→success / nullish→null / other→51081); its precision is a `Pos`-1 value boundary
-  (51082/51083/16004) — a `ClassifierToken` closure.
+  and/or a `KindSet` (kind) region, with the closures mirroring prod.
 - **structural-arity slice — move the remaining arity errors onto `exprParseError` rows.** Generalize the R2a
   arity case per the R2b(bitwise) DISCOVERY: rename `EvidenceCaseExprArity`→`EvidenceCaseExprRangedArity` (28667),
   add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
