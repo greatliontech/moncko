@@ -142,11 +142,15 @@ framing assumed — looking closely, each non-math family carries real structure
   remaining lumped families (string/array/object/date) need this value-level closure split (success is a type
   *within* OperandOther), so they are substantive slices, not thin kind adds. The cheap symmetric kind families
   (math, bitwise) are done.
-- **`roundTrunc`** — its "numeric" region currently flakes the gate via a pre-existing double-precision ULP
-  divergence (`docs/issues/roundtrunc-double-precision.md`); its split must declare the double success
-  `boundedDoubleApprox` (or curate the double generator), alongside the value-operand kind-split
-  (numeric→success / nullish→null / other→51081) and the `Pos`-1 precision `ClassifierToken` boundary
-  (51082/51083/16004). Doing roundTrunc next would also un-flake the gate for the rest of the rollout.
+- **`roundTrunc` — LANDED** (`test(mongotest): split the roundTrunc family into honest per-outcome regions`):
+  the value operand splits by result fidelity — `int/long/decimal` exact (logicalOrdered) / `double`
+  **boundedDoubleApprox** (it rides the ericlagergren backend, ~1 ULP off Intel-BID at non-trivial precision;
+  `docs/issues/decimal-math-ops.md`) / `null` / `non-numeric error` (51081); the Pos-1 precision-invalid space is
+  a regions-⊥-agreement run (`TestDiffRoundTruncPrecisionError`, 51082/51083/16004), NOT a region (positional —
+  the precision is value-level but the run holds a valid value, so a region would need the tuple path). The
+  double bounded-approx declaration **un-flaked the gate** (the pre-existing rare `roundTrunc/numeric` flake; the
+  `roundtrunc-double-precision` issue is closed-out — the rationale promoted inline + retargeted to the shared
+  `decimal-math-ops.md` root). The arity row (28667) stays.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod. roundTrunc value-operand is a clean

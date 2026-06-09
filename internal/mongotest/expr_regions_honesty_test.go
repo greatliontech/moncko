@@ -50,6 +50,10 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "ts", label: "timestamp", atom: "$tsSecond", region: "timestamp", operand: genTimestampV},
 		{family: "ts", label: "null", atom: "$tsSecond", region: "null", operand: genTsNullishV},
 		{family: "ts", label: "non-timestamp error", atom: "$tsSecond", region: "non-timestamp error", operand: genTsErrorV},
+		{family: "roundTrunc", label: "int/long/decimal", atom: "$round", region: "int/long/decimal", operand: genRoundExactV},
+		{family: "roundTrunc", label: "double", atom: "$round", region: "double", operand: genRoundDoubleV},
+		{family: "roundTrunc", label: "null", atom: "$round", region: "null", operand: genRoundNullishV},
+		{family: "roundTrunc", label: "non-numeric error", atom: "$round", region: "non-numeric error", operand: genNonNumeric},
 	}
 }
 

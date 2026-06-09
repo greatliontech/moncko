@@ -581,20 +581,31 @@ func SetOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// roundTruncAtoms ($round/$trunc) round/truncate a number with an optional precision: a logicalOrdered
-// "numeric" region claiming anyTypeKinds — int/long/double/decimal succeed (byte-identical, compared with
-// logicalSpec), a non-numeric value rejects (51081), a nullish value yields null, and the precision-arg /
-// arity errors (28667/51082/51083/16004) ride free through compareResults. (Extreme-precision decimal is
-// excluded by the curated generator — the decimal-math-ops.md backend boundary.)
+// roundTruncAtoms ($round/$trunc) round/truncate a number with an optional precision — a §3.1-honest per-outcome
+// cover over the VALUE operand (region-outcome-split): int/long/decimal succeed EXACTLY (logicalOrdered — decimal
+// is byte-exact within the curated precision range), a DOUBLE succeeds bounded-approx (its quantize rides the
+// ericlagergren decimal backend, ~1 ULP off mongod's Intel-BID at non-trivial precision — the ericlagergren↔
+// Intel-BID backend gap, docs/issues/decimal-math-ops.md), a nullish value yields null, and a non-numeric value
+// rejects (51081). The precision-arg
+// errors (51082/51083/16004) are positional (Pos-1) and covered by an agreement run (regions ⊥ agreement, not a
+// region); the arity error (28667) is the structural-axis exprParseError row declared alongside (exprDecls).
 var roundTruncAtoms = []string{"$round", "$trunc"}
+
+// roundExactKinds / roundDoubleKinds split the numeric value operand by result fidelity: int/long/decimal are
+// exact, double is bounded-approx (the ericlagergren backend ULP, docs/issues/decimal-math-ops.md).
+var roundExactKinds = []surface.OperandKind{surface.OperandInt, surface.OperandLong, surface.OperandDecimal}
+var roundDoubleKinds = []surface.OperandKind{surface.OperandDouble}
 
 func roundTruncPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("numeric", anyTypeKinds, surface.CompareLogicalOrdered),
+		exprParityRegion("int/long/decimal", roundExactKinds, surface.CompareLogicalOrdered),
+		exprParityRegion("double", roundDoubleKinds, surface.CompareBoundedDoubleApprox),
+		nullResultRegion(),
+		exprEvalErrorRegion("non-numeric error", nonNumericKinds),
 	}}
 }
 
-// RoundTruncPartitions maps each rounding atom to its logicalOrdered "numeric" partition (§3.1, §11.5).
+// RoundTruncPartitions maps each rounding atom to its §3.1-honest per-outcome partition (§3.1, §11.5).
 func RoundTruncPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(roundTruncAtoms))
 	for _, n := range roundTruncAtoms {

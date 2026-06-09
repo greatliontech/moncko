@@ -149,9 +149,12 @@ func regionFamilies() []regionFamilySpec {
 		{
 			name:     "roundTrunc",
 			parts:    catalogue.RoundTruncPartitions(),
-			coverage: genAnyTypeOperand,
+			coverage: genRoundTruncOperand,
 			runs: []regionRunMeta{
-				{label: "numeric", atom: "$round", region: "numeric", ops: roundTruncExprOps},
+				{label: "int/long/decimal", atom: "$round", region: "int/long/decimal", ops: roundTruncExprOps},
+				{label: "double", atom: "$round", region: "double", ops: roundTruncExprOps},
+				{label: "null", atom: "$round", region: "null", ops: roundTruncExprOps},
+				{label: "non-numeric error", atom: "$round", region: "non-numeric error", ops: roundTruncExprOps},
 			},
 		},
 		{
@@ -348,7 +351,7 @@ func addAllRegionEvidence(m map[string][]string) {
 
 // allRegionBoundedPaths supplies the bounded-double approximation result path ("r", the universal $project
 // result field) for every region-run whose declared row compare is boundedDoubleApprox — read from the spine,
-// not hand-declared. Today only the math transcendental/trig regions are boundedDoubleApprox.
+// not hand-declared. The math transcendental/trig regions and the roundTrunc "double" region are boundedDoubleApprox.
 func allRegionBoundedPaths() map[string][]string {
 	rows := map[string]surface.Guarantee{}
 	for _, row := range allSurfaceGuarantees() {

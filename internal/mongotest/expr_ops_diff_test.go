@@ -206,52 +206,9 @@ func genDecMathSpec(t *rapid.T) bson.D {
 // TestDiffRegions (docs/design/surface.md §11.5); genDecMathNum / genDecMathSpec are its bound operand+
 // spec generators (the decimal region; transcendental/trig decimal is fail-loud, the failLoud runner).
 
-// --- $round / $trunc differential (int/long/double/decimal, with precision) ---
-
-// genRoundNum draws a value for $round/$trunc: a numeric int/long/double (genMathNum) or a decimal
-// (genDecMathNum), plus an occasional non-numeric/null to exercise the 51081/null paths.
-func genRoundNum(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 9).Draw(t, "rnk") {
-	case 0:
-		return value.Str("x") // non-numeric → 51081
-	case 1:
-		return value.Null{} // → null
-	case 2, 3, 4:
-		return genDecMathNum(t)
-	default:
-		return genMathNum(t)
-	}
-}
-
-// genRoundPrecision draws the optional precision argument: omitted, a valid value, an out-of-range
-// value (51083), a non-integral double (51082), a >int32 long (51082), or a non-numeric (16004).
-func genRoundPrecision(t *rapid.T) (any, bool) {
-	switch rapid.IntRange(0, 8).Draw(t, "rp") {
-	case 0, 1:
-		return nil, false // omit (1-arg form)
-	case 2, 3, 4:
-		// Valid precision. Kept modest: an extreme precision makes a DECIMAL input's quantize over-extend
-		// past 34 significant digits, where the eric and Intel-BID backends disagree on the
-		// trailing-zero exponent (e.g. round(NumberDecimal("1"), 34) → "1.000…0" on mongod vs "1" here) —
-		// the same backend boundary as decimal-math-ops.md. (A double result doesn't carry the exponent,
-		// so doubles — drawn at the full float64 range via genMathNum/genFloat — are byte-exact at any
-		// precision; the boundary is decimal-only.)
-		return int32(rapid.IntRange(-12, 12).Draw(t, "rpv")), true
-	case 5:
-		return rapid.SampledFrom([]int32{-21, 101, -100, 200}).Draw(t, "rpoor"), true // 51083
-	case 6:
-		return 2.5, true // non-integral → 51082
-	case 7:
-		return int64(5000000000), true // > int32 → 51082
-	default:
-		return "x", true // non-numeric precision → 16004
-	}
-}
-
-// $round/$trunc are driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5): the logicalOrdered "numeric" region. genRoundNum / genRoundPrecision are its bound corpus + arg
-// generators (genRoundTruncDoc / genRoundTruncSpec in expr_roundtrunc_regions_diff_test.go build the doc +
-// $project spec from them).
+// $round/$trunc are driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
+// value-operand kind regions (int/long/decimal exact, double bounded-approx, null, non-numeric error) plus the
+// precision-error agreement run (expr_roundtrunc_regions_diff_test.go).
 
 // --- set operators ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) differential ---
 
