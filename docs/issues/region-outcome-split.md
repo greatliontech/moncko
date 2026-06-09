@@ -304,6 +304,18 @@ framing assumed — looking closely, each non-math family carries real structure
   overflows). **Remaining date families**: `$dateFromParts` (`lumpedKinds`' sole user — a part-document
   constructor, trickiest), `dateToString` (onNull changes null handling), `dateFromString` (string operand /
   loud-unimplemented — see `docs/issues/datefromstring.md`).
+- **`dateToString` ($dateToString) — LANDED** (`test(mongotest): split the dateToString family into honest
+  per-outcome regions`): the 19th enforced family, REUSING dateExtract's `isDateCoercible`/`nonDateCoercible`
+  closures + sources. Derisked from `internal/expr/datestr.go`: a date-coercible operand renders byteExact, a
+  nullish operand → null (when `onNull` absent), a non-date → 16006. **The key insight:** `$dateToString`'s 18537
+  out-of-range error fires only when a PADDED component exceeds [0,9999], which only `%Y`/`%G` (year) can — so the
+  region runs hold `format` at a NON-YEAR format (`%H:%M:%S.%L`) and omit `onNull`/`timezone`, and then EVERY
+  date-coercible operand renders byteExact. The success Domain is the full `isDateCoercible` (full-range source, no
+  bound — `formatDate` extracts components, no arithmetic, unlike date math). The format (incl. `%Y` + its 18537) /
+  onNull / timezone space is an operand×format interaction → `TestDiffDateToStringAgreement`. The now-unused
+  `dateToStringKinds` + `genDateToStringOperand` (and its file) were deleted. **Remaining date families**:
+  `$dateFromParts` (a part-document constructor — `lumpedKinds`' last user; not a single-operand shape, may surface
+  a real design question), `$dateFromString` (loud-unimplemented 115 — likely vacuous/agreement-only, not a region).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
