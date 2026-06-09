@@ -175,6 +175,23 @@ framing assumed — looking closely, each non-math family carries real structure
   (`TestDiffStringClusterAgreement`, §6) reusing the old mixed gens verbatim — zero coverage loss. The coercing
   $substr* trio stays lumped (it coerces its input: null→"" success, bool/array→16007, date/timestamp
   loud-unimplemented — a genuinely different split, its own slice). generator⊆Domain enforced (the 7th family).
+- **`regex` ($regexFind/$regexFindAll/$regexMatch) — LANDED** (`test(mongotest): split the regex family into
+  honest per-outcome regions`): the FIRST family where **nullish folds INTO the success region** (not
+  null-propagation, not error). Derisked from the prod impl (`validateRegexInput`, 51104): a string OR nullish
+  input is a SUCCESS — a string yields the match result, a nullish input the defined "no-match" result (null /
+  [] / false per atom); only a non-string non-nullish input rejects (51104). The success strength (logicalOrdered
+  — match-document field order is server-constructed) genuinely holds on every string-or-nullish input, so the
+  honest cover is TWO regions: `string-or-nullish` (ClassifierToken `stringOrNullish` = isString ∨ nullish,
+  logicalOrdered) + `non-string error` (the shared `concatNonString` token). **A separate nullish region is
+  rejected by design:** the no-match value is heterogeneous (null/[]/false) so no shared byteExact constant works
+  and `nullResultRegion` (byteExact-null) would be wrong for two of three atoms — folding is the strongest honest
+  single-region claim (the fresh-eyes review confirmed §3.1-honesty + rejected a nullish-region spec-amend). The
+  pattern/options/arg-shape space (51103/31022-31024, 51105-51111) is two regions-⊥-agreement runs
+  (`TestDiffRegexFind/MatchAgreement`, §6) reusing the old mixed gens verbatim. The lumped `stringConcatPartition`
+  now serves $substr* only. generator⊆Domain enforced (the 8th family).
+  **New pattern for date/array/object families:** where a nullish input produces a DEFINED comparable result (not
+  a distinct null/error outcome), fold it into the success region via a `stringOrNullish`-style closure — do NOT
+  force a separate nullish region whose outcome value would be heterogeneous across the family's atoms.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
