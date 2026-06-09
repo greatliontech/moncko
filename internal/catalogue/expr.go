@@ -1114,25 +1114,33 @@ func HashedPartitions() map[string]surface.Partition {
 	return m
 }
 
-// convertAtoms are $convert and the $to* shorthands whose corpus roams every BSON kind ($convert,
-// $toString/$toBool/$toInt/$toLong/$toDouble/$toDecimal/$toDate/$toObjectId) — each a single byteExact
-// "convertible" region claiming anyTypeKinds: a convertible (input,target) cell yields the byteExact result,
-// an unconvertible cell rejects (ConversionFailure 241, caught by onError), and a nullish input yields the
-// onNull value, all riding free through the outcome-aware compareResults. The issue-deferred cells (string→
-// date free-form parse, double-NaN→decimal payload — docs/issues/decimal-update-bytes.md) are the byteExact
-// region's widening edge: the conformance generator (convDeferred) excludes them, not a weaker region. $toUUID
-// is split off (convertUUIDAtoms) — its corpus feeds only strings.
+// convertAtoms are $convert and the $to* shorthands ($convert, $toString/$toBool/$toInt/$toLong/$toDouble/
+// $toDecimal/$toDate/$toObjectId). They are the surface.md §12.7 AGREEMENT EXCEPTION — NOT a per-outcome kind
+// split and NOT total. Their outcome (a byteExact converted value, ConversionFailure 241, or null) is a function
+// of the (input value × target type × onError/onNull presence) CELL, not the input KIND: the same kind (a string)
+// converts to one target and 241s to another, and a 241 is caught (→ onError success) only when onError is set —
+// the $to* shorthands never set it, so they 241. The split key is value-within-cell, so success/null/error have
+// no KIND boundary to cut on; they ride the outcome-aware compareResults of the coupled convertTrial (which draws
+// input+target together). The single "convertible" region below is therefore the regions-⊥-agreement COLLAPSE
+// (kept on the spine to source the surface declaration's guarantee rows), NOT a byteExact-SUCCESS region — its
+// consistency/coverage proofs are vacuous over the all-kinds domain and it carries no generator⊆Domain honesty
+// entry, exactly because there is no single-outcome kind region to be honest about. The issue-deferred cells
+// (string→date free-form parse, double-NaN→decimal payload — docs/issues/decimal-update-bytes.md) are excluded by
+// the conformance generator (convDeferred), not a weaker region. $toUUID is split off (convertUUIDAtoms).
 var convertAtoms = []string{
 	"$convert", "$toString", "$toBool", "$toInt", "$toLong", "$toDouble", "$toDecimal", "$toDate", "$toObjectId",
 }
 
+// convertPartition is the regions-⊥-agreement collapse (surface.md §12.7 agreement exception): a single region
+// whose byteExact COMPARE STRENGTH the coupled trial pairs with the outcome-aware compareResults to absorb the
+// success / 241 / null cells. It is the surface-declaration source, not a per-outcome success region.
 func convertPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprParityRegion("convertible", anyTypeKinds, surface.CompareByteExact),
 	}}
 }
 
-// ConvertPartitions maps each full-kind convert atom to its byteExact "convertible" partition (§3.1, §11.5).
+// ConvertPartitions maps each full-kind convert atom to its regions-⊥-agreement "convertible" partition (§12.7).
 func ConvertPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(convertAtoms))
 	for _, n := range convertAtoms {
@@ -1141,13 +1149,15 @@ func ConvertPartitions() map[string]surface.Partition {
 	return m
 }
 
-// convertUUIDKinds: $toUUID's operand is always a string in the corpus, so its byteExact "convertible" region
-// claims only {other} (claim what is proven — the other convert atoms roam anyTypeKinds via genConvInput, but
-// $toUUID is fed strings only). A valid-UUID string yields a byteExact BinData(subtype 4); an invalid string
-// rejects (241), the value-level boundary handled by the widening discipline + outcome-aware compareResults.
+// convertUUIDKinds: $toUUID's operand is always a string in the corpus, so its region claims only {other}
+// (claim what is proven — $toUUID is fed strings only). $toUUID is the same surface.md §12.7 AGREEMENT EXCEPTION
+// as the convertAtoms: a valid-UUID string yields a byteExact BinData(subtype 4), an INVALID string 241s, and
+// $toUUID has no onError to catch it — so the success/error split is value-within-cell (valid vs invalid UUID
+// string), not a kind boundary, and the family is not total. The region is the regions-⊥-agreement collapse
+// (outcome-aware compareResults over the coupled convertBinTrial), not a byteExact-SUCCESS region.
 var convertUUIDKinds = []surface.OperandKind{surface.OperandOther}
 
-// convertUUIDAtoms is $toUUID — a single byteExact "convertible" region over the string operand domain.
+// convertUUIDAtoms is $toUUID — a single regions-⊥-agreement region over the string operand domain (§12.7).
 var convertUUIDAtoms = []string{"$toUUID"}
 
 func convertUUIDPartition() surface.Partition {
@@ -1156,7 +1166,7 @@ func convertUUIDPartition() surface.Partition {
 	}}
 }
 
-// ConvertUUIDPartitions maps $toUUID to its byteExact "convertible" partition (§3.1, §11.5).
+// ConvertUUIDPartitions maps $toUUID to its regions-⊥-agreement "convertible" partition (§12.7).
 func ConvertUUIDPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(convertUUIDAtoms))
 	for _, n := range convertUUIDAtoms {

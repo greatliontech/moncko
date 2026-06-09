@@ -547,6 +547,22 @@ Each step lands with the adversarial review loop per chunk; the suite (incl. the
    inputs on which the strength holds" with the runner set. (Promoted here at chunk close from the tracking doc
    that drove the migration; its history is in `git log --all -- docs/issues/region-outcome-split.md`.)
 
+   **The agreement exception ($convert / the $to* shorthands / $toUUID).** These are the one family the kind
+   split does *not* fit and that is *not* total. Their outcome — a byteExact converted value, a `ConversionFailure`
+   241, or null — is a function of the **(input value × target type × onError/onNull presence)** *cell*, not of the
+   input *kind*: the same kind (a string) is convertible to one target and a 241 to another, and an unconvertible
+   cell is caught (→ onError, a success) only when `onError` is set (the `$to*` shorthands never set it, so they
+   241). The split key is therefore value-within-cell, not kind — so success / null / error cannot be declared as
+   separate kind regions (the §3.1 honest split has no kind boundary to cut on), and they are not total (they 241).
+   They are a **regions-⊥-agreement** family (`domain-algebra.md` §6): the coupled `convertTrial`/`convertBinTrial`
+   draws (input, target) together and the **outcome-aware `compareResults`** absorbs the success/241/null cells
+   (both backends agree per cell). The spine keeps one partition per atom **for the surface declaration** (the
+   guarantee rows), but that single region is the *agreement collapse* — NOT a per-outcome byteExact-success region
+   (its consistency/coverage proofs are vacuous over the all-kinds domain, and it carries no generator⊆Domain
+   honesty entry, exactly because there is no single-outcome kind region to be honest about). $toHashedIndexKey is
+   adjacent on the coupled-trial driver but genuinely *total* (it hashes every value, never erroring), so it stays
+   in the total bucket above; convert/$toUUID 241, so they are agreement, not total.
+
 **Pinned at migration, not here:** the exact metadata fields per family (1) and the partition authoring
 structure (3) — both finalized when stages migrate (§11.2) against real examples, per "design
 holistically, build incrementally."

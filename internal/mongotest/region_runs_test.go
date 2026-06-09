@@ -449,9 +449,12 @@ func regionFamilies() []regionFamilySpec {
 		},
 		// convert/$toUUID are coupled families (differential-core.md §6 class ii): the corpus value and the
 		// expr that consumes it are drawn together, so their conformance half is a bespoke Trial closure
-		// (convertTrial/convertBinTrial) rather than the independent genDoc/genSpec — but the spine half is a
-		// plain region family, so the generic consistency/coverage/cover-rows meta-tests subsume the deleted
-		// per-family TestConvert* clones (chunk 2.3).
+		// (convertTrial/convertBinTrial) rather than the independent genDoc/genSpec. Their single spine region is
+		// the surface.md §12.7 regions-⊥-agreement COLLAPSE (the (input×target×onError) outcome is value-within-
+		// cell, not kind-splittable, and not total — see catalogue.convertAtoms): the consistency/coverage/cover-
+		// rows meta-tests run but are VACUOUS over the all-kinds domain (one region claims everything), and there
+		// is no generator⊆Domain honesty entry — the coupled differential + outcome-aware compareResults is the
+		// real enforcement, which is why the deleted per-family TestConvert* clones are subsumed (chunk 2.3).
 		{
 			name:     "convert",
 			parts:    catalogue.ConvertPartitions(),

@@ -10,7 +10,9 @@ import (
 )
 
 // convertTrial is the coupled lowering of $convert + the $to* shorthands (differential-core.md §6 class ii;
-// docs/design/surface.md §11.5): the single byteExact "convertible" region. The corpus value `in` is drawn
+// docs/design/surface.md §12.7 agreement exception): the single "convertible" region is the regions-⊥-agreement
+// collapse — byteExact COMPARE STRENGTH paired with the outcome-aware compareResults below, NOT a per-outcome
+// success region, since the (input×target×onError) outcome is value-within-cell, not kind-splittable. `in` is drawn
 // ONCE and the converted expr is built from it — convDeferred(in, to) couples the input to the target, which
 // the independent genDoc/genSpec shape cannot express (separate closures cannot share the draw) — then one
 // [$project {r: expr}] aggregate over the single seeded doc is compared by the spine's spec. It folds the
