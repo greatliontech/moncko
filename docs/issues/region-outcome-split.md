@@ -359,6 +359,25 @@ framing assumed — looking closely, each non-math family carries real structure
   "errors ride free" rationalization the old `anyTypeKinds` comment carried; `value.Undefined` is deliberately kept
   out of all sources (`docs/issues/operandkind-undefined-nullish.md`). generator⊆Domain enforced for all 6 runs.
   **Remaining**: object families ($mergeObjects/$objectToArray/$arrayToObject), structural-arity slice.
+- **object families ($mergeObjects, $objectToArray, $arrayToObject) — LANDED** (`test(mongotest): split the object
+  families into honest per-outcome regions`): the 24th/25th/26th enforced families — **the lumped logicalOrdered
+  "object" region (`mapFilterKinds`, dishonestly asserting logicalOrdered on an int operand that errors) retired.**
+  Derisked from `internal/expr/object.go` + pinned mongod r8.0.23 (ExpressionMergeObjects/ObjectToArray/ArrayToObject
+  + accumulator_merge_objects.cpp): the three atoms DISAGREE on null/error (the $concat/$strLen lesson), so they split
+  into **two families**. **object family** — `$mergeObjects` (**2-region, NO null**: a nullish argument is SKIPPED, a
+  lone nullish → `{}` SUCCESS, so nullish FOLDS into success — `isObjectOrNullish`; a non-object non-nullish → 40400)
+  and `$objectToArray` (3-region: `isObject` success / null / non-object error 40390), sharing one document-input
+  coverage gen. **arrayToObject family** — `$arrayToObject` (3-region: an ARRAY of well-formed pairs → the
+  reconstructed document, nullish → null, a non-array OR an array of MALFORMED pairs → 40386/40391-40398). Its success
+  is the value-level `validPairArray` ClassifierToken, a **faithful mirror of arrayToObjectPair** (the `$range`
+  valid/invalid precedent — `isArray` would over-claim, since an array of bad pairs errors); the error region's Domain
+  (¬validPairArray ∧ ¬nullish) is total, covering both non-arrays and bad-pair-arrays. All success regions compared
+  **logicalOrdered** (server-constructed field order). The multi-arg merge / object-literal / `$$REMOVE` / round-trip /
+  full malformation sweep → `TestDiffObjectAgreement` (regions ⊥ agreement), the old mixed gens relocated verbatim
+  from `aggregate_reshape_diff_test.go` to a dedicated `expr_object_regions_diff_test.go`; the orphaned `mapFilterKinds`
+  var (the lumped partition was its last user) removed. `value.Undefined` kept out of all sources
+  (`docs/issues/operandkind-undefined-nullish.md`). generator⊆Domain enforced for all 8 runs; fresh-eyes review found
+  no H/M. **Remaining**: the structural-arity slice ($bitNot/$pow/$log/$atan2 fixed-arity 16020, $range ranged-arity).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
