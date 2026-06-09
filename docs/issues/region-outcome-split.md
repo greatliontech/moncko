@@ -342,6 +342,23 @@ framing assumed — looking closely, each non-math family carries real structure
   the success generator stays on the proven-byteExact subset (string/int/nullish) though `stringCoercible` includes
   double/decimal — the closure stays faithful (they coerce successfully, not 16007), so the fix is to prove + widen
   the generator, not shrink the Domain. **Remaining**: `typeOp` $binarySize/$bsonSize, object families, structural-arity.
+- **`typeOp` size ops ($binarySize, $bsonSize) — LANDED** (`test(mongotest): split the typeOp size ops into honest
+  per-outcome regions`): the 22nd/23rd enforced families — **two SEPARATE value-level three-region covers**, split
+  OUT of the vacuous "any type" `typeOpPartition` (which still serves the genuinely-total $type/$isArray/$isNumber).
+  Each mirrors the `ts` slice. Derisked from `internal/expr/typeops.go` (binarySizeOf/bsonSizeOf) + pinned mongod
+  r8.0.23 (`expression.cpp` ExpressionBinarySize/BsonSize::evaluate): `$binarySize` — a string OR BinData operand →
+  byteExact Int32 length, nullish → null, any other non-nullish → 51276 (ClassifierToken `binarySizeable`=Str∨Binary,
+  NOT Symbol/Code); `$bsonSize` — a document operand → byteExact Int32 serialized size, nullish → null, any other
+  non-nullish **incl. an array** (an array is NOT a document) → 31393 (ClassifierToken `bsonSizeable`=*Document). The
+  success/error boundary is value-level (a BinData / a document are all OperandOther), so ClassifierTokens, not
+  KindSets. **byteExact-on-$bsonSize soundness:** mongod re-appends each field's ORIGINAL element bytes verbatim
+  (`Document::toBson().objsize()`), so the size equals the bytes moncko inserted — agreeing even where a byte-compare
+  of a NaN-double / Decimal128-NaN payload would diverge (fixed-width), and `genDoc`'s plain field names are never
+  rejected/normalized on read-back. Both ops are **unary/bare (no positional/arg-shape space), so NO agreement run**;
+  the old `$$ROOT`/field-path coverage is subsumed (doc→success / doc→51276 ⊂ the new sources). The split retires the
+  "errors ride free" rationalization the old `anyTypeKinds` comment carried; `value.Undefined` is deliberately kept
+  out of all sources (`docs/issues/operandkind-undefined-nullish.md`). generator⊆Domain enforced for all 6 runs.
+  **Remaining**: object families ($mergeObjects/$objectToArray/$arrayToObject), structural-arity slice.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
@@ -429,10 +446,9 @@ framing assumed — looking closely, each non-math family carries real structure
   slot, widen the success KindSet to `{int,long,double,decimal}`, add null + error regions, the `arithDate` date
   ClassifierToken, and per-op agreement runs (the existing `TestDiffArithmeticRapid` folds in / supplements them
   for the multi-operand double⊕decimal / zero-divisor / two-dates / order-dependent space).
-- **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
-  the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
-  into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
-  (byteExact over any type) — leave them.
+- **`typeOp` — `$binarySize`/`$bsonSize` split — LANDED** (see the "typeOp size ops" LANDED entry above): split
+  out of the all-kinds `anyTypeKinds` region into two separate value-level success/null/error covers;
+  `$type`/`$isArray`/`$isNumber` (genuinely total) left on the byteExact "any type" region.
 - **R3+ — string / array / date / object / ts families** (the within-`other` decision #2 applies).
 
 **Systemic context:** every non-math family STILL claims `lumpedKinds`/`anyTypeKinds` under one success compare
