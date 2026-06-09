@@ -394,10 +394,10 @@ func ArrayOpPartitions() map[string]surface.Partition {
 }
 
 // stringConcatKinds is the lumped {int,nullish,other} "string" claim still used by the COERCING substring cluster
-// ($substr*, StringByteExactPartitions) and regex (stringLogicalPartition) — success on a string, non-string
-// errors, nullish rides free through compareResults. $concat/$strLen and the null-propagating string-strict
-// cluster ($split/$trim*/$replace*/$indexOf*) have migrated off it to honest per-outcome ClassifierToken
-// partitions (stringNullPropPartition / strLenPartition).
+// ($substr*, StringByteExactPartitions) — success on a string, non-string errors, nullish rides free through
+// compareResults. $concat/$strLen, the null-propagating string-strict cluster ($split/$trim*/$replace*/$indexOf*),
+// and regex have all migrated off it to honest per-outcome ClassifierToken partitions (stringNullPropPartition /
+// strLenPartition / regexPartition).
 var stringConcatKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
 
 // stringConcatAtoms are the string-REQUIRED operators ($concat/$strLenBytes/$strLenCP) — §3.1-honest per-outcome
@@ -685,29 +685,33 @@ func StringNullPropPartitions() map[string]surface.Partition {
 	return m
 }
 
-// regexAtoms are the regular-expression operators ($regexFind/$regexFindAll/$regexMatch) — each on a single
-// logicalOrdered "string" region (stringConcatKinds): a string input produces the byteExact match result
-// ($regexFind/$regexFindAll → a match document / array of match documents; $regexMatch → a bool), a
-// non-string input rejects (51104), and a nullish input yields the empty result (null / [] / false). Unlike
-// the byteExact string operators these are compared with the logical compare (the match-document field order
-// is server-constructed), so the region's compare is logicalOrdered. The corpus emits only int among the
-// numerics (no long/double/decimal) — claim what is proven. Argument-shape parse errors (51103/31022-31024,
-// 51105-51111) ride free through the outcome-aware compareResults.
+// regexAtoms are the regular-expression operators ($regexFind/$regexFindAll/$regexMatch) — each a §3.1-honest
+// per-outcome cover (regexPartition). Derisked from the prod impl (internal/expr/regex.go, validateRegexInput
+// 51104): a string OR nullish input is a SUCCESS — a string produces the match result ($regexFind/$regexFindAll
+// → a match document / array; $regexMatch → a bool), and a NULLISH input the defined "no-match" result
+// (null / [] / false respectively, NOT null-propagation and NOT an error). A non-string non-nullish input is the
+// only rejection (51104). So nullish folds INTO the success region: the success strength (logicalOrdered — the
+// match-document field order is server-constructed) genuinely holds on every string-or-nullish input (both
+// backends agree), with no error riding free. The argument-shape / pattern / options parse errors (51103/
+// 31022-31024, 51105-51111) are a regions-⊥-agreement run (domain-algebra.md §6), not a region.
 var regexAtoms = []string{"$regexFind", "$regexFindAll", "$regexMatch"}
 
-// stringLogicalPartition is the input-space partition for the regex operators: one logicalOrdered "string"
-// region.
-func stringLogicalPartition() surface.Partition {
+// regexPartition is the input-space partition for the regex operators: a logicalOrdered "string-or-nullish"
+// success region (ClassifierToken stringOrNullish — a string match result OR a nullish no-match result, both
+// comparable) and an eval error (51104) on a non-string non-nullish input (the shared concatNonString token =
+// ¬string ∧ ¬nullish). Disjoint by construction (stringOrNullish | concatNonString partition the operand space).
+func regexPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("string", stringConcatKinds, surface.CompareLogicalOrdered),
+		exprClassifierParityRegion("string-or-nullish", "stringOrNullish", surface.CompareLogicalOrdered),
+		exprClassifierErrorRegion("non-string error", "concatNonString"),
 	}}
 }
 
-// RegexPartitions maps each regex atom to its logicalOrdered "string" partition (§3.1, §11.5).
+// RegexPartitions maps each regex atom to its two-region partition (§3.1, §11.5).
 func RegexPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(regexAtoms))
 	for _, n := range regexAtoms {
-		m[n] = stringLogicalPartition()
+		m[n] = regexPartition()
 	}
 	return m
 }

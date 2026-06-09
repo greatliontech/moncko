@@ -567,9 +567,10 @@ func genRegexMatchSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$regexMatch", inner))))
 }
 
-// $regexMatch is driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5): the single logicalOrdered "string" region (shared with $regexFind/$regexFindAll). genRegexMatchDoc
-// / genRegexMatchSpec above are its bound corpus + spec generators.
+// genRegexMatchDoc / genRegexMatchSpec above feed the regex agreement run TestDiffRegexMatchAgreement
+// (expr_regex_regions_diff_test.go) — the mixed pattern/options/regex/arg-shape space the honest per-outcome
+// region runs (string-or-nullish success / non-string error, driven by TestDiffRegions) hold at a valid
+// constant (regions ⊥ agreement, domain-algebra.md §6).
 
 // --- $addFields / $set differential ---
 

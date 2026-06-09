@@ -409,10 +409,10 @@ func genSubstrIdx(t *rapid.T) any {
 // agree with mongod's PCRE on match positions and captures (probe).
 var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+", "a", "a.c", "(a)(b)", "([0-9]+)", "(x.)", "l", "[a-z]", "", "(", "["}
 
-// The regex find operators ($regexFind/$regexFindAll) are driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single logicalOrdered "string" region.
-// genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) are its bound corpus + spec
-// generators; safeFindPatterns is their shared pattern corpus.
+// genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) feed the regex agreement run
+// TestDiffRegexFindAgreement — the mixed pattern/options/regex-literal/arg-shape space the honest per-outcome
+// region runs (string-or-nullish success / non-string error, driven by TestDiffRegions) hold at a valid
+// constant (regions ⊥ agreement, domain-algebra.md §6); safeFindPatterns is their shared pattern corpus.
 
 // The type-inspection family ($type/$isArray/$isNumber/$binarySize/$bsonSize) is driven per region from the
 // spine by TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "any type" region.

@@ -66,6 +66,10 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "stringStrict", label: "strict string", atom: "$split", region: "string", operand: genStringV},
 		{family: "stringStrict", label: "strict null", atom: "$split", region: "null", operand: genStrNullishV},
 		{family: "stringStrict", label: "strict error", atom: "$split", region: "non-string error", operand: genConcatNonStringV},
+		// regex: nullish folds INTO the success region (string OR nullish → a defined comparable result, no
+		// error); only a non-string non-nullish input rejects (51104). The success source draws string-or-nullish.
+		{family: "regex", label: "regex success", atom: "$regexFind", region: "string-or-nullish", operand: genRegexDefinedV},
+		{family: "regex", label: "regex error", atom: "$regexFind", region: "non-string error", operand: genConcatNonStringV},
 	}
 }
 

@@ -170,12 +170,16 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The regex operators ($regexFind/$regexFindAll/$regexMatch): one honest two-region cover. A string
+			// OR nullish input is a SUCCESS (a match result, or the defined no-match null/[]/false); only a
+			// non-string non-nullish input rejects (51104). The pattern / options / arg-shape space is a separate
+			// agreement run (TestDiffRegexFindAgreement / TestDiffRegexMatchAgreement, regions ⊥ agreement).
 			name:     "regex",
 			parts:    catalogue.RegexPartitions(),
 			coverage: genStringConcatOperand,
 			runs: []regionRunMeta{
-				{label: "find", atom: "$regexFind", region: "string", ops: []string{"$regexFind", "$regexFindAll"}},
-				{label: "match", atom: "$regexMatch", region: "string", ops: []string{"$regexMatch"}},
+				{label: "regex success", atom: "$regexFind", region: "string-or-nullish", ops: regexExprOps},
+				{label: "regex error", atom: "$regexFind", region: "non-string error", ops: regexExprOps},
 			},
 		},
 		{
