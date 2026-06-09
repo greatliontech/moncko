@@ -215,12 +215,17 @@ framing assumed — looking closely, each non-math family carries real structure
   add `EvidenceCaseExprFixedArity` (16020); then declare arity rows for `$bitNot` (fixed, 16020), `$range`
   (ranged, 28667), the fixed-arity math binaries ($pow/$log/$atan2, 16020), etc. Each row + a fixture; the
   mechanism is R2a's.
-- **`arith` — decision-slice.** Its partition is DELIBERATELY PARTIAL: only the byteExact `{decimal,int,long}`
-  region is declared; the full double/null/error parity lives in a SEPARATE `TestDiffArithmeticRapid`, not
-  regions (catalogue `arithKinds` comment). §3.1-totality needs a **double region**, but double⊕decimal
-  byte-fidelity is non-contractual (Intel-BID NaN payload — `decimal-math-ops.md`) and double⊕double
-  value-parity needs a compare mode. FORK: model the full domain (hard double region) vs. keep
-  partial-region + separate-test as a documented §3.1-totality exception. Surface before coding.
+- **`arith` — FORK RESOLVED (user, 2026-06-09): FULL per-outcome regions.** Its partition is currently
+  DELIBERATELY PARTIAL: only the byteExact `{decimal,int,long}` region is declared; the full double/null/error
+  parity lives in a SEPARATE `TestDiffArithmeticRapid`, not regions (catalogue `arithKinds` comment). The user
+  chose to model **every outcome as a region** rather than keep the partial-region+separate-test as a documented
+  §3.1 exception: decimal-cohort byteExact, a **double region** with a derisked compare, null, and type-error —
+  plus a regions-⊥-agreement run **only** for the genuinely non-contractual `double⊕decimal` promotion mix
+  (Intel-BID NaN payload — `decimal-math-ops.md`), which no byteExact region may honestly claim. **GATED FIRST
+  STEP (prerequisite before any region is declared):** derisk the `double⊕double` compare mode against the live
+  oracle — confirm whether homogeneous-double `$add/$subtract/$multiply/$divide/$mod` is `byteExact` (IEEE-754
+  identical) or needs `boundedDoubleApprox`; the double region's declared compare is whatever that derisk proves.
+  The bespoke `TestDiffArithmeticRapid` folds into the standard per-outcome-regions + agreement shape.
 - **`typeOp` — `$binarySize`/`$bsonSize` split.** They REJECT the kinds they cannot size but are lumped into
   the all-kinds byteExact `anyTypeKinds` region (errors ride free — the comment admits it). Split those two
   into their own partition with success/error regions; `$type`/`$isArray`/`$isNumber` are genuinely total
