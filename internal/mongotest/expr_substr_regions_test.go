@@ -39,13 +39,15 @@ func isDateOrTimestampVal(v value.Value) bool {
 // The $substr* operand SOURCES — hermetic, derived into the corpus by regionFieldDoc and asserted in-Domain by
 // the generator⊆Domain honesty meta-test (domain-algebra.md §5).
 
-// genStringCoercibleV draws the "string-coercible" success region operand — a string, an int32/int64, or a
-// nullish (null/missing → ""). Bounded to the proven-byteExact subset: double/decimal coercion (%g / canonical)
-// is NOT drawn though the stringCoercible Domain includes them — a tracked coverage gap (the prior corpus already
-// claimed only int among the numerics; docs/issues/substr-numeric-coercion.md). Date/Timestamp are excluded
-// (loud-unimplemented). A nullish operand is a SUCCESS here ("") — there is no null region.
+// genStringCoercibleV draws the "string-coercible" success region operand — a string, an int32/int64, a DOUBLE
+// (%g, incl. NaN/Inf/-0 via genFloat), a DECIMAL (canonical Decimal128 string), or a nullish (null/missing → "").
+// The FULL coercible set: coerceToString is byteExact on every coercible kind — the string-case ops share
+// coerceStringPartition and proved double (incl. NaN/Inf) and decimal (incl. NaN/Inf/-0/high-precision) byteExact
+// at conformance @1000, and $substr*'s success holds index 0 / length 1000 (the whole coerced string), so the
+// substring equals the coerced string the string-case ops prove. Date/Timestamp are excluded (loud-unimplemented
+// 115). A nullish operand is a SUCCESS here ("") — there is no null region.
 func genStringCoercibleV(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 4).Draw(t, "scv") {
+	switch rapid.IntRange(0, 6).Draw(t, "scv") {
 	case 0:
 		return value.Str(rapid.SampledFrom([]string{"", "a", "abcdef", "héllo", "日本語AB"}).Draw(t, "scs"))
 	case 1:
@@ -53,9 +55,13 @@ func genStringCoercibleV(t *rapid.T) value.Value {
 	case 2:
 		return value.Int64(int64(rapid.IntRange(-5, 500).Draw(t, "scl")))
 	case 3:
-		return value.Null{}
+		return value.Double(rapid.SampledFrom([]float64{0, 5.5, -2.5, 0.1, 1e20, 1e-7, -0.000123456789, 99999.9}).Draw(t, "scd"))
+	case 4:
+		return value.Double(genFloat(t)) // random double incl. NaN/Inf/-0 → %g coercion
+	case 5:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "scdec")
 	default:
-		return value.Missing{}
+		return genStrNullishV(t) // null/missing → "" (a SUCCESS, no null region)
 	}
 }
 

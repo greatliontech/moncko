@@ -737,10 +737,11 @@ func RoundTruncPartitions() map[string]surface.Partition {
 // rejects (16007). The boundary is value-level (a ClassifierToken stringCoercible, not a KindSet — a Date is
 // OperandOther yet neither succeeds nor 16007-errors). Date/Timestamp are EXCLUDED from the corpus: mongod
 // coerces them (ISO/pretty) but moncko loud-fails (Unimplemented 115, never a silent wrong string), a deliberate
-// divergence, so they belong to neither region. The success generator stays on the proven-byteExact subset
-// (string / int / nullish); double/decimal coercion (%g / canonical) is excluded as not-yet-proven (the prior
-// corpus already claimed only int). The index/length arg-shape / range / UTF-8-split error space is a
-// regions-⊥-agreement run (TestDiffSubstrAgreement).
+// divergence, so they belong to neither region. The success generator exercises the FULL coercible set —
+// string / int / long / double (%g, incl. NaN/Inf) / decimal (canonical Decimal128) / nullish — the coercion
+// proven byteExact (the string-case ops share this cover and exercise the same set @1000; $substr*'s held
+// index 0 / length 1000 captures the whole coerced string). The index/length arg-shape / range / UTF-8-split
+// error space is a regions-⊥-agreement run (TestDiffSubstrAgreement).
 var stringByteExactAtoms = []string{"$substrBytes", "$substr", "$substrCP"}
 
 // coerceStringPartition is the §3.1-honest per-outcome cover SHARED by every coerceToString operator — the

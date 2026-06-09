@@ -364,8 +364,11 @@ func genCaseFieldV(t *rapid.T) value.Value {
 // expr_stringcase_regions_diff_test.go build its doc + $project spec — the $strcasecmp two-operand space).
 
 // genSubstrStr draws the substring input field: ASCII / multibyte strings (so byte indices can split a
-// UTF-8 character — 28656/28657 — while code-point indices do not), a number (coerced to its string),
-// null/missing (→ ""), and a bool (→ the 16007 no-coercion error).
+// UTF-8 character — 28656/28657 — while code-point indices do not), a number — int, DOUBLE (%g, incl. NaN/Inf
+// via genFloat), or DECIMAL (canonical Decimal128) — coerced to its (ASCII) string, null/missing (→ ""), and a
+// bool (→ the 16007 no-coercion error). The coerced-number strings are ASCII, so varied byte/code-point slicing
+// agrees byteExact (the coercion itself is proven byteExact by the shared coerceStringPartition — the string-case
+// ops exercise the same double/decimal set @1000).
 func genSubstrStr(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 7).Draw(t, "sss") {
 	case 0:
@@ -376,6 +379,10 @@ func genSubstrStr(t *rapid.T) value.Value {
 		return value.Int32(int32(rapid.IntRange(-5, 500).Draw(t, "ssi")))
 	case 3:
 		return value.Bool(true)
+	case 4:
+		return value.Double(genFloat(t)) // → %g coercion (ASCII), incl. NaN/Inf/-0
+	case 5:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "ssdec") // → canonical Decimal128 string (ASCII)
 	default:
 		return value.Str(rapid.SampledFrom([]string{"", "a", "abcdef", "héllo", "naïve café", "日本語AB", "Z"}).Draw(t, "sssv"))
 	}

@@ -13,8 +13,8 @@ var stringCaseExprOps = []string{"$toLower", "$toUpper", "$strcasecmp"}
 
 // genStringCaseCoercibleV draws the "string-coercible" success region's operand for the string-case ops — a
 // string (mixed case / multibyte), an int/long, a DOUBLE (curated magnitudes + genFloat NaN/Inf/-0), a DECIMAL
-// (the full decimalSamples), or a nullish (→ "" success, NO null region). The FULL coercible set, NOT $substr*'s
-// conservatively int-only source (docs/issues/substr-numeric-coercion.md): coerceToString is byteExact on every
+// (the full decimalSamples), or a nullish (→ "" success, NO null region). The FULL coercible set (the same set
+// $substr*'s genStringCoercibleV draws — they share coerceStringPartition): coerceToString is byteExact on every
 // coercible kind, on two grounds — string/int/double (incl. NaN/Inf via genFloat) were proven by the prior
 // lumped stringCase corpus (genCaseFieldV) green at @1000; Decimal128 (incl. NaN/Inf/-0/high-precision, which the
 // prior corpus's simple-finite decimals did NOT cover) coerces via the shared BID canonical-string algorithm —
