@@ -179,11 +179,19 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The set expressions, two null-handling groups (the $concat/$strLen asymmetry with isArray).
+			// Null-propagating ($setUnion/$setIntersection/$setDifference): array → byteExact success, nullish →
+			// null, non-array → error. Null-erroring ($setEquals/$setIsSubset): array → success, ANY non-array
+			// INCLUDING nullish → error. The variadic space is a regions-⊥-agreement run (TestDiffSetOpAgreement).
 			name:     "setOp",
 			parts:    catalogue.SetOpPartitions(),
-			coverage: genNumericKindsOperand,
+			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$setUnion", region: "array", ops: setOpExprOps},
+				{label: "set array", atom: "$setUnion", region: "array", ops: setOpNullPropExprOps},
+				{label: "set null", atom: "$setUnion", region: "null", ops: setOpNullPropExprOps},
+				{label: "set error", atom: "$setUnion", region: "non-array error", ops: setOpNullPropExprOps},
+				{label: "set strict array", atom: "$setEquals", region: "array", ops: setOpStrictExprOps},
+				{label: "set strict error", atom: "$setEquals", region: "non-array error", ops: setOpStrictExprOps},
 			},
 		},
 		{

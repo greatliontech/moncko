@@ -92,6 +92,14 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "arrayLogical", label: "arrLog error", atom: "$arrayElemAt", region: "non-array error", operand: genNonArrayV},
 		{family: "arrayLogical", label: "arrLog strict array", atom: "$size", region: "array", operand: genArrayV},
 		{family: "arrayLogical", label: "arrLog strict error", atom: "$size", region: "non-array error", operand: genNonArrayInclNullishV},
+		// setOp, the $concat/$strLen asymmetry with isArray. Null-propagating ($setUnion/$setIntersection/
+		// $setDifference): array / null / non-array(non-nullish) error. Null-erroring ($setEquals/$setIsSubset):
+		// array / non-array-INCLUDING-nullish error, no null region.
+		{family: "setOp", label: "set array", atom: "$setUnion", region: "array", operand: genArrayV},
+		{family: "setOp", label: "set null", atom: "$setUnion", region: "null", operand: genStrNullishV},
+		{family: "setOp", label: "set error", atom: "$setUnion", region: "non-array error", operand: genNonArrayV},
+		{family: "setOp", label: "set strict array", atom: "$setEquals", region: "array", operand: genArrayV},
+		{family: "setOp", label: "set strict error", atom: "$setEquals", region: "non-array error", operand: genNonArrayInclNullishV},
 	}
 }
 

@@ -637,16 +637,37 @@ func ZipPartitions() map[string]surface.Partition {
 	return map[string]surface.Partition{"$zip": lumpedArrayPartition()}
 }
 
-// setOpAtoms are the set expressions — each on the shared LUMPED byteExact "array" region (lumpedArrayPartition,
-// lumpedKinds): array operands produce the byteExact sorted/deduped result (or bool for $setEquals/
-// $setIsSubset), a non-array rejects and a nullish operand yields null, riding free through compareResults.
+// setOpAtoms are the set expressions — §3.1-honest per-outcome covers with the $concat/$strLen asymmetry (isArray).
+// Derisked from the prod impl (internal/expr/set.go): they DISAGREE on a nullish operand, splitting by group —
+//   - NULL-PROPAGATING ($setUnion/$setIntersection/$setDifference): an array operand → the byteExact
+//     sorted/deduped result, a nullish operand → null, a non-array non-nullish → eval error (arrayOpPartition).
+//   - NULL-ERRORING ($setEquals/$setIsSubset): an array → the byteExact bool, ANY non-array INCLUDING nullish →
+//     eval error (setStrictPartition; no null region, the $strLen shape).
+//
+// The multi-operand/variadic space is a regions-⊥-agreement run (domain-algebra.md §6).
 var setOpAtoms = []string{"$setUnion", "$setIntersection", "$setDifference", "$setEquals", "$setIsSubset"}
+var setOpNullPropAtoms = []string{"$setUnion", "$setIntersection", "$setDifference"}
+var setOpStrictAtoms = []string{"$setEquals", "$setIsSubset"}
 
-// SetOpPartitions maps each set expression to the shared LUMPED byteExact "array" partition (§3.1, §11.5).
+// setStrictPartition: byteExact array success | non-array error claiming EVERY non-array INCLUDING nullish
+// (nonArrayStrict). The $strLen shape with isArray, byteExact ($setEquals/$setIsSubset → a bool).
+func setStrictPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("array", "isArray", surface.CompareByteExact),
+		exprClassifierErrorRegion("non-array error", "nonArrayStrict"),
+	}}
+}
+
+// SetOpPartitions maps each set expression to its per-outcome partition by null-handling group — the
+// $setUnion/$setIntersection/$setDifference trio null-propagate (the shared arrayOpPartition), $setEquals/
+// $setIsSubset error on nullish (setStrictPartition) (§3.1, §11.5).
 func SetOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(setOpAtoms))
-	for _, n := range setOpAtoms {
-		m[n] = lumpedArrayPartition()
+	for _, n := range setOpNullPropAtoms {
+		m[n] = arrayOpPartition()
+	}
+	for _, n := range setOpStrictAtoms {
+		m[n] = setStrictPartition()
 	}
 	return m
 }
