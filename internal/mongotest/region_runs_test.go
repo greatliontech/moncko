@@ -179,11 +179,18 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The coercing string-case operators ($toLower/$toUpper/$strcasecmp): the shared coerceToString cover
+			// (a string-coercible operand → byteExact result, a non-coercible non-date operand → 16007; NO null
+			// region, since a nullish operand coerces to "" — a success), the same shape $substr* uses. The success
+			// source draws the FULL coercible set (incl. double/decimal — the prior lumped corpus proved their
+			// coercion byteExact). $strcasecmp's second operand / comparison space is the agreement run
+			// (TestDiffStringCaseAgreement, regions ⊥ agreement).
 			name:     "stringCase",
 			parts:    catalogue.StringCasePartitions(),
-			coverage: genAnyTypeOperand,
+			coverage: genStringCaseOperand,
 			runs: []regionRunMeta{
 				{label: "string-coercible", atom: "$toLower", region: "string-coercible", ops: stringCaseExprOps},
+				{label: "non-coercible error", atom: "$toLower", region: "non-coercible error", ops: stringCaseExprOps},
 			},
 		},
 		{
@@ -294,7 +301,8 @@ func regionFamilies() []regionFamilySpec {
 		},
 		{
 			// The coercing substring operators ($substrBytes/$substr/$substrCP): one honest VALUE-LEVEL two-region
-			// cover (substrPartition) — a string-coercible operand (a string / number / nullish, since nullish → ""
+			// cover (coerceStringPartition, shared with the string-case ops) — a string-coercible operand (a string /
+			// number / nullish, since nullish → ""
 			// is a SUCCESS, NO null region) → the byteExact substring, a non-coercible non-date operand → the 16007
 			// error. Date/Timestamp are excluded (loud-unimplemented 115). The index/length args are held valid; their
 			// arg-shape / range / UTF-8-split error space is a separate agreement run (TestDiffSubstrAgreement).

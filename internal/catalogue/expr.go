@@ -522,27 +522,20 @@ func StringConcatPartitions() map[string]surface.Partition {
 }
 
 // stringCaseAtoms are the coercing string-case operators: $toLower/$toUpper (coerce a number/decimal to its
-// string form, null/missing → "", then ASCII-fold case) and $strcasecmp (coerce both, compare → -1/0/1).
-// Each is a single byteExact "string-coercible" region claiming anyTypeKinds: the success spans string and
-// every numeric/decimal/nullish operand (which coerce), while a bool rejects (16007) — riding free through
-// the outcome-aware compareResults.
+// string form, null/missing → "", then ASCII-fold case) and $strcasecmp (coerce both operands, compare →
+// -1/0/1). All three COERCE their (first) operand via coerceToString — derisked from internal/expr/string.go
+// caseExpr.Eval / strcasecmpExpr.Eval — so they share the §3.1-honest coerceStringPartition (string-coercible
+// success / non-coercible 16007 error, NO null region), the same cover $substr* uses. The $strcasecmp
+// second-operand / comparison-value space is a regions-⊥-agreement run (TestDiffStringCaseAgreement).
 var stringCaseAtoms = []string{"$toLower", "$toUpper", "$strcasecmp"}
 
-// stringCasePartition is the input-space partition for the coercing string-case operators: one byteExact
-// "string-coercible" region.
-func stringCasePartition() surface.Partition {
-	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("string-coercible", anyTypeKinds, surface.CompareByteExact),
-	}}
-}
-
-// StringCasePartitions maps each string-case atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
+// StringCasePartitions maps each string-case atom to the shared coerceToString cover — the spine source from
+// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func StringCasePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringCaseAtoms))
 	for _, n := range stringCaseAtoms {
-		m[n] = stringCasePartition()
+		m[n] = coerceStringPartition()
 	}
 	return m
 }
@@ -738,7 +731,7 @@ func RoundTruncPartitions() map[string]surface.Partition {
 }
 
 // stringByteExactAtoms are the COERCING substring operators ($substrBytes/$substr/$substrCP) — a §3.1-honest
-// VALUE-LEVEL two-region cover (substrPartition), NO null region. Derisked from the prod impl (internal/expr/
+// VALUE-LEVEL two-region cover (coerceStringPartition), NO null region. Derisked from the prod impl (internal/expr/
 // string.go coerceToString): the input is COERCED to a string, so a string / number / NULLISH operand all
 // succeed (a number → its decimal form, null/missing → "" — a SUCCESS, not null), while a bool/array/object/etc.
 // rejects (16007). The boundary is value-level (a ClassifierToken stringCoercible, not a KindSet — a Date is
@@ -750,12 +743,15 @@ func RoundTruncPartitions() map[string]surface.Partition {
 // regions-⊥-agreement run (TestDiffSubstrAgreement).
 var stringByteExactAtoms = []string{"$substrBytes", "$substr", "$substrCP"}
 
-// substrPartition is the per-outcome cover for the coercing substring operators: byteExact on a string-coercible
-// operand (a string / number / nullish → the substring of the coerced string) and an eval error (16007) on a
-// non-coercible, non-date operand. There is NO null region — a nullish operand coerces to "" (a success). The two
-// regions are disjoint by construction (stringCoercible | non-coercible-non-date); Date/Timestamp are in neither
-// (loud-unimplemented, excluded from the corpus).
-func substrPartition() surface.Partition {
+// coerceStringPartition is the §3.1-honest per-outcome cover SHARED by every coerceToString operator — the
+// coercing substring ops ($substrBytes/$substr/$substrCP) AND the string-case ops ($toLower/$toUpper/$strcasecmp):
+// byteExact on a string-coercible operand (a string / number / nullish → the coerced-string result) and an eval
+// error (16007) on a non-coercible, non-date operand. There is NO null region — a nullish operand coerces to ""
+// (a success). The two regions are disjoint by construction (stringCoercible | non-coercible-non-date);
+// Date/Timestamp are in neither (loud-unimplemented 115, excluded from every coerceToString corpus). The success
+// strength is byteExact for all six ops — the result is the coerced string (substring / ASCII-folded) or, for
+// $strcasecmp, the -1/0/1 comparison int.
+func coerceStringPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprClassifierParityRegion("string-coercible", "stringCoercible", surface.CompareByteExact),
 		exprClassifierErrorRegion("non-coercible error", "nonStringCoercible"),
@@ -766,7 +762,7 @@ func substrPartition() surface.Partition {
 func StringByteExactPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringByteExactAtoms))
 	for _, n := range stringByteExactAtoms {
-		m[n] = substrPartition()
+		m[n] = coerceStringPartition()
 	}
 	return m
 }

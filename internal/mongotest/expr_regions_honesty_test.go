@@ -161,6 +161,11 @@ func singleOperandRuns() []singleOperandRun {
 		// non-coercible non-date operand → 16007. Date/Timestamp are excluded (loud-unimplemented 115).
 		{family: "string", label: "string-coercible", atom: "$substrBytes", region: "string-coercible", operand: genStringCoercibleV},
 		{family: "string", label: "non-coercible error", atom: "$substrBytes", region: "non-coercible error", operand: genNonStringCoercibleV},
+		// string-case ($toLower/$toUpper/$strcasecmp): the SAME coerceToString cover as $substr*, but the success
+		// source draws the full coercible set (incl. double/decimal — proven byteExact by the prior lumped corpus,
+		// unlike $substr*'s conservatively int-only source). nullish folds into success (→ ""), so no null region.
+		{family: "stringCase", label: "string-coercible", atom: "$toLower", region: "string-coercible", operand: genStringCaseCoercibleV},
+		{family: "stringCase", label: "non-coercible error", atom: "$toLower", region: "non-coercible error", operand: genNonStringCoercibleV},
 		// object operators: the document-input ops disagree on nullish — $mergeObjects folds nullish into success
 		// (a lone nullish → {}), $objectToArray returns null. Success is the value-level isObject (compared
 		// logicalOrdered). $arrayToObject's success is the value-level validPairArray (mirrors arrayToObjectPair).

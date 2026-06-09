@@ -358,10 +358,10 @@ func genCaseFieldV(t *rapid.T) value.Value {
 	}
 }
 
-// The string-case family ($toLower/$toUpper/$strcasecmp) is driven per region from the spine by
-// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "string-coercible" region.
-// genCaseFieldV / genStrOperand are its bound corpus + operand generators (genStringCaseDoc /
-// genStringCaseSpec in expr_stringcase_regions_diff_test.go build the doc + $project spec from them).
+// The string-case family ($toLower/$toUpper/$strcasecmp) is driven per region from the spine by TestDiffRegions
+// (docs/design/surface.md §11.5): the honest coerceToString cover (string-coercible success / non-coercible
+// error). genCaseFieldV / genStrOperand feed the agreement run (genStringCaseDoc / genStringCaseSpec in
+// expr_stringcase_regions_diff_test.go build its doc + $project spec — the $strcasecmp two-operand space).
 
 // genSubstrStr draws the substring input field: ASCII / multibyte strings (so byte indices can split a
 // UTF-8 character — 28656/28657 — while code-point indices do not), a number (coerced to its string),
