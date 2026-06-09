@@ -316,6 +316,19 @@ framing assumed — looking closely, each non-math family carries real structure
   `dateToStringKinds` + `genDateToStringOperand` (and its file) were deleted. **Remaining date families**:
   `$dateFromParts` (a part-document constructor — `lumpedKinds`' last user; not a single-operand shape, may surface
   a real design question), `$dateFromString` (loud-unimplemented 115 — likely vacuous/agreement-only, not a region).
+- **`dateFromParts` ($dateFromParts) — LANDED** (`test(mongotest): split the dateFromParts family into honest
+  per-outcome regions`): the 20th enforced family, the LAST lumped one — **`lumpedKinds` is now fully retired**
+  (the §3.1-DISHONEST lumped-success mechanism is gone). The flagged design question (region vs agreement-only)
+  RESOLVED via derisk to **region-able**: `$dateFromParts` is a part-document constructor whose multi-part joint /
+  order-dependent / iso-vs-natural-mixing behaviour is the `$zip` case (agreement, per §6), but it collapses to a
+  SINGLE proxy part (`{year: $a}`, others defaulted) whose VALUE-LEVEL Domain is a clean region — a `validYear`
+  (an integer in [1,9999] per `value.Integral64`) → byteExact `Date(year,1,1)`, nullish → null, an `invalidYear`
+  (non-integral or out-of-range, non-nullish) → the 40515/40523 error. The new `isValidYear`/`invalidYear` closures
+  faithfully mirror `evalDatePart` + the `[1,9999]` check (the `$range` value-level precedent). The multi-part / iso
+  / month-day-hour / tz / mixing / unknown-field space → `TestDiffDateFromPartsAgreement` (old gens moved verbatim).
+  byteExact carries no overflow (year ≤ 9999). **The date cluster is complete** (`$dateFromString` stays
+  loud-unimplemented 115, `docs/issues/datefromstring.md` — not a region). Remaining: `$substr*` (coercing), `typeOp`
+  $binarySize/$bsonSize, object families, structural-arity slice.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
