@@ -217,8 +217,18 @@ framing assumed — looking closely, each non-math family carries real structure
   logicalOrdered (an accessed/contained element may be a document). Single-operand $a (the $arrayElemAt index / $in
   search value held valid); the positional/variadic/arity space → `TestDiffArrayAccessor/SetAgreement` (§6).
   $map/$filter keep `mapFilterPartition` + the shared `genArrayAccessorDoc`. **Remaining array families**: $reduce,
-  $map/$filter, $sortArray, $zip, setOps (the still-lumped array-VALUED families on `lumpedArrayPartition`/
+  $map/$filter, $sortArray, $zip (the still-lumped array-VALUED families on `lumpedArrayPartition`/
   `mapFilterPartition`/`reducePartition`).
+- **`setOp` ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) — LANDED** (`test(mongotest):
+  split the setOp family into honest per-outcome regions`): the $concat/$strLen asymmetry with isArray, the 12th
+  enforced family. Derisked from `internal/expr/set.go`: NULL-PROPAGATING ($setUnion/$setIntersection/
+  $setDifference: array→byteExact set / nullish→null / non-array→error, reuses `arrayOpPartition`) and
+  NULL-ERRORING ($setEquals/$setIsSubset: array→byteExact bool / ANY non-array incl nullish→error,
+  `setStrictPartition`, no null region). Single-operand $a (other operand a valid const array); variadic space →
+  `TestDiffSetOpAgreement` (§6). $sortArray/$zip remain on `lumpedArrayPartition`. **Derisk findings for the
+  remaining array-valued families** (all null-PROPAGATING — array/null/non-array-error, ready for the proven
+  pattern): $map/$filter/$reduce (mapfilter.go: nullish input→null), $sortArray (sortarray.go: →null), $zip
+  (zip.go: →null, but variadic inputs-of-arrays + options — its operand shape is unusual, derisk the spec form).
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
