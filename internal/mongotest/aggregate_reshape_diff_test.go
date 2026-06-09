@@ -327,9 +327,9 @@ func genMapFilterSpec(t *rapid.T) bson.D {
 	return bD(bE("r", bD(bE("$filter", inner))))
 }
 
-// $map/$filter are driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5): the single logicalOrdered "array" region. genArrayAccessorDoc / genMapFilterSpec are its bound
-// corpus + spec generators (reused directly by the region driver in expr_mapfilter_regions_diff_test.go).
+// genArrayAccessorDoc / genMapFilterSpec feed the regions-⊥-agreement run TestDiffMapFilterAgreement
+// (expr_mapfilter_regions_diff_test.go) — the element-transform / 'as' / limit / arg-shape parse space the honest
+// per-outcome $map/$filter region runs (driven by TestDiffRegions) hold at the identity transform.
 
 // --- $concatArrays / $in / $anyElementTrue / $allElementsTrue differential ---
 

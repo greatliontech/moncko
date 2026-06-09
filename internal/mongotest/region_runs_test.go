@@ -119,11 +119,16 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $map/$filter: null-propagating array-loop — array → logicalOrdered success (held identity
+			// transform), nullish → null, non-array → argument error. The element transform ('in'/'cond') and
+			// arg-shape parse space is a regions-⊥-agreement run (TestDiffMapFilterAgreement).
 			name:     "mapFilter",
 			parts:    catalogue.MapFilterPartitions(),
-			coverage: genMapFilterOperand,
+			coverage: genArrayOpOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$map", region: "array", ops: mapFilterExprOps},
+				{label: "mf array", atom: "$map", region: "array", ops: mapFilterExprOps},
+				{label: "mf null", atom: "$map", region: "null", ops: mapFilterExprOps},
+				{label: "mf error", atom: "$map", region: "non-array error", ops: mapFilterExprOps},
 			},
 		},
 		{

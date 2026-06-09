@@ -100,6 +100,11 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "setOp", label: "set error", atom: "$setUnion", region: "non-array error", operand: genNonArrayV},
 		{family: "setOp", label: "set strict array", atom: "$setEquals", region: "array", operand: genArrayV},
 		{family: "setOp", label: "set strict error", atom: "$setEquals", region: "non-array error", operand: genNonArrayInclNullishV},
+		// mapFilter ($map/$filter): null-propagating array-loop — array → logicalOrdered result, nullish → null,
+		// non-array → argument error.
+		{family: "mapFilter", label: "mf array", atom: "$map", region: "array", operand: genArrayV},
+		{family: "mapFilter", label: "mf null", atom: "$map", region: "null", operand: genStrNullishV},
+		{family: "mapFilter", label: "mf error", atom: "$map", region: "non-array error", operand: genNonArrayV},
 	}
 }
 

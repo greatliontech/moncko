@@ -571,23 +571,19 @@ func ReducePartitions() map[string]surface.Partition {
 // logicalOrdered, not byteExact.
 var mapFilterKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
 
-// mapFilterAtoms are the array loop operators — each a single logicalOrdered "array" region.
+// mapFilterAtoms are the array-loop operators ($map transforms each element, $filter keeps the matching ones) —
+// §3.1-honest per-outcome covers. Derisked from the prod impl (internal/expr/mapfilter.go): both NULL-PROPAGATE
+// (an array input → the logicalOrdered result, a nullish input → null, a non-array → an argument error), so they
+// share the arrayLogicalNullPropPartition (the logicalOrdered isArray / null / non-array shape). The element
+// transform ('in'/'cond') and the arg-shape parse errors are a regions-⊥-agreement run (domain-algebra.md §6).
 var mapFilterAtoms = []string{"$map", "$filter"}
 
-// mapFilterPartition is the input-space partition for $map/$filter: one logicalOrdered "array" region.
-func mapFilterPartition() surface.Partition {
-	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("array", mapFilterKinds, surface.CompareLogicalOrdered),
-	}}
-}
-
-// MapFilterPartitions maps each $map/$filter atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
-// partition meta-tests (docs/design/surface.md §3.1, §11.5).
+// MapFilterPartitions maps each $map/$filter atom to the shared logicalOrdered array null-propagating partition
+// (arrayLogicalNullPropPartition; §3.1, §11.5).
 func MapFilterPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(mapFilterAtoms))
 	for _, n := range mapFilterAtoms {
-		m[n] = mapFilterPartition()
+		m[n] = arrayLogicalNullPropPartition()
 	}
 	return m
 }
