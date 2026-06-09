@@ -2590,6 +2590,17 @@ func (s *removableSum) avgValue(removable bool) value.Value {
 		return value.Null{}
 	}
 	sum := s.sumValue(removable)
+	// The NON-removable executor (a left-unbounded window) divides the non-decimal DoubleDoubleSummation's
+	// getDouble (= _sum) by the count — mongod's AccumulatorAvg::getValue — NOT the getLong-narrowed integer
+	// that the removable WindowFunctionAvg path (RemovableSum::getValue) produces. They differ when the
+	// compensation addend would round the integer across a boundary (e.g. a left-unbounded $avg of
+	// {int64Max, int64Min}: _sum=0/_addend=-1, so getLong → -1 but getDouble → 0, giving 0/2 = 0 not -0.5).
+	if !removable {
+		switch sum.(type) {
+		case value.Int32, value.Int64:
+			return value.Double(s.dd.GetDouble() / float64(s.count))
+		}
+	}
 	switch x := sum.(type) {
 	case value.Int32:
 		return value.Double(float64(int32(x)) / float64(s.count))
