@@ -1690,9 +1690,11 @@ var d2sSpecifiers = []string{"%Y", "%G", "%m", "%d", "%H", "%M", "%S", "%L", "%j
 var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_Howe", "Asia/Kathmandu",
 	"GMT", "Etc/UTC", "+00", "+05:30", "-08:00", nil, int32(5), "Bogus/Z", "$tz"}
 
-// $dateToString is driven per region from the spine by TestDiffRegions (docs/design/surface.md
-// §11.5): the byteExact "date" region (dateToStringKinds {nullish,other}). d2sSpecifiers / d2sZones above are
-// its bound format-piece + zone corpora.
+// $dateToString's DATE operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest date / null / non-date-error cover (the isDateCoercible shape, region runs holding a
+// non-year format). d2sSpecifiers / d2sZones above are the format-piece + zone corpora for the orthogonal format
+// (incl. %Y / 18537) / onNull / timezone space — the agreement run TestDiffDateToStringAgreement (genDateToString
+// Doc / genDateToStringSpec in expr_datetostring_regions_diff_test.go).
 
 // convStrings is the curated string corpus for string→number/objectId cells (well-behaved numbers,
 // signs, scientific, inf/nan, hex 0x/0X, 24-hex ObjectIDs, underflow/overflow, and garbage).

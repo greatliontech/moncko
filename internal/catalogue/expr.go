@@ -923,19 +923,22 @@ func DateFromPartsPartitions() map[string]surface.Partition {
 	return m
 }
 
-// dateToStringKinds are the operand kinds $dateToString claims: a date-coercible value or a non-date "other"
-// (the OperandOther arm — the date success and the 16006/18537 error both ride free), and nullish (→ the
-// onNull value, or null). The corpus emits no numeric date operand — claim what is proven.
-var dateToStringKinds = []surface.OperandKind{surface.OperandNullish, surface.OperandOther}
-
-// dateToStringAtoms is $dateToString — a single byteExact "date" region (dateToStringKinds): a date input
-// renders to the format string, a nullish input yields the onNull value, a non-date rejects, and the format /
-// timezone / range errors ride free through the outcome-aware compareResults.
+// dateToStringAtoms is $dateToString — a §3.1-honest per-outcome cover, the isDateCoercible shape shared with
+// dateExtract/dateValue. Derisked from the prod impl (internal/expr/datestr.go): a date-coercible operand renders
+// to the format string (byteExact), a nullish operand short-circuits (to null when 'onNull' is absent), and a
+// non-date operand rejects (CodeConvertToDate, 16006). The region runs hold 'format' at a NON-YEAR format
+// ("%H:%M:%S.%L") and OMIT 'onNull'/'timezone' so the date operand alone drives the outcome: a non-year format
+// renders EVERY date-coercible operand (only %Y/%G can exceed the [0,9999] pad bound → 18537), so the success
+// Domain is the full isDateCoercible. The format (incl. %Y and its 18537 out-of-range error) / onNull / timezone
+// space is a regions-⊥-agreement run (TestDiffDateToStringAgreement) — an operand×format interaction, not the
+// operand Domain.
 var dateToStringAtoms = []string{"$dateToString"}
 
 func dateToStringPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("date", dateToStringKinds, surface.CompareByteExact),
+		exprClassifierParityRegion("date", "isDateCoercible", surface.CompareByteExact),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-date error", "nonDateCoercible"),
 	}}
 }
 

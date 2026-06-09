@@ -352,11 +352,17 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $dateToString: one honest three-region cover (a date-coercible operand → byteExact rendered string,
+			// nullish → null, a non-date → 16006), the isDateCoercible shape. The 'format' is held at a non-year
+			// format and 'onNull'/'timezone' omitted so the date operand alone drives the outcome; the format (incl.
+			// %Y / 18537) / onNull / timezone space is a separate agreement run (TestDiffDateToStringAgreement).
 			name:     "dateToString",
 			parts:    catalogue.DateToStringPartitions(),
-			coverage: genDateToStringOperand,
+			coverage: genDateExtractOperand,
 			runs: []regionRunMeta{
-				{label: "date", atom: "$dateToString", region: "date", ops: []string{"$dateToString"}},
+				{label: "date success", atom: "$dateToString", region: "date", ops: []string{"$dateToString"}},
+				{label: "date null", atom: "$dateToString", region: "null", ops: []string{"$dateToString"}},
+				{label: "date error", atom: "$dateToString", region: "non-date error", ops: []string{"$dateToString"}},
 			},
 		},
 		// convert/$toUUID are coupled families (differential-core.md §6 class ii): the corpus value and the

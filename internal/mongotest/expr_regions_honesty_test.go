@@ -135,6 +135,12 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "dateValue", label: "date success", atom: "$dateToParts", region: "date", operand: genDateValueDateV},
 		{family: "dateValue", label: "date null", atom: "$dateToParts", region: "null", operand: genStrNullishV},
 		{family: "dateValue", label: "date error", atom: "$dateToParts", region: "non-date error", operand: genNonDateV},
+		// dateToString: the same isDateCoercible shape, REUSING the dateExtract full-range sources (this test asserts
+		// only ⊆ Domain; the held non-year format's byteExact-safety on the full range is conformance-verified — it
+		// extracts only in-range components, no %Y pad / no arithmetic). onNull/timezone omitted so $a drives.
+		{family: "dateToString", label: "date success", atom: "$dateToString", region: "date", operand: genDateCoercibleV},
+		{family: "dateToString", label: "date null", atom: "$dateToString", region: "null", operand: genStrNullishV},
+		{family: "dateToString", label: "date error", atom: "$dateToString", region: "non-date error", operand: genNonDateV},
 	}
 }
 
