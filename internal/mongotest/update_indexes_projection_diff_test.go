@@ -1379,12 +1379,6 @@ var dateTZGood = []string{
 }
 var dateTZBad = []string{"America/Bogus", "Foo/Bar", "+5", "+5:30", "05:30", "GMT+5", "Z", "", "Local", "utc"}
 
-// dateTZ1990 / dateTZ2200 bound the curated date window for named-zone tz tests (millis).
-const (
-	dateTZ1990 = int64(631152000000)
-	dateTZ2200 = int64(7258118400000)
-)
-
 // genDateTZFieldV draws the doc 'tz' field for the dynamic ($tz) timezone path: a good id, a bad id
 // (40485 at eval), a non-string (40533 at eval), null (→ null), or missing (→ null).
 func genDateTZFieldV(t *rapid.T) value.Value {

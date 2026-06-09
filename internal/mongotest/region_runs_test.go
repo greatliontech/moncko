@@ -312,10 +312,11 @@ func regionFamilies() []regionFamilySpec {
 		{
 			// The coercing substring operators ($substrBytes/$substr/$substrCP): one honest VALUE-LEVEL two-region
 			// cover (coerceStringPartition, shared with the string-case ops) — a string-coercible operand (a string /
-			// number / nullish, since nullish → ""
-			// is a SUCCESS, NO null region) → the byteExact substring, a non-coercible non-date operand → the 16007
-			// error. Date/Timestamp are excluded (loud-unimplemented 115). The index/length args are held valid; their
-			// arg-shape / range / UTF-8-split error space is a separate agreement run (TestDiffSubstrAgreement).
+			// number / nullish / in-range-year Date, since nullish → "" and a Date → the UTC ISO string are SUCCESSes,
+			// NO null region) → the byteExact substring, a non-coercible non-date operand → the 16007 error. A Timestamp
+			// (loud-115) and an out-of-range-year Date (18537) are excluded — in neither region. The index/length args
+			// are held valid; their arg-shape / range / UTF-8-split error space is a separate agreement run
+			// (TestDiffSubstrAgreement).
 			name:     "string",
 			parts:    catalogue.StringByteExactPartitions(),
 			coverage: genSubstrOperand,

@@ -1,6 +1,8 @@
 package mongotest
 
 import (
+	"time"
+
 	"github.com/greatliontech/moncko/internal/value"
 	"pgregory.net/rapid"
 )
@@ -10,23 +12,31 @@ import (
 var substrExprOps = []string{"$substrBytes", "$substr", "$substrCP"}
 
 // isStringCoercibleVal reports whether coerceToString SUCCEEDS on a value — string/symbol/code, a number
-// (int/long/double/decimal), or a nullish (null/missing/undefined → ""). The value-level classifier the "string-
-// coercible" success region's Domain (ClassifierToken "stringCoercible") is built on. A FAITHFUL mirror of
-// internal/expr/string.go coerceToString's nil-error cases (domain-algebra.md §0).
+// (int/long/double/decimal), a nullish (null/missing/undefined → ""), or a Date whose year is in [0,9999]
+// (→ the UTC ISO string). The value-level classifier the "string-coercible" success region's Domain
+// (ClassifierToken "stringCoercible") is built on. A FAITHFUL mirror of internal/expr/string.go coerceToString's
+// nil-error cases (domain-algebra.md §0): a Date with year ∉ [0,9999] surfaces formatDate's 18537 range error,
+// so it is NOT coercible-success; a Timestamp loud-fails 115 (deferred ctime/local-tz form).
 func isStringCoercibleVal(v value.Value) bool {
-	switch v.(type) {
+	switch x := v.(type) {
 	case value.Str, value.Symbol, value.JavaScript,
 		value.Int32, value.Int64, value.Double, value.Decimal,
 		value.Null, value.Missing, value.Undefined:
 		return true
+	case value.Datetime:
+		y := time.UnixMilli(int64(x)).UTC().Year()
+		return y >= 0 && y <= 9999
 	default:
 		return false
 	}
 }
 
-// isDateOrTimestampVal reports whether a value is a Datetime or Timestamp — the kinds coerceToString loud-fails
-// (Unimplemented 115) in moncko though mongod coerces them. They are EXCLUDED from both $substr* regions (a
-// deliberate divergence), so the error closure "nonStringCoercible" subtracts them.
+// isDateOrTimestampVal reports whether a value is a Datetime or Timestamp — the kinds the coerceToString 16007
+// error region must EXCLUDE. After the Date lift an IN-RANGE-year Date is a string-coercible SUCCESS
+// (isStringCoercibleVal → the success region); this set keeps OUT of the 16007 region the two operands that do
+// NOT 16007: a Timestamp (loud-115 in moncko — mongod's ctime/local-tz toStringPretty is deferred) and an
+// out-of-range-year Date (18537, formatDate's range error, not 16007). The error closure "nonStringCoercible"
+// subtracts this set; an in-range Date is already removed from it by isStringCoercibleVal.
 func isDateOrTimestampVal(v value.Value) bool {
 	switch v.(type) {
 	case value.Datetime, value.Timestamp:
@@ -40,14 +50,16 @@ func isDateOrTimestampVal(v value.Value) bool {
 // the generator⊆Domain honesty meta-test (domain-algebra.md §5).
 
 // genStringCoercibleV draws the "string-coercible" success region operand — a string, an int32/int64, a DOUBLE
-// (%g, incl. NaN/Inf/-0 via genFloat), a DECIMAL (canonical Decimal128 string), or a nullish (null/missing → "").
-// The FULL coercible set: coerceToString is byteExact on every coercible kind — the string-case ops share
-// coerceStringPartition and proved double (incl. NaN/Inf) and decimal (incl. NaN/Inf/-0/high-precision) byteExact
-// at conformance @1000, and $substr*'s success holds index 0 / length 1000 (the whole coerced string), so the
-// substring equals the coerced string the string-case ops prove. Date/Timestamp are excluded (loud-unimplemented
-// 115). A nullish operand is a SUCCESS here ("") — there is no null region.
+// (%g, incl. NaN/Inf/-0 via genFloat), a DECIMAL (canonical Decimal128 string), a nullish (null/missing → ""),
+// or a Date (→ the UTC ISO string). The FULL coercible set: coerceToString is byteExact on every coercible kind —
+// the string-case ops share coerceStringPartition and proved double (incl. NaN/Inf) and decimal (incl. NaN/Inf/
+// -0/high-precision) byteExact at conformance @1000, and $substr*'s success holds index 0 / length 1000 (the
+// whole coerced string), so the substring equals the coerced string the string-case ops prove. The Date is bound
+// to [dateTZ1990,dateTZ2200] — well inside year [0,9999], the byte-exact UTC range the date→string families prove
+// ($dateToString/$convert); an out-of-range-year Date (18537) and a Timestamp (loud-115) are NOT drawn (they are
+// in neither region — see isDateOrTimestampVal). A nullish operand is a SUCCESS here ("") — there is no null region.
 func genStringCoercibleV(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 6).Draw(t, "scv") {
+	switch rapid.IntRange(0, 7).Draw(t, "scv") {
 	case 0:
 		return value.Str(rapid.SampledFrom([]string{"", "a", "abcdef", "héllo", "日本語AB"}).Draw(t, "scs"))
 	case 1:
@@ -60,13 +72,16 @@ func genStringCoercibleV(t *rapid.T) value.Value {
 		return value.Double(genFloat(t)) // random double incl. NaN/Inf/-0 → %g coercion
 	case 5:
 		return rapid.SampledFrom(decimalSamples).Draw(t, "scdec")
-	default:
+	case 6:
 		return genStrNullishV(t) // null/missing → "" (a SUCCESS, no null region)
+	default:
+		return value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "scdate")) // → UTC ISO string
 	}
 }
 
 // genNonStringCoercibleV draws the "non-coercible error" region operand — a non-coercible, non-date value
-// (bool/array/document → 16007). Date/Timestamp are deliberately NOT drawn (they loud-fail 115, not 16007).
+// (bool/array/document → 16007). Dates/Timestamps are deliberately NOT drawn — none is a 16007: an in-range Date
+// is a success, an out-of-range-year Date is 18537, and a Timestamp is loud-115.
 func genNonStringCoercibleV(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 2).Draw(t, "nsc") {
 	case 0:

@@ -9,6 +9,14 @@ import (
 	"pgregory.net/rapid"
 )
 
+// dateTZ1990 / dateTZ2200 bound the byte-exact UTC date window (millis) shared across the date tests: the
+// curated named-zone tz window AND the string-coercible Date source (genStringCoercibleV) — well inside year
+// [0,9999], the range $dateToString/$convert prove the "%Y-…-%LZ" render byte-exact. Hermetic (both builds).
+const (
+	dateTZ1990 = int64(631152000000)
+	dateTZ2200 = int64(7258118400000)
+)
+
 // regionPred returns the test-side predicate for a region's Domain — the closure form of "which inputs this
 // region claims" (docs/design/domain-algebra.md). A KindSet claims a (non-empty) tuple iff every arg's kind is
 // in the set (the single/symmetric-operand form; for a 1-tuple it is that operand's kind). A ClassifierToken's
@@ -172,8 +180,9 @@ func classifierPred(token string) func([]value.Value) bool {
 		// (→ ""). NO null region (nullish coerces to "" success). Mirrors coerceToString's nil-error cases.
 		return func(args []value.Value) bool { return len(args) == 1 && isStringCoercibleVal(args[0]) }
 	case "nonStringCoercible":
-		// $substr*'s error region: a NON-coercible, NON-date operand (bool/array/object/… → 16007). Date/Timestamp
-		// are excluded — they loud-fail (115) in moncko though mongod coerces them, so they are in neither region.
+		// $substr*'s error region: a NON-coercible, NON-date operand (bool/array/object/… → 16007). An in-range
+		// Date is now a string-coercible success (excluded by isStringCoercibleVal); a Timestamp (loud-115) and an
+		// out-of-range-year Date (18537, not 16007) are excluded by isDateOrTimestampVal — so neither is in this region.
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isStringCoercibleVal(args[0]) && !isDateOrTimestampVal(args[0])
 		}

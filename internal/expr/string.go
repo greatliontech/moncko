@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
@@ -119,9 +120,11 @@ func parseStrLen(op string, cp bool, code mongoerr.Code) func(bson.RawValue, *pa
 
 // coerceToString mirrors Value::coerceToString (value.cpp): string/symbol/code → the raw string;
 // int/long → base-10; double → C printf %g (default precision 6, lossy — matching str::stream<<double,
-// builder.h SBNUM "%g"); decimal → its canonical Decimal128 string; null/missing/undefined → "". Any
-// other type errors 16007. Date and Timestamp DO coerce in mongod (ISO / pretty), but that formatting is
-// part of the date subsystem and is loud-unimplemented here until it lands (never a silent wrong string).
+// builder.h SBNUM "%g"); decimal → its canonical Decimal128 string; null/missing/undefined → "". A Date
+// renders as the UTC ISO string (kIsoFormatStringZ "%Y-%m-%dT%H:%M:%S.%LZ") — the SAME date→string output
+// $convert/$toString use (convert.go's {Date,String} entry is the identical formatDate call). A Timestamp
+// coerces via mongod's ctime/local-tz Timestamp::toStringPretty, which stays loud-unimplemented (see the
+// Timestamp case). Any other type errors 16007.
 func coerceToString(v value.Value) (string, error) {
 	switch x := v.(type) {
 	case value.Str:
@@ -140,8 +143,21 @@ func coerceToString(v value.Value) (string, error) {
 		return x.String(), nil
 	case value.Null, value.Missing, value.Undefined:
 		return "", nil
-	case value.Datetime, value.Timestamp:
-		return "", mongoerr.Unimplemented("coercing a date/timestamp to string (rides with the date subsystem)")
+	case value.Datetime:
+		// value.cpp Value::coerceToString's Date case → utcZone().formatDate(kIsoFormatStringZ); reuse the
+		// identical UTC-ISO render $convert/$toString(Date) use. A year ∉ [0,9999] surfaces formatDate's 18537
+		// range error, exactly as $toString(Date) does — never a silent wrong string.
+		s, err := formatDate("%Y-%m-%dT%H:%M:%S.%LZ", int64(x), time.UTC)
+		if err != nil {
+			return "", err
+		}
+		return string(s.(value.Str)), nil
+	case value.Timestamp:
+		// Timestamp::toStringPretty → time_t_to_String_short(secs):increment renders a year-dropped
+		// "%b %e %H:%M:%S" in the server's LOCAL timezone (ctime_r/localtime). That output is environment-
+		// coupled (server TZ) and outside moncko's UTC date subsystem, so it stays loud-unimplemented
+		// (deferred) rather than a silent wrong string.
+		return "", mongoerr.Unimplemented("coercing a timestamp to string (ctime/local-tz toStringPretty, deferred)")
 	default:
 		return "", mongoerr.Newf(mongoerr.CodeCoerceToStringType, "can't convert from BSON type %s to String", typeName(v))
 	}

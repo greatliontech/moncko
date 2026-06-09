@@ -19,10 +19,11 @@ var stringCaseExprOps = []string{"$toLower", "$toUpper", "$strcasecmp"}
 // lumped stringCase corpus (genCaseFieldV) green at @1000; Decimal128 (incl. NaN/Inf/-0/high-precision, which the
 // prior corpus's simple-finite decimals did NOT cover) coerces via the shared BID canonical-string algorithm —
 // moncko's driver Decimal128.String ports mongod's Decimal128::toString (same canonical form; the non-finite
-// branch is the literal "NaN"/"Infinity"/"-Infinity") — and is validated byteExact at @1000 here. The closure
+// branch is the literal "NaN"/"Infinity"/"-Infinity") — and is validated byteExact at @1000 here. A Date (year
+// in [0,9999]) → the UTC ISO string, bound to [dateTZ1990,dateTZ2200] (the proven byte-exact range). The closure
 // (stringCoercible = isStringCoercibleVal) admits all of these, so the source stays in-Domain.
 func genStringCaseCoercibleV(t *rapid.T) value.Value {
-	switch rapid.IntRange(0, 6).Draw(t, "scc") {
+	switch rapid.IntRange(0, 7).Draw(t, "scc") {
 	case 0:
 		return value.Str(rapid.SampledFrom([]string{"", "a", "ABC", "Héllo", "NAÏVE", "Mixed123", "日本ABC", "  Trim  ", "z9"}).Draw(t, "sccs"))
 	case 1:
@@ -35,8 +36,10 @@ func genStringCaseCoercibleV(t *rapid.T) value.Value {
 		return value.Double(genFloat(t)) // random double (incl. NaN/Inf/-0) → stress %g coercion
 	case 5:
 		return rapid.SampledFrom(decimalSamples).Draw(t, "sccdec")
-	default:
+	case 6:
 		return genStrNullishV(t) // null/missing → "" (a SUCCESS — there is no null region)
+	default:
+		return value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "sccdate")) // → UTC ISO string
 	}
 }
 

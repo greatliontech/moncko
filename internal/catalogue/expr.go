@@ -732,26 +732,29 @@ func RoundTruncPartitions() map[string]surface.Partition {
 
 // stringByteExactAtoms are the COERCING substring operators ($substrBytes/$substr/$substrCP) — a §3.1-honest
 // VALUE-LEVEL two-region cover (coerceStringPartition), NO null region. Derisked from the prod impl (internal/expr/
-// string.go coerceToString): the input is COERCED to a string, so a string / number / NULLISH operand all
-// succeed (a number → its decimal form, null/missing → "" — a SUCCESS, not null), while a bool/array/object/etc.
-// rejects (16007). The boundary is value-level (a ClassifierToken stringCoercible, not a KindSet — a Date is
-// OperandOther yet neither succeeds nor 16007-errors). Date/Timestamp are EXCLUDED from the corpus: mongod
-// coerces them (ISO/pretty) but moncko loud-fails (Unimplemented 115, never a silent wrong string), a deliberate
-// divergence, so they belong to neither region. The success generator exercises the FULL coercible set —
-// string / int / long / double (%g, incl. NaN/Inf) / decimal (canonical Decimal128) / nullish — the coercion
-// proven byteExact (the string-case ops share this cover and exercise the same set @1000; $substr*'s held
-// index 0 / length 1000 captures the whole coerced string). The index/length arg-shape / range / UTF-8-split
-// error space is a regions-⊥-agreement run (TestDiffSubstrAgreement).
+// string.go coerceToString): the input is COERCED to a string, so a string / number / NULLISH / in-range-year Date
+// operand all succeed (a number → its decimal form, null/missing → "" — a SUCCESS, not null; a Date → the UTC ISO
+// string), while a bool/array/object/etc. rejects (16007). The boundary is value-level (a ClassifierToken
+// stringCoercible, not a KindSet — a Date is OperandOther yet success-or-18537 by its year). Excluded from the
+// corpus, in neither region: a Timestamp (mongod's ctime/local-tz toStringPretty is deferred; moncko loud-fails
+// 115) and an out-of-range-year Date (formatDate's 18537 range error — proven byteExact in $dateToString/$convert,
+// propagated by the same generic coerceToString-error path the 16007 region exercises). The success generator
+// exercises the FULL coercible set — string / int / long / double (%g, incl. NaN/Inf) / decimal (canonical
+// Decimal128) / nullish / Date (UTC ISO) — the coercion proven byteExact (the string-case ops share this cover and
+// exercise the same set @1000; $substr*'s held index 0 / length 1000 captures the whole coerced string). The
+// index/length arg-shape / range / UTF-8-split error space is a regions-⊥-agreement run (TestDiffSubstrAgreement).
 var stringByteExactAtoms = []string{"$substrBytes", "$substr", "$substrCP"}
 
 // coerceStringPartition is the §3.1-honest per-outcome cover SHARED by every coerceToString operator — the
 // coercing substring ops ($substrBytes/$substr/$substrCP) AND the string-case ops ($toLower/$toUpper/$strcasecmp):
-// byteExact on a string-coercible operand (a string / number / nullish → the coerced-string result) and an eval
-// error (16007) on a non-coercible, non-date operand. There is NO null region — a nullish operand coerces to ""
-// (a success). The two regions are disjoint by construction (stringCoercible | non-coercible-non-date);
-// Date/Timestamp are in neither (loud-unimplemented 115, excluded from every coerceToString corpus). The success
-// strength is byteExact for all six ops — the result is the coerced string (substring / ASCII-folded) or, for
-// $strcasecmp, the -1/0/1 comparison int.
+// byteExact on a string-coercible operand (a string / number / nullish / in-range-year Date → the coerced-string
+// result) and an eval error (16007) on a non-coercible, non-date operand. There is NO null region — a nullish
+// operand coerces to "" (a success). The two regions are disjoint by construction (stringCoercible | non-coercible-
+// non-date). In neither region (excluded from every coerceToString corpus): a Timestamp (loud-unimplemented 115 —
+// mongod's ctime/local-tz toStringPretty is deferred) and an out-of-range-year Date (18537, formatDate's range
+// error — proven byteExact in $dateToString/$convert, propagated by the same generic coerceToString-error path the
+// 16007 region exercises). The success strength is byteExact for all six ops — the result is the coerced string
+// (substring / ASCII-folded) or, for $strcasecmp, the -1/0/1 comparison int.
 func coerceStringPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
 		exprClassifierParityRegion("string-coercible", "stringCoercible", surface.CompareByteExact),
