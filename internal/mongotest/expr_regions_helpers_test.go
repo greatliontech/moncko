@@ -142,6 +142,31 @@ func classifierPred(token string) func([]value.Value) bool {
 		return func(args []value.Value) bool {
 			return len(args) == 1 && !isBsonSizeableVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
 		}
+	case "isObject":
+		// $objectToArray's success region: a document. Value-level — a document is OperandOther.
+		return func(args []value.Value) bool { return len(args) == 1 && isObjectVal(args[0]) }
+	case "isObjectOrNullish":
+		// $mergeObjects' success region: a document OR a nullish (a lone nullish argument is SKIPPED → {}, a
+		// SUCCESS — like $substr's nullish→"" fold), so nullish folds into success, NO null region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && (isObjectVal(args[0]) || operandKind(args[0]) == surface.OperandNullish)
+		}
+	case "nonObjectError":
+		// the document-input ops' error region: a non-document, non-nullish operand (incl. an array) → 40390 /
+		// 40400. A nullish operand is $objectToArray's null region / $mergeObjects' success; a document is success.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isObjectVal(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
+	case "validPairArray":
+		// $arrayToObject's success region: an array of well-formed pairs (or empty). Value-level (which pairs are
+		// well-formed), a FAITHFUL mirror of arrayToObjectPair (internal/expr/object.go) — the $range precedent.
+		return func(args []value.Value) bool { return len(args) == 1 && isValidPairArray(args[0]) }
+	case "arrayToObjectError":
+		// $arrayToObject's error region: a non-array OR an array of malformed pairs, non-nullish (40386 / 40391-
+		// 40398). A nullish input is the null region; a valid pair array is the success region.
+		return func(args []value.Value) bool {
+			return len(args) == 1 && !isValidPairArray(args[0]) && operandKind(args[0]) != surface.OperandNullish
+		}
 	case "stringCoercible":
 		// $substr*'s success region: a value coerceToString succeeds on — string/symbol/code, a number, OR a nullish
 		// (→ ""). NO null region (nullish coerces to "" success). Mirrors coerceToString's nil-error cases.

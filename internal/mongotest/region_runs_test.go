@@ -254,11 +254,34 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// The document-input object operators ($mergeObjects/$objectToArray) — per-atom honest covers (they
+			// DISAGREE on nullish: $mergeObjects skips it → {} success / no null region; $objectToArray → null).
+			// Success is the value-level isObject ClassifierToken compared logicalOrdered (server-constructed field
+			// order). The multi-arg merge / object-literal / $$REMOVE space is a regions-⊥-agreement run
+			// (TestDiffObjectAgreement).
 			name:     "object",
 			parts:    catalogue.ObjectPartitions(),
-			coverage: genStringConcatOperand,
+			coverage: genObjectInputV,
 			runs: []regionRunMeta{
-				{label: "object", atom: "$mergeObjects", region: "object", ops: []string{"$mergeObjects", "$objectToArray", "$arrayToObject"}},
+				{label: "merge obj-or-nullish", atom: "$mergeObjects", region: "object-or-nullish", ops: mergeObjectsOps},
+				{label: "merge error", atom: "$mergeObjects", region: "non-object error", ops: mergeObjectsOps},
+				{label: "o2a object", atom: "$objectToArray", region: "object", ops: objectToArrayOps},
+				{label: "o2a null", atom: "$objectToArray", region: "null", ops: objectToArrayOps},
+				{label: "o2a error", atom: "$objectToArray", region: "non-object error", ops: objectToArrayOps},
+			},
+		},
+		{
+			// $arrayToObject: an ARRAY of well-formed pairs → the reconstructed document (logicalOrdered), nullish →
+			// null, a non-array OR an array of malformed pairs → an eval error. The success is value-level (which
+			// pairs are well-formed — a validPairArray ClassifierToken mirroring arrayToObjectPair, the $range
+			// precedent). The full malformation sweep is the agreement run (TestDiffObjectAgreement).
+			name:     "arrayToObject",
+			parts:    catalogue.ArrayToObjectPartitions(),
+			coverage: genArrayToObjectCovV,
+			runs: []regionRunMeta{
+				{label: "valid pairs", atom: "$arrayToObject", region: "valid-pairs", ops: arrayToObjectOps},
+				{label: "a2o null", atom: "$arrayToObject", region: "null", ops: arrayToObjectOps},
+				{label: "a2o error", atom: "$arrayToObject", region: "invalid error", ops: arrayToObjectOps},
 			},
 		},
 		{

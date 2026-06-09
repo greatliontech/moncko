@@ -161,6 +161,17 @@ func singleOperandRuns() []singleOperandRun {
 		// non-coercible non-date operand → 16007. Date/Timestamp are excluded (loud-unimplemented 115).
 		{family: "string", label: "string-coercible", atom: "$substrBytes", region: "string-coercible", operand: genStringCoercibleV},
 		{family: "string", label: "non-coercible error", atom: "$substrBytes", region: "non-coercible error", operand: genNonStringCoercibleV},
+		// object operators: the document-input ops disagree on nullish — $mergeObjects folds nullish into success
+		// (a lone nullish → {}), $objectToArray returns null. Success is the value-level isObject (compared
+		// logicalOrdered). $arrayToObject's success is the value-level validPairArray (mirrors arrayToObjectPair).
+		{family: "object", label: "merge obj-or-nullish", atom: "$mergeObjects", region: "object-or-nullish", operand: genObjectOrNullishV},
+		{family: "object", label: "merge error", atom: "$mergeObjects", region: "non-object error", operand: genNonObjectV},
+		{family: "object", label: "o2a object", atom: "$objectToArray", region: "object", operand: genObjectV},
+		{family: "object", label: "o2a null", atom: "$objectToArray", region: "null", operand: genStrNullishV},
+		{family: "object", label: "o2a error", atom: "$objectToArray", region: "non-object error", operand: genNonObjectV},
+		{family: "arrayToObject", label: "valid pairs", atom: "$arrayToObject", region: "valid-pairs", operand: genValidPairArrayV},
+		{family: "arrayToObject", label: "a2o null", atom: "$arrayToObject", region: "null", operand: genStrNullishV},
+		{family: "arrayToObject", label: "a2o error", atom: "$arrayToObject", region: "invalid error", operand: genArrayToObjectErrV},
 	}
 }
 

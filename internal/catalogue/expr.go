@@ -118,6 +118,9 @@ func exprDecls() []surface.AtomDecl {
 	for _, name := range objectAtoms {
 		decls = append(decls, exprAtom(name, ObjectPartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
+	for _, name := range arrayToObjectAtoms {
+		decls = append(decls, exprAtom(name, ArrayToObjectPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
 	for _, name := range dateValueAtoms {
 		decls = append(decls, exprAtom(name, DateValuePartitions()[name].Rows(surface.Atom{Name: name})...))
 	}
@@ -587,13 +590,6 @@ func ReducePartitions() map[string]surface.Partition {
 	return m
 }
 
-// mapFilterKinds are the operand kinds the $map/$filter input claims: an array (logical-ordered success,
-// OperandOther), an int or non-array "other" (→ argument error), and nullish (→ null). The corpus emits no
-// long/double/decimal. Unlike the byteExact array operators, $map/$filter results are compared with the
-// logical compare (root field order relaxed, array order preserved), so the region's compare is
-// logicalOrdered, not byteExact.
-var mapFilterKinds = []surface.OperandKind{surface.OperandInt, surface.OperandNullish, surface.OperandOther}
-
 // mapFilterAtoms are the array-loop operators ($map transforms each element, $filter keeps the matching ones) —
 // §3.1-honest per-outcome covers. Derisked from the prod impl (internal/expr/mapfilter.go): both NULL-PROPAGATE
 // (an array input → the logicalOrdered result, a nullish input → null, a non-array → an argument error), so they
@@ -898,26 +894,70 @@ func ArrayLogicalPartitions() map[string]surface.Partition {
 	return m
 }
 
-// objectAtoms are the object operators ($mergeObjects merges documents last-wins, $objectToArray emits the
-// {k,v} pair array, $arrayToObject reconstructs a document from pairs) — each a single logicalOrdered
-// "object" region (mapFilterKinds {int,nullish,other}): a document/pair-array input yields the result
-// (server-constructed field order, hence the logical compare), a non-document/non-array rejects (40390/40400/
-// 40391-40398) and a nullish input yields null, all riding free through the outcome-aware compareResults. The
-// corpus emits only int among the numerics (no long/double/decimal) — claim what is proven.
-var objectAtoms = []string{"$mergeObjects", "$objectToArray", "$arrayToObject"}
+// objectAtoms are the document-INPUT object operators ($mergeObjects, $objectToArray) — §3.1-honest per-outcome
+// covers (region-outcome-split). The success holds for a document input (server-constructed field order, hence
+// the logical compare); the boundary is VALUE-LEVEL (a document is OperandOther), so a ClassifierToken (isObject),
+// not a KindSet. Derisked from the prod impl (internal/expr/object.go), the two DISAGREE on a nullish input — the
+// $concat/$strLen asymmetry, with isObject — so they carry SEPARATE partitions:
+//   - $mergeObjects: a nullish argument is SKIPPED (a lone nullish operand → {}, a SUCCESS, not null — like
+//     $substr's nullish→"" fold), so it has NO null region — object-or-nullish success / non-object error (40400).
+//   - $objectToArray: a nullish input → null (a distinct outcome) — object success / null / non-object error
+//     (40390).
+//
+// The multi-argument merge / object-literal / $$REMOVE space is a regions-⊥-agreement run (TestDiffObjectAgreement,
+// domain-algebra.md §6).
+var objectAtoms = []string{"$mergeObjects", "$objectToArray"}
 
-// objectPartition is the input-space partition for the object operators: one logicalOrdered "object" region.
-func objectPartition() surface.Partition {
+// mergeObjectsPartition: $mergeObjects skips a nullish argument (a lone nullish → {} success), so nullish FOLDS
+// into the success region (no null region) — object-or-nullish success / non-object error.
+func mergeObjectsPartition() surface.Partition {
 	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("object", mapFilterKinds, surface.CompareLogicalOrdered),
+		exprClassifierParityRegion("object-or-nullish", "isObjectOrNullish", surface.CompareLogicalOrdered),
+		exprClassifierErrorRegion("non-object error", "nonObjectError"),
 	}}
 }
 
-// ObjectPartitions maps each object operator to its logicalOrdered "object" partition (§3.1, §11.5).
+// objectToArrayPartition: $objectToArray returns null on a nullish input (a distinct outcome) — object success /
+// null / non-object error.
+func objectToArrayPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("object", "isObject", surface.CompareLogicalOrdered),
+		nullResultRegion(),
+		exprClassifierErrorRegion("non-object error", "nonObjectError"),
+	}}
+}
+
+// ObjectPartitions maps each document-input object operator to its §3.1-honest per-outcome partition (§3.1, §11.5).
 func ObjectPartitions() map[string]surface.Partition {
-	m := make(map[string]surface.Partition, len(objectAtoms))
-	for _, n := range objectAtoms {
-		m[n] = objectPartition()
+	return map[string]surface.Partition{
+		"$mergeObjects":  mergeObjectsPartition(),
+		"$objectToArray": objectToArrayPartition(),
+	}
+}
+
+// arrayToObjectAtoms is $arrayToObject — an ARRAY-INPUT object constructor whose success is value-level (an array
+// of valid [key,val] pairs or {k,v} objects), so its own family. Derisked from internal/expr/object.go: an array
+// of valid pairs → the reconstructed document (logicalOrdered), a nullish input → null, and a NON-array OR an
+// array of MALFORMED pairs → an eval error (40386 non-array, 40391-40398 per malformation). The success/error
+// boundary is value-level WITHIN the array (which pairs are well-formed), so a ClassifierToken (validPairArray)
+// mirroring arrayToObjectPair — the $range valid/invalid precedent. The full malformation sweep rides the
+// agreement run (TestDiffObjectAgreement, domain-algebra.md §6).
+var arrayToObjectAtoms = []string{"$arrayToObject"}
+
+func arrayToObjectPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprClassifierParityRegion("valid-pairs", "validPairArray", surface.CompareLogicalOrdered),
+		nullResultRegion(),
+		exprClassifierErrorRegion("invalid error", "arrayToObjectError"),
+	}}
+}
+
+// ArrayToObjectPartitions maps $arrayToObject to its §3.1-honest per-outcome partition (valid-pairs / null /
+// invalid error; §3.1, §11.5).
+func ArrayToObjectPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(arrayToObjectAtoms))
+	for _, n := range arrayToObjectAtoms {
+		m[n] = arrayToObjectPartition()
 	}
 	return m
 }
