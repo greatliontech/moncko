@@ -5,13 +5,13 @@ import (
 	"pgregory.net/rapid"
 )
 
-// reduceExprOps is the $reduce fold operator driven by the "array" region.
+// reduceExprOps is the $reduce fold operator driven by the honest array / null / non-array-error cover.
 var reduceExprOps = []string{"$reduce"}
 
-// genReduceOperand roams the $reduce input region's claimed operand domain — an array (byteExact success,
-// OperandOther), an int/long/double or non-array "other" (→ 40080, rides free), and null (→ null) — one
-// value of each numericKind so the §3.1 coverage proof has teeth. The "reduce" family's coverage generator
-// (regionFamilies).
+// genReduceOperand roams the $reduce input region's claimed operand domain across all three honest regions — an
+// array (byteExact success, OperandOther), an int/long/double or non-array "other" (the non-array-error region,
+// CodeReduceInputNotArray), and null (the null region) — one value of each numericKind so the §3.1 coverage
+// proof has teeth on every claimed region. The "reduce" family's coverage generator (regionFamilies).
 func genReduceOperand(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 4).Draw(t, "rok") {
 	case 0:

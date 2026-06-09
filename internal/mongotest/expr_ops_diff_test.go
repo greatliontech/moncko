@@ -550,10 +550,11 @@ func genReduceIn(t *rapid.T) any {
 	}
 }
 
-// $reduce is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
-// single byteExact "array" region. genReduceField / genReduceElem / genReduceIn / genSetScalarB /
-// genSetScalarArrayB are its bound corpus + input/fold generators (genReduceDoc / genReduceSpec in
-// expr_reduce_regions_diff_test.go build the doc + $project spec from them).
+// $reduce's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest array / null / non-array-error cover (genReduce{Success,Null,Error}Doc). genReduceField /
+// genReduceElem / genReduceIn / genSetScalarB / genSetScalarArrayB are the corpus + input/fold generators for the
+// orthogonal fold-logic / initialValue / input-shape space — the agreement run TestDiffReduceAgreement
+// (genReduceDoc / genReduceSpec in expr_reduce_regions_diff_test.go build the doc + $project spec from them).
 
 // --- $sortArray differential ---
 

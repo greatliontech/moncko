@@ -111,11 +111,18 @@ func regionFamilies() []regionFamilySpec {
 			},
 		},
 		{
+			// $reduce: an array-input fold with a byteExact result — one honest three-region cover (an array
+			// input → byteExact success, nullish → null, non-array → eval error), the isArray shape. The
+			// initialValue / in (fold logic) are held at a never-erroring rebuild fold; their full space (folds
+			// that error on a type clash, varied accumulators, constant inputs) is a separate agreement run
+			// (TestDiffReduceAgreement, regions ⊥ agreement).
 			name:     "reduce",
 			parts:    catalogue.ReducePartitions(),
 			coverage: genReduceOperand,
 			runs: []regionRunMeta{
-				{label: "array", atom: "$reduce", region: "array", ops: reduceExprOps},
+				{label: "array success", atom: "$reduce", region: "array", ops: reduceExprOps},
+				{label: "array null", atom: "$reduce", region: "null", ops: reduceExprOps},
+				{label: "array error", atom: "$reduce", region: "non-array error", ops: reduceExprOps},
 			},
 		},
 		{

@@ -540,26 +540,22 @@ func DateExtractPartitions() map[string]surface.Partition {
 	return m
 }
 
-// reduceAtoms is the $reduce fold operator — a single byteExact "array" region over its input operand: an
-// array folds to the byteExact result, a non-array rejects (40080) and a nullish input yields null, both
-// riding free through the outcome-aware compareResults. The input domain is lumpedKinds (an array lands in
-// OperandOther; no decimal).
+// reduceAtoms is the $reduce fold operator — an array-input operator with a byteExact (folded) result, a
+// §3.1-honest per-outcome cover (arrayOpPartition). Derisked from the prod impl (internal/expr/mapfilter.go):
+// an array INPUT → the byteExact fold result, a nullish input short-circuits to null (isNullish→Null, before
+// initialValue/in are evaluated), a non-array non-nullish input rejects (CodeReduceInputNotArray). The
+// initialValue / in (fold logic) are held at a never-erroring rebuild fold in the region runs so the INPUT
+// operand alone drives the outcome; their full space (folds that error on a type clash, varied accumulators,
+// constant inputs) is a regions-⊥-agreement run (TestDiffReduceAgreement).
 var reduceAtoms = []string{"$reduce"}
 
-// reducePartition is the input-space partition for $reduce: one byteExact "array" region.
-func reducePartition() surface.Partition {
-	return surface.Partition{Regions: []surface.Region{
-		exprParityRegion("array", lumpedKinds, surface.CompareByteExact),
-	}}
-}
-
-// ReducePartitions maps $reduce to its input-space partition — the spine source from which exprDecls derives
-// the row and which internal/mongotest reads to drive TestDiffRegions and the partition meta-tests
-// (docs/design/surface.md §3.1, §11.5).
+// ReducePartitions maps $reduce to its honest per-outcome partition (arrayOpPartition: byteExact array / null /
+// non-array error) — the spine source from which exprDecls derives the rows and which internal/mongotest reads
+// to drive TestDiffRegions and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func ReducePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(reduceAtoms))
 	for _, n := range reduceAtoms {
-		m[n] = reducePartition()
+		m[n] = arrayOpPartition()
 	}
 	return m
 }

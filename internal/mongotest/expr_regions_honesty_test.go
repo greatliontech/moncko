@@ -110,6 +110,12 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "sortArray", label: "array success", atom: "$sortArray", region: "array", operand: genArrayV},
 		{family: "sortArray", label: "array null", atom: "$sortArray", region: "null", operand: genStrNullishV},
 		{family: "sortArray", label: "array error", atom: "$sortArray", region: "non-array error", operand: genNonArrayV},
+		// reduce ($reduce): null-propagating array-fold — array → byteExact fold result, nullish → null, non-array
+		// → eval error. The initialValue / in are held at the never-erroring rebuild fold (genReduceRegionSpec) so
+		// $a's kind alone drives the outcome; the full fold-logic space is the agreement run.
+		{family: "reduce", label: "array success", atom: "$reduce", region: "array", operand: genArrayV},
+		{family: "reduce", label: "array null", atom: "$reduce", region: "null", operand: genStrNullishV},
+		{family: "reduce", label: "array error", atom: "$reduce", region: "non-array error", operand: genNonArrayV},
 	}
 }
 
