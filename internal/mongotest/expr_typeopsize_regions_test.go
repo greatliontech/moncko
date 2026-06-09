@@ -88,8 +88,8 @@ func genBinarySizeableV(t *rapid.T) value.Value {
 
 // genNonBinarySizeableV draws the "non-sizeable error" region's operand — a non-string non-BinData, non-nullish
 // value (an int/long/double/decimal, a bool, an array, a document, a Datetime, an ObjectID, or a Symbol) → 51276.
-// value.Undefined is deliberately NOT drawn (test-side operandKind maps it to OperandOther, but prod treats it as
-// nullish → null, not an error; docs/issues/operandkind-undefined-nullish.md).
+// value.Undefined is NOT drawn: it is nullish (operandKind → OperandNullish, mirroring prod isNullish → null,
+// not an error), so it belongs to the null region, not this error region.
 func genNonBinarySizeableV(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 7).Draw(t, "nbsz") {
 	case 0:
@@ -122,7 +122,7 @@ func genBsonDocV(t *rapid.T) value.Value {
 
 // genNonBsonDocV draws the "non-document error" region's operand — a non-document, non-nullish value (an int/
 // long/double/decimal, a string, a bool, an array, a BinData, a Datetime, or an ObjectID) → 31393. An array is
-// NOT a document, so it belongs here. value.Undefined is deliberately NOT drawn (see genNonBinarySizeableV).
+// NOT a document, so it belongs here. value.Undefined is NOT drawn (it is nullish — see genNonBinarySizeableV).
 func genNonBsonDocV(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 7).Draw(t, "nbz") {
 	case 0:

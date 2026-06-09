@@ -138,8 +138,8 @@ func genObjectOrNullishV(t *rapid.T) value.Value {
 
 // genNonObjectV draws the document-input ops' "non-object error" operand — a non-document, non-nullish value (an
 // int/double, a string, a bool, an ARRAY (not a document), or a Datetime) → 40390 ($objectToArray) / 40400
-// ($mergeObjects). value.Undefined is deliberately NOT drawn (operandKind maps it to OperandOther but prod treats
-// it as nullish; docs/issues/operandkind-undefined-nullish.md).
+// ($mergeObjects). value.Undefined is NOT drawn: it is nullish (operandKind → OperandNullish, mirroring prod
+// isNullish), so it belongs to the null region, not this error region.
 func genNonObjectV(t *rapid.T) value.Value {
 	switch rapid.IntRange(0, 5).Draw(t, "nonobj") {
 	case 0:

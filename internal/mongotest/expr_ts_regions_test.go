@@ -41,13 +41,20 @@ func genTimestampV(t *rapid.T) value.Value {
 	return value.Timestamp{T: rapid.Uint32().Draw(t, "tvT"), I: rapid.Uint32().Draw(t, "tvI")}
 }
 
-// genTsNullishV draws the "null" region's operand — an explicit null or a missing value (regionFieldDoc drops a
-// Missing field, so the field path resolves missing); both yield a null result.
+// genTsNullishV draws the "null" region's operand — an explicit null, a missing value, or a BSON undefined.
+// regionFieldDoc drops a Missing field (the path resolves missing); undefined stores as a real BSON undefined
+// element. All three are nullish (prod isNullish, internal/expr/operators.go) and yield a null result; including
+// Undefined is the value-level family that exercises operandKind's Undefined→OperandNullish arm (the regression
+// the §3.1 null-region honesty proof relies on, mirroring prod's null/missing/undefined short-circuit set).
 func genTsNullishV(t *rapid.T) value.Value {
-	if rapid.Bool().Draw(t, "tnull") {
+	switch rapid.IntRange(0, 2).Draw(t, "tnull") {
+	case 0:
 		return value.Null{}
+	case 1:
+		return value.Missing{}
+	default:
+		return value.Undefined{}
 	}
-	return value.Missing{}
 }
 
 // genTsErrorV draws the "non-timestamp error" region's operand — a non-timestamp, non-nullish value (an int, a
