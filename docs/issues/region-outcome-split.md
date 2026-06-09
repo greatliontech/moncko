@@ -329,6 +329,19 @@ framing assumed — looking closely, each non-math family carries real structure
   byteExact carries no overflow (year ≤ 9999). **The date cluster is complete** (`$dateFromString` stays
   loud-unimplemented 115, `docs/issues/datefromstring.md` — not a region). Remaining: `$substr*` (coercing), `typeOp`
   $binarySize/$bsonSize, object families, structural-arity slice.
+- **`substr` ($substrBytes/$substr/$substrCP) — LANDED** (`test(mongotest): split the substr family into honest
+  per-outcome regions`): the 21st enforced family — a VALUE-LEVEL **two-region** cover (string-coercible success /
+  non-coercible error, **NO null region**). **Retires `stringConcatKinds` + `stringConcatPartition`, the last
+  lumped-string mechanism.** Derisked from `internal/expr/string.go` `coerceToString`: the input is COERCED to a
+  string, so string/number/**nullish** all succeed (null/missing → `""` is a SUCCESS, not null — hence no null
+  region), a bool/array/object rejects (16007), and **Date/Timestamp are EXCLUDED** (mongod coerces them, moncko
+  loud-fails 115 — a deliberate divergence, so they are in neither region nor the corpus). The new
+  `stringCoercible`/`nonStringCoercible` closures faithfully mirror `coerceToString` (the latter subtracting
+  date/timestamp). The held index/length (0, 1000) capture the whole coerced string for all 3 atoms byteExact; the
+  index/length arg space → `TestDiffSubstrAgreement`. **Coverage gap filed** (`docs/issues/substr-numeric-coercion.md`):
+  the success generator stays on the proven-byteExact subset (string/int/nullish) though `stringCoercible` includes
+  double/decimal — the closure stays faithful (they coerce successfully, not 16007), so the fix is to prove + widen
+  the generator, not shrink the Domain. **Remaining**: `typeOp` $binarySize/$bsonSize, object families, structural-arity.
 - **`$arrayElemAt`/`$slice`/`$indexOfArray`** (positional-kind + value-level), **`$convert`/`$toUUID`**
   (value-within-cell — likely regions ⊥ agreement, not a region). Each is a `ClassifierToken`→closure (value-level)
   and/or a `KindSet` (kind) region, with the closures mirroring prod.
