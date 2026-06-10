@@ -195,26 +195,77 @@ func positionalField(upd update.Update, m query.MatchExpr, doc *value.Document) 
 // (the common upsert case; richer seeding lands with the array operators).
 func equalitySeed(filter bson.Raw) *value.Document {
 	d := value.NewDocument()
+	seedEqualities(filter, d)
+	return d
+}
+
+// seedEqualities walks a query and adds each equality — field == value, including the {field:{$eq:v}} form
+// — to the upsert-insert seed by full dotted path, recursing into $and. This mirrors MongoDB 8.0's upsert
+// seeding (it builds the new document from every equality the query pins). $or/$nor/$expr and inequality
+// operators ($gt, $in, …) pin no single value and contribute nothing.
+func seedEqualities(filter bson.Raw, d *value.Document) {
 	if filter == nil {
-		return d
+		return
 	}
 	elems, err := filter.Elements()
 	if err != nil {
-		return d
+		return
 	}
 	for _, e := range elems {
 		k := e.Key()
-		if strings.HasPrefix(k, "$") || strings.Contains(k, ".") {
+		if k == "$and" {
+			arr, ok := e.Value().ArrayOK()
+			if !ok {
+				continue
+			}
+			vals, _ := bson.Raw(arr).Values()
+			for _, cv := range vals {
+				if sub, ok := cv.DocumentOK(); ok {
+					seedEqualities(bson.Raw(sub), d)
+				}
+			}
 			continue
 		}
-		if e.Value().Type == bson.TypeEmbeddedDocument && isOperatorDoc(e.Value()) {
-			continue
+		if strings.HasPrefix(k, "$") {
+			continue // $or/$nor/$expr/… pin no single equality
 		}
-		if v, derr := value.Decode(e.Value()); derr == nil {
-			d.Set(k, v)
+		if v, ok := equalityValue(e.Value()); ok {
+			setDottedSeed(d, k, v)
 		}
 	}
-	return d
+}
+
+// equalityValue returns the value a predicate's right-hand side pins its path to: a bare value is itself; a
+// {$eq: v} document unwraps to v; any other operator document (e.g. {$gt: …}) is not an equality.
+func equalityValue(rv bson.RawValue) (value.Value, bool) {
+	if rv.Type == bson.TypeEmbeddedDocument && isOperatorDoc(rv) {
+		doc, _ := rv.DocumentOK()
+		elems, _ := bson.Raw(doc).Elements()
+		if len(elems) == 1 && elems[0].Key() == "$eq" {
+			if v, err := value.Decode(elems[0].Value()); err == nil {
+				return v, true
+			}
+		}
+		return nil, false
+	}
+	v, err := value.Decode(rv)
+	return v, err == nil
+}
+
+// setDottedSeed sets a possibly-dotted path in the seed document, creating intermediate sub-documents.
+func setDottedSeed(d *value.Document, path string, v value.Value) {
+	parts := strings.Split(path, ".")
+	cur := d
+	for _, p := range parts[:len(parts)-1] {
+		existing, ok := cur.Get(p)
+		sub, isDoc := existing.(*value.Document)
+		if !ok || !isDoc {
+			sub = value.NewDocument()
+			cur.Set(p, sub)
+		}
+		cur = sub
+	}
+	cur.Set(parts[len(parts)-1], v)
 }
 
 // isOperatorDoc reports whether rv is a document whose first field is a $-operator.

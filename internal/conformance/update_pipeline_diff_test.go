@@ -59,6 +59,21 @@ func genUpdate(t *rapid.T) bson.D {
 	}
 }
 
+// appendSeedEquality adds one extra equality to an _id-pinned upsert filter that an upsert insert must seed
+// into the new document — a {field:{$eq:v}} unwrap, a dotted path, or an equality under $and (MongoDB 8.0
+// seeds every query equality by full path). The fields (sa/sp.sq/sand) are dedicated so the update never
+// overwrites them, making a missing seed observable in the inserted document.
+func appendSeedEquality(t *rapid.T, filter bson.D) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "seedkind") {
+	case 0:
+		return append(filter, bE("sa", bD(bE("$eq", genConst(t)))))
+	case 1:
+		return append(filter, bE("sp.sq", genConst(t)))
+	default:
+		return append(filter, bE("$and", bson.A{bD(bE("sand", genConst(t)))}))
+	}
+}
+
 // TestDiffUpdateRapid: random updates (operator or replacement) over random corpora must agree on
 // moncko and the oracle — the result counts, the command/write-error code, and the resulting
 // collection. Reuses genFilter for the query; upsert (deterministic _id) is exercised separately.
@@ -76,11 +91,20 @@ func TestDiffUpdateRapid(t *testing.T) {
 		var filter bson.D
 		var multi, upsert bool
 		if rapid.IntRange(0, 3).Draw(t, "upsert") == 0 {
-			// Upsert with an _id-pinned filter so an inserted document has a deterministic _id (a general
-			// filter would make mongo synthesize a random ObjectID — non-differentiable). upid may or may
-			// not match the corpus (_id 0..n-1), exercising both upsert-update and upsert-insert.
-			filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid")))
 			upsert = true
+			if rapid.Bool().Draw(t, "upseed") {
+				// Upsert-INSERT (a high _id never in the 0..n-1 corpus) whose filter carries an extra
+				// equality the seed must include: a {field:{$eq:v}}, a dotted path, or an equality under
+				// $and. mongod seeds every query equality by path; the fields are dedicated so the update
+				// (which uses a/b/c/d) never overwrites them.
+				filter = bD(bE("_id", int32(1000+rapid.IntRange(0, 12).Draw(t, "upidh"))))
+				filter = appendSeedEquality(t, filter)
+			} else {
+				// _id-pinned filter so an inserted document has a deterministic _id (a general filter would
+				// make mongo synthesize a random ObjectID — non-differentiable). upid may or may not match
+				// the corpus (_id 0..n-1), exercising both upsert-update and upsert-insert.
+				filter = bD(bE("_id", rapid.IntRange(0, 12).Draw(t, "upid")))
+			}
 		} else {
 			filter = genFilter(t, 3)
 			multi = rapid.Bool().Draw(t, "multi")
