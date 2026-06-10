@@ -163,7 +163,22 @@ func genFieldPredicate(t *rapid.T) any {
 	case 6:
 		return bD(bE("$size", rapid.IntRange(0, 5).Draw(t, "size")))
 	case 7:
-		return bD(bE("$mod", bson.A{rapid.IntRange(1, 5).Draw(t, "modd"), rapid.IntRange(0, 4).Draw(t, "modr")}))
+		switch rapid.IntRange(0, 5).Draw(t, "modkind") {
+		case 0:
+			return bD(bE("$mod", bson.A{int32(0), int32(1)})) // zero divisor → "divisor cannot be 0" (BadValue)
+		case 1:
+			return bD(bE("$mod", bson.A{int32(3)})) // too few elements (BadValue)
+		case 2:
+			return bD(bE("$mod", bson.A{int32(2), int32(1), int32(0)})) // too many elements (BadValue)
+		case 3:
+			return bD(bE("$mod", bson.A{"x", int32(1)})) // non-numeric divisor (BadValue)
+		case 4:
+			// a fractional divisor/remainder truncates toward zero (mongod tryCoerce static_cast == moncko
+			// asInt64Trunc): {$mod:[2.5,0.5]} is the valid matcher `x % 2 == 0` on both — a selection-parity case.
+			return bD(bE("$mod", bson.A{2.5, 0.5}))
+		default:
+			return bD(bE("$mod", bson.A{rapid.IntRange(1, 5).Draw(t, "modd"), rapid.IntRange(0, 4).Draw(t, "modr")}))
+		}
 	case 8:
 		return bD(bE("$all", genAllArray(t)))
 	case 9:
@@ -627,7 +642,7 @@ func TestDiffDriverShapes(t *testing.T) {
 				t.Errorf("List: index %q on oracle, absent on moncko", name)
 				continue
 			}
-			if !bsoncompare.DocsEqual(os, ms, bsoncompare.Logical()) {
+			if !bsoncompare.DocsEqual(os, ms, bsoncompare.ByteExact()) {
 				t.Errorf("List: spec %q differs:\n oracle: %s\n moncko: %s", name, os.String(), ms.String())
 			}
 		}

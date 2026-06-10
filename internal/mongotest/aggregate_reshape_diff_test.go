@@ -227,10 +227,11 @@ func genArrayAccessorDoc(t *rapid.T, id int) bson.Raw {
 }
 
 // genArrayIndex draws an $arrayElemAt index: an integral int32/int64/double (in/out of range — out of
-// range yields missing, not an error), a fractional double or a >int32 long (28691), a non-numeric
-// string (28690), or null (the result is null).
+// range yields missing, not an error), a fractional double, a >int32 long or a >int32 integral double
+// (28691), a non-numeric string (28690), or null (the result is null). mongod requires the index to be
+// integral() = representable as a 32-bit int (value.cpp), which value.Integral32 mirrors.
 func genArrayIndex(t *rapid.T) any {
-	switch rapid.IntRange(0, 6).Draw(t, "idxkind") {
+	switch rapid.IntRange(0, 7).Draw(t, "idxkind") {
 	case 0:
 		return int32(rapid.IntRange(-6, 6).Draw(t, "iidx"))
 	case 1:
@@ -243,6 +244,8 @@ func genArrayIndex(t *rapid.T) any {
 		return "x" // non-numeric → 28690
 	case 5:
 		return int64(5000000000) // > int32 → 28691
+	case 6:
+		return float64(5000000000) // integral double > int32 → 28691 (the int32-boundary edge)
 	default:
 		return nil // null index → null result
 	}
