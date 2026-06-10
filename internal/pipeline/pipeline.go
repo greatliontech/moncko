@@ -355,9 +355,9 @@ func parseDocStreamStage(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch 
 		}
 		return pipelineStage{name: name, op: op}, true, nil
 	case "$limit":
-		n, ok := pipelineInt(spec)
-		if !ok || n <= 0 {
-			return pipelineStage{}, true, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
+		n, err := parseLimitArg(spec)
+		if err != nil {
+			return pipelineStage{}, true, err
 		}
 		op := func(docs []*value.Document) ([]*value.Document, error) {
 			if int64(len(docs)) > n {
@@ -367,9 +367,9 @@ func parseDocStreamStage(pc *pipeCtx, name string, spec bson.RawValue, sbeMatch 
 		}
 		return pipelineStage{name: name, op: op}, true, nil
 	case "$skip":
-		n, ok := pipelineInt(spec)
-		if !ok || n < 0 {
-			return pipelineStage{}, true, mongoerr.New(mongoerr.CodeSkipNegative, "Argument to $skip cannot be negative")
+		n, err := parseSkipArg(spec)
+		if err != nil {
+			return pipelineStage{}, true, err
 		}
 		op := func(docs []*value.Document) ([]*value.Document, error) {
 			if int64(len(docs)) > n {
@@ -602,9 +602,9 @@ func parseRawStageByName(pc *pipeCtx, name string, spec bson.RawValue) (stageFn,
 			return out, nil
 		}, nil
 	case "$limit":
-		n, ok := pipelineInt(spec)
-		if !ok || n <= 0 {
-			return nil, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
+		n, err := parseLimitArg(spec)
+		if err != nil {
+			return nil, err
 		}
 		return func(docs []bson.Raw) ([]bson.Raw, error) {
 			if int64(len(docs)) > n {
@@ -613,9 +613,9 @@ func parseRawStageByName(pc *pipeCtx, name string, spec bson.RawValue) (stageFn,
 			return docs, nil
 		}, nil
 	case "$skip":
-		n, ok := pipelineInt(spec)
-		if !ok || n < 0 {
-			return nil, mongoerr.New(mongoerr.CodeSkipNegative, "Argument to $skip cannot be negative")
+		n, err := parseSkipArg(spec)
+		if err != nil {
+			return nil, err
 		}
 		return func(docs []bson.Raw) ([]bson.Raw, error) {
 			if int64(len(docs)) > n {
@@ -1968,19 +1968,41 @@ func subDocOf(rv bson.RawValue) bson.Raw {
 	return nil
 }
 
-// pipelineInt reads a $limit/$skip argument as an integer (int/long, or an integral double).
-func pipelineInt(rv bson.RawValue) (int64, bool) {
-	switch rv.Type {
-	case bson.TypeInt32:
-		return int64(rv.Int32()), true
-	case bson.TypeInt64:
-		return rv.Int64(), true
-	case bson.TypeDouble:
-		if d := rv.Double(); d == float64(int64(d)) {
-			return int64(d), true
-		}
+// nonNegativeLong mirrors BSONElement::parseIntegerElementToNonNegativeLong: an int32/int64/integral
+// double/integral Decimal128 that is >= 0. NaN/±Inf, fractional, out-of-range, and negative all fail.
+func nonNegativeLong(rv bson.RawValue) (int64, bool) {
+	v, err := value.Decode(rv)
+	if err != nil {
+		return 0, false
 	}
-	return 0, false
+	n, ok := value.Integral64(v)
+	if !ok || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// parseLimitArg parses a $limit argument (MongoDB 8.0): a value that is not a non-negative integer is
+// 5107201; a valid 0 is 15958 ("the limit must be positive"); n>0 is the limit.
+func parseLimitArg(rv bson.RawValue) (int64, error) {
+	n, ok := nonNegativeLong(rv)
+	if !ok {
+		return 0, mongoerr.New(mongoerr.CodeLimitArgInvalid, "invalid argument to $limit stage: the value must be a non-negative integer")
+	}
+	if n == 0 {
+		return 0, mongoerr.New(mongoerr.CodeLimitNotPositive, "the limit must be positive")
+	}
+	return n, nil
+}
+
+// parseSkipArg parses a $skip argument (MongoDB 8.0): a value that is not a non-negative integer is
+// 5107200; n>=0 is the skip.
+func parseSkipArg(rv bson.RawValue) (int64, error) {
+	n, ok := nonNegativeLong(rv)
+	if !ok {
+		return 0, mongoerr.New(mongoerr.CodeSkipArgInvalid, "invalid argument to $skip stage: the value must be a non-negative integer")
+	}
+	return n, nil
 }
 
 // countField validates a $count field name: a non-empty string, not

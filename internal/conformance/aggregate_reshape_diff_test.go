@@ -49,15 +49,36 @@ func genPipeline(t *rapid.T) bson.A {
 		case 1:
 			return bD(bE("$sort", bD(bE("_id", rapid.SampledFrom([]int{1, -1}).Draw(t, "sdir")))))
 		case 2:
-			return bD(bE("$limit", rapid.IntRange(1, 6).Draw(t, "lim")))
+			return bD(bE("$limit", genLimitSkipArg(t, 1, 6)))
 		case 3:
-			return bD(bE("$skip", rapid.IntRange(0, 4).Draw(t, "skp")))
+			return bD(bE("$skip", genLimitSkipArg(t, 0, 4)))
 		case 4:
 			return bD(bE("$count", rapid.SampledFrom([]string{"n", "total", "cnt"}).Draw(t, "cf")))
 		default:
 			return bD(bE("$nosuchstage", 1)) // unrecognized → 16436 on both
 		}
 	}), 0, 4).Draw(t, "nstages"))
+}
+
+// genLimitSkipArg draws a $limit/$skip argument: mostly a valid int in [lo,hi], occasionally a value
+// MongoDB 8.0 rejects with 5107201 ($limit) / 5107200 ($skip) — negative, non-integral, non-numeric — a
+// $limit of 0 (15958 "must be positive"; a $skip of 0 is valid), and an integral NumberDecimal it accepts.
+func genLimitSkipArg(t *rapid.T, lo, hi int) any {
+	switch rapid.IntRange(0, 9).Draw(t, "lsbad") {
+	case 0:
+		return int32(-1) // negative → 5107201/5107200
+	case 1:
+		return 1.5 // non-integral → 5107201/5107200
+	case 2:
+		return "x" // non-numeric → 5107201/5107200
+	case 3:
+		dec, _ := bson.ParseDecimal128("2") // integral NumberDecimal → accepted
+		return dec
+	case 4:
+		return int32(0) // $limit 0 → 15958 (must be positive); $skip 0 → valid
+	default:
+		return int32(rapid.IntRange(lo, hi).Draw(t, "ls"))
+	}
 }
 
 // TestDiffAggregateRapid: a random pipeline of the implemented stages over a random corpus must produce

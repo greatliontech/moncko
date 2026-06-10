@@ -32,6 +32,9 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateDistinctKey(key); err != nil {
+		return nil, err
+	}
 	if err := rejectUnsupportedCommandOptions(req.Body, "distinct"); err != nil {
 		return nil, err
 	}
@@ -80,6 +83,28 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 		{Key: "values", Value: raw.Lookup("values")},
 		{Key: "ok", Value: float64(1)},
 	}, nil
+}
+
+// validateDistinctKey rejects a malformed distinct key, matching MongoDB 8.0: an embedded NUL is rejected
+// first (31032), then the key is validated as a FieldPath — an empty string is 40352, a trailing '.' is
+// 40353, and an empty component (a leading or doubled '.') is 15998.
+func validateDistinctKey(key string) error {
+	if strings.IndexByte(key, 0) >= 0 {
+		return mongoerr.New(mongoerr.CodeDistinctKeyNullByte, "Key field cannot contain an embedded null byte")
+	}
+	if key == "" {
+		return mongoerr.New(mongoerr.CodeFieldPathEmptyPath, "FieldPath cannot be constructed with empty string")
+	}
+	if strings.HasSuffix(key, ".") {
+		return mongoerr.New(mongoerr.CodeFieldPathEndDot, "FieldPath must not end with a '.'.")
+	}
+	if strings.HasPrefix(key, ".") || strings.Contains(key, "..") {
+		return mongoerr.New(mongoerr.CodeFieldPathEmpty, "FieldPath field names may not be empty strings.")
+	}
+	if strings.HasPrefix(key, "$") || strings.Contains(key, ".$") {
+		return mongoerr.New(mongoerr.CodeFieldPathDollar, "FieldPath field names may not start with '$'.")
+	}
+	return nil
 }
 
 // distinctCollect mirrors MongoDB 8.0's distinct path extraction (expanding an array on the trailing field):

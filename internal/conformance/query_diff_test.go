@@ -301,12 +301,26 @@ func TestDiffCountRapid(t *testing.T) {
 		insertBoth(t, b, coll, docs)
 		q := genFilter(t, 3)
 		skip := rapid.IntRange(0, 3).Draw(t, "skip")
-		limit := rapid.IntRange(-3, 3).Draw(t, "limit") // negative exercises the abs-value rule
+		// Mostly a valid int32 limit (negative exercises the abs-value rule); occasionally a malformed value
+		// MongoDB 8.0 rejects: a non-number is BadValue(2), a non-integral number is FailedToParse(40); an
+		// integral NumberDecimal is accepted.
+		var limit any
+		switch rapid.IntRange(0, 7).Draw(t, "limkind") {
+		case 0:
+			limit = "x" // non-number → BadValue(2)
+		case 1:
+			limit = 1.5 // non-integral double → FailedToParse(40)
+		case 2:
+			dec, _ := bson.ParseDecimal128("3") // integral NumberDecimal → accepted (limit 3)
+			limit = dec
+		default:
+			limit = int32(rapid.IntRange(-3, 3).Draw(t, "limv"))
+		}
 		cmd := bD(bE("count", coll), bE("query", q), bE("skip", skip), bE("limit", limit))
 		oRes, oc, ook := runCmd(t, b.oracle, cmd)
 		mRes, mc, mok := runCmd(t, b.moncko, cmd)
 		if ook != mok || oc != mc {
-			t.Fatalf("count success/code differs: filter=%v skip=%d limit=%d oracle ok=%v code=%d, moncko ok=%v code=%d",
+			t.Fatalf("count success/code differs: filter=%v skip=%d limit=%v oracle ok=%v code=%d, moncko ok=%v code=%d",
 				q, skip, limit, ook, oc, mok, mc)
 		}
 		if !ook {
@@ -314,7 +328,7 @@ func TestDiffCountRapid(t *testing.T) {
 		}
 		on, mn := oRes.Lookup("n"), mRes.Lookup("n")
 		if on.Type != mn.Type || !bytes.Equal(on.Value, mn.Value) {
-			t.Errorf("count n differs: filter=%v skip=%d limit=%d oracle=(type %d, %v) moncko=(type %d, %v)",
+			t.Errorf("count n differs: filter=%v skip=%d limit=%v oracle=(type %d, %v) moncko=(type %d, %v)",
 				q, skip, limit, on.Type, on, mn.Type, mn)
 		}
 	})
@@ -360,7 +374,9 @@ func TestDiffDistinctRapid(t *testing.T) {
 			docs[i] = genExprDoc(t, i)
 		}
 		insertBoth(t, b, coll, docs)
-		key := rapid.SampledFrom([]string{"a", "b", "c", "a.x", "b.y", "_id"}).Draw(t, "key")
+		// Well-formed keys plus the malformed forms MongoDB 8.0 rejects (the key is validated as a FieldPath):
+		// "" → 40352, trailing dot → 40353, empty component → 15998, embedded NUL → 31032, $-prefix → 16410.
+		key := rapid.SampledFrom([]string{"a", "b", "c", "a.x", "b.y", "_id", "", "a.", ".a", "a..b", "a\x00b", "$a", "a.$b"}).Draw(t, "key")
 		var q bson.D
 		if rapid.Bool().Draw(t, "filtered") {
 			q = genFilter(t, 2)
@@ -441,11 +457,11 @@ func TestDiffCountDocumentsRapid(t *testing.T) {
 		of, oc, on := runCountDocuments(t, b.oracle, coll, q, skip, limit)
 		mf, mc, mn := runCountDocuments(t, b.moncko, coll, q, skip, limit)
 		if of != mf || (of && oc != mc) {
-			t.Fatalf("countDocuments success/code differs: filter=%v skip=%d limit=%d oracle=(failed=%v,code=%d) moncko=(failed=%v,code=%d)",
+			t.Fatalf("countDocuments success/code differs: filter=%v skip=%d limit=%v oracle=(failed=%v,code=%d) moncko=(failed=%v,code=%d)",
 				q, skip, limit, of, oc, mf, mc)
 		}
 		if !of && on != mn {
-			t.Errorf("countDocuments n differs: filter=%v skip=%d limit=%d oracle=%d moncko=%d", q, skip, limit, on, mn)
+			t.Errorf("countDocuments n differs: filter=%v skip=%d limit=%v oracle=%d moncko=%d", q, skip, limit, on, mn)
 		}
 	})
 }

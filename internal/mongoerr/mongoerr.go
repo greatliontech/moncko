@@ -53,16 +53,21 @@ const (
 	CodeModByZeroDecimal Code = 5733415 // can't $mod by zero (a NumberDecimal operand is present)
 
 	// aggregation pipeline.
-	CodeStageOneField     Code = 16435 // a pipeline stage spec must contain exactly one field
-	CodeLiteStageOneField Code = 40323 // lite parser: a pipeline stage spec must contain exactly one field
-	CodeUnknownStage      Code = 40324 // unrecognized pipeline stage name (aggregate lite-parser path)
-	CodeSkipNegative      Code = 15956 // argument to $skip cannot be negative
-	CodeLimitNotPositive  Code = 15958 // the $limit must be positive
-	CodeSortStageEmpty    Code = 15976 // $sort stage must have at least one sort key
-	CodeCountFieldType    Code = 40156 // $count field must be a non-empty string
-	CodeCountFieldDollar  Code = 40158 // $count field cannot be $-prefixed
-	CodeCountFieldNul     Code = 40159 // $count field cannot contain a NUL
-	CodeCountFieldDot     Code = 40160 // $count field cannot contain '.'
+	CodeStageOneField     Code = 16435   // a pipeline stage spec must contain exactly one field
+	CodeLiteStageOneField Code = 40323   // lite parser: a pipeline stage spec must contain exactly one field
+	CodeUnknownStage      Code = 40324   // unrecognized pipeline stage name (aggregate lite-parser path)
+	CodeSkipNegative      Code = 15956   // argument to $skip cannot be negative
+	CodeLimitNotPositive  Code = 15958   // the $limit must be positive
+	CodeLimitArgInvalid   Code = 5107201 // $limit argument is not a valid non-negative integer (parse failure)
+	CodeSkipArgInvalid    Code = 5107200 // $skip argument is not a valid non-negative integer (parse failure)
+	CodeSortStageEmpty    Code = 15976   // $sort stage must have at least one sort key
+	CodeCountFieldType    Code = 40156   // $count field must be a non-empty string
+	CodeCountFieldDollar  Code = 40158   // $count field cannot be $-prefixed
+	CodeCountFieldNul     Code = 40159   // $count field cannot contain a NUL
+	CodeCountFieldDot     Code = 40160   // $count field cannot contain '.'
+	// A distinct key is validated as a FieldPath (CodeFieldPathEmptyPath/EndDot/Empty, declared below); an
+	// embedded NUL is rejected first with its own code.
+	CodeDistinctKeyNullByte Code = 31032 // distinct key cannot contain an embedded NUL byte
 
 	// $addFields/$set (+ the shared projection-spec validator).
 	CodeProjectSpecNotObject Code = 40272 // a $addFields/$set/$project spec must be an object
