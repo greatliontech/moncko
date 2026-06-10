@@ -146,7 +146,7 @@ func genElemValueBody(t *rapid.T) bson.D {
 // genFieldPredicate generates the right-hand side of a {field: …} clause: an equality value or one of
 // the path/array operators.
 func genFieldPredicate(t *rapid.T) any {
-	switch rapid.IntRange(0, 13).Draw(t, "pred") {
+	switch rapid.IntRange(0, 14).Draw(t, "pred") {
 	case 0:
 		return genConst(t) // equality
 	case 1:
@@ -159,7 +159,7 @@ func genFieldPredicate(t *rapid.T) any {
 	case 4:
 		return bD(bE("$exists", rapid.Bool().Draw(t, "exists")))
 	case 5:
-		return bD(bE("$type", rapid.SampledFrom([]any{"string", "double", "int", "long", "bool", "array", "object", "null", "number", "date"}).Draw(t, "type")))
+		return bD(bE("$type", genTypeArg(t)))
 	case 6:
 		return bD(bE("$size", rapid.IntRange(0, 5).Draw(t, "size")))
 	case 7:
@@ -184,10 +184,29 @@ func genFieldPredicate(t *rapid.T) any {
 	case 9:
 		return bD(bE("$elemMatch", genElemMatchBody(t)))
 	case 10:
-		if rapid.Bool().Draw(t, "notregex") {
-			return bD(bE("$not", genRegexLiteral(t))) // {$not: /re/} — negate the regex match
+		// $not negates a single field operator (or a /re/ literal). Span the comparison, membership,
+		// element, and structural operators MongoDB 8.0 allows inside $not — not just $gt/$lt/$eq/$in.
+		switch rapid.IntRange(0, 4).Draw(t, "notkind") {
+		case 0:
+			return bD(bE("$not", genRegexLiteral(t))) // {$not: /re/}
+		case 1:
+			op := rapid.SampledFrom([]string{"$gt", "$lt", "$gte", "$lte", "$eq", "$ne"}).Draw(t, "notcmp")
+			return bD(bE("$not", bD(bE(op, genConst(t)))))
+		case 2:
+			op := rapid.SampledFrom([]string{"$in", "$nin"}).Draw(t, "notin")
+			return bD(bE("$not", bD(bE(op, genInArray(t)))))
+		case 3:
+			switch rapid.IntRange(0, 3).Draw(t, "notfield") {
+			case 0:
+				return bD(bE("$not", bD(bE("$exists", rapid.Bool().Draw(t, "notexists")))))
+			case 1:
+				return bD(bE("$not", bD(bE("$type", genTypeArg(t)))))
+			default:
+				return bD(bE("$not", bD(bE("$size", rapid.IntRange(0, 4).Draw(t, "notsize")))))
+			}
+		default:
+			return bD(bE("$not", bD(bE("$mod", bson.A{int32(2), int32(0)})))) // negate a $mod predicate
 		}
-		return bD(bE("$not", bD(bE(rapid.SampledFrom([]string{"$gt", "$lt", "$eq", "$in"}).Draw(t, "notop"), genConst(t)))))
 	case 11:
 		re := bD(bE("$regex", rapid.SampledFrom([]any{"^a", "b", "[0-9]", "x.*", "5"}).Draw(t, "re")))
 		if opts := rapid.SampledFrom([]string{"", "i", "m", "s"}).Draw(t, "reopts"); opts != "" {
@@ -203,8 +222,64 @@ func genFieldPredicate(t *rapid.T) any {
 			return rapid.IntRange(0, 63).Draw(t, "bitpos") // bit positions in [0,63]
 		}), 0, 4).Draw(t, "nbits"))
 		return bD(bE(op, pos))
+	case 13:
+		// equality to an array or document — whole-array equality and field-order-sensitive document
+		// equality, bare or under $eq/$ne/$in (paths a scalar RHS never reaches).
+		v := genEqArrayDoc(t)
+		switch rapid.IntRange(0, 3).Draw(t, "eqadkind") {
+		case 0:
+			return bD(bE("$eq", v))
+		case 1:
+			return bD(bE("$ne", v))
+		case 2:
+			return bD(bE("$in", bson.A{v, genConst(t)}))
+		default:
+			return v
+		}
 	default:
 		return bD(bE("$nosuchop", 1)) // invalid operator → both backends must error with the same code
+	}
+}
+
+// genEqArrayDoc draws an array or a small {x?,y?} document as an equality right-hand side — the x/y keys
+// and corpus-sized scalars give it a real chance of equalling a corpus array/sub-document (field-order
+// sensitive), not just exercising the no-match path.
+func genEqArrayDoc(t *rapid.T) any {
+	if rapid.Bool().Draw(t, "eqarr") {
+		return genConstArray(t)
+	}
+	d := bD()
+	for _, k := range []string{"x", "y"} {
+		if rapid.Bool().Draw(t, "eqdk_"+k) {
+			d = append(d, bE(k, genConst(t)))
+		}
+	}
+	return d
+}
+
+// typeAliases / typeCodes are the BSON type forms a $type predicate accepts in MongoDB 8.0 (a "number"
+// alias matches any numeric, MinKey is -1 and MaxKey is 127). Deprecated types (undefined/dbPointer/
+// symbol/code) are omitted — the driver cannot store them, so they would only ever match nothing.
+var (
+	typeAliases = []string{"double", "string", "object", "array", "binData", "objectId", "bool", "date", "null", "regex", "int", "timestamp", "long", "decimal", "minKey", "maxKey", "number"}
+	typeCodes   = []int{1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 16, 17, 18, 19, -1, 127}
+)
+
+// genTypeArg draws a $type argument in any of MongoDB 8.0's three accepted forms: a single alias string, a
+// single numeric type code, or a (non-empty) array mixing aliases and codes.
+func genTypeArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "typeargkind") {
+	case 0:
+		return int32(rapid.SampledFrom(typeCodes).Draw(t, "typecode"))
+	case 1, 2:
+		return rapid.SampledFrom(typeAliases).Draw(t, "typealias")
+	default:
+		return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			if rapid.Bool().Draw(t, "taa") {
+				return rapid.SampledFrom(typeAliases).Draw(t, "tav")
+			}
+			return int32(rapid.SampledFrom(typeCodes).Draw(t, "tcv"))
+		}), 1, 3).Draw(t, "typearr"))
 	}
 }
 
@@ -246,7 +321,10 @@ func genFilter(t *rapid.T, depth int) bson.D {
 	if rapid.IntRange(0, 7).Draw(t, "alwaysbool") == 0 {
 		return genAlwaysBool(t)
 	}
-	field := rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "field")
+	// Plain fields, a nested key (a.x), and numeric array-offset paths — a terminal offset (a.0) yields the
+	// element as-is (no leaf-array expansion), a non-terminal offset (a.0.x) descends into the element, and
+	// "01" is not a canonical offset so it reads as a (non-matching) field name.
+	field := rapid.SampledFrom([]string{"a", "b", "c", "a.x", "a.0", "a.1", "a.0.x", "b.0", "a.01"}).Draw(t, "field")
 	return bD(bE(field, genFieldPredicate(t)))
 }
 

@@ -96,3 +96,56 @@ func TestDiffArithDecimalAgreement(t *testing.T) {
 		runTrial(t, b, coll, trial)
 	})
 }
+
+// genArithPromoteNum draws a non-decimal numeric operand biased to the int32→int64→double promotion
+// boundaries: small/extreme int32, int64 around the int32 edge / 2^53 / int64 extremes, and integral
+// doubles. A NumberDecimal is deliberately excluded (its byte-fidelity is the decimal-agreement run's job).
+func genArithPromoteNum(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "apn") {
+	case 0:
+		return value.Int32(rapid.Int32().Draw(t, "ap32"))
+	case 1:
+		return value.Int32(int32(rapid.SampledFrom([]int{0, 1, -1, 2000000000, -2000000000, 2147483647, -2147483648}).Draw(t, "ap32e")))
+	case 2:
+		return value.Int64(rapid.Int64().Draw(t, "ap64"))
+	case 3:
+		return value.Int64(rapid.SampledFrom([]int64{0, 1, -1, 4000000000, 9007199254740992, 9007199254740993, 9223372036854775807, -9223372036854775808}).Draw(t, "ap64e"))
+	default:
+		return value.Double(float64(rapid.SampledFrom([]int64{0, 1, -1, 4000000000, 9007199254740992}).Draw(t, "apd")))
+	}
+}
+
+func genArithPromoteDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("a", genArithPromoteNum(t))
+	d.Set("b", genArithPromoteNum(t))
+	raw, err := d.ToRaw()
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// genArithPromoteSpec projects {r: {op: [$a, $b]}} for a type-promoting op so the byteExact compare pins the
+// RESULT TYPE (int32 vs int64 vs double) MongoDB 8.0 produces — int32⊕int32 overflowing to int64, and
+// int64⊕int64 overflowing to double. The single-operand region runs apply an int identity (so $a's type is
+// preserved and no promotion is reached); this two-non-identity-operand run is what proves the promotion.
+func genArithPromoteSpec(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$add", "$subtract", "$multiply"}).Draw(t, "apop")
+	return bD(bE("r", bD(bE(op, bson.A{"$a", "$b"}))))
+}
+
+// TestDiffArithPromotionAgreement is the non-decimal counterpart to TestDiffArithDecimalAgreement: a
+// byteExact $project of $add/$subtract/$multiply over two numeric operands straddling the int32/int64 and
+// 2^53/int64 overflow boundaries, pinning the result-type promotion against the oracle (the agreement runs
+// that vary both operands otherwise do so only through $expr comparison, which collapses numeric types).
+func TestDiffArithPromotionAgreement(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	trial := projectTrial(8, false, genArithPromoteDoc, genArithPromoteSpec, bsoncompare.ByteExact())
+	rapid.Check(t, func(t *rapid.T) {
+		runTrial(t, b, coll, trial)
+	})
+}
