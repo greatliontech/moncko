@@ -109,12 +109,14 @@ var pathlessOpDecls = func() []surface.AtomDecl {
 	for _, name := range queryPathlessTreeAtoms {
 		decls = append(decls, queryAtom(name, queryTreeRow(name)))
 	}
-	// Recognized-but-unimplemented (no parser bound → loud Unimplemented on dispatch). Oracle posture probed
-	// (as for path ops): client-facing operators carry failLoud; the internal-only $_internalPath, which
-	// mongod rejects (code 10065), carries bothReject. $text needs a text index the fixture creates
-	// oracle-side; the rest run by collection scan.
+	// $sampleRate is implemented but non-deterministic (it desugars to a per-document $rand draw), so it
+	// carries an EvidenceSampleRate row rather than a byte-exact matcher-tree row — the query-family
+	// analogue of $rand's EvidenceExprRand. The rest below are recognized-but-unimplemented (no parser
+	// bound → loud Unimplemented on dispatch). Oracle posture probed (as for path ops): client-facing
+	// operators carry failLoud; the internal-only $_internalPath, which mongod rejects (code 10065),
+	// carries bothReject. $text needs a text index the fixture creates oracle-side; the rest run by scan.
 	return append(decls,
-		queryAtom("$sampleRate", failLoud("$sampleRate", "sample rate")),
+		queryAtom("$sampleRate", surface.Row(surface.EvidenceSampleRate, surface.Atom{Name: "$sampleRate"}, "argument")),
 		queryAtom("$where", failLoud("$where", "javascript runtime")),
 		queryAtom("$text", failLoud("$text", "text search")),
 		queryAtom("$jsonSchema", failLoud("$jsonSchema", "schema query")),

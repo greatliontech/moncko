@@ -41,6 +41,15 @@ func addQueryTreeRegionEvidence(m map[string][]string) {
 	}
 }
 
+// addSampleRateEvidence attributes $sampleRate's EvidenceSampleRate "argument" row to its non-determinism
+// contract tests (the query-family analogue of addExprRandEvidence): TestDiffSampleRateRapid lowers the
+// parse contract (boundary determinism + 0<p<1 acceptance + invalid-arg error-code parity), and
+// TestDiffSampleRateNotFolded pins the probabilistic case as a per-document selection.
+func addSampleRateEvidence(m map[string][]string) {
+	key := evidenceKey(surface.FamilyQueryPathless, "$sampleRate", "argument")
+	m[key] = append(m[key], "TestDiffSampleRateRapid", "TestDiffSampleRateNotFolded")
+}
+
 // TestQueryTreeAtomsAreGenFilterEmitted pins the EvidenceQueryTree rows (catalogue.QueryPathTreeAtoms ∪
 // QueryPathlessTreeAtoms) equal to the operators genFilter actually emits (genFilterOps) — both directions.
 func TestQueryTreeAtomsAreGenFilterEmitted(t *testing.T) {

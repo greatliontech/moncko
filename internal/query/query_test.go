@@ -2,9 +2,11 @@ package query
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/value"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -15,7 +17,6 @@ func TestRecognizedUnimplementedQueryOperatorsAreLoud(t *testing.T) {
 	}{
 		{"path $geoNear", bson.D{{Key: "a", Value: bson.D{{Key: "$geoNear", Value: bson.D{}}}}}},
 		{"path $within", bson.D{{Key: "a", Value: bson.D{{Key: "$within", Value: bson.D{}}}}}},
-		{"top-level $sampleRate", bson.D{{Key: "$sampleRate", Value: 0.5}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse(rawFilter(t, tc.filter))
@@ -58,6 +59,93 @@ func TestAlwaysBooleanPredicates(t *testing.T) {
 			_, err := Parse(rawFilter(t, bson.D{{Key: "$alwaysFalse", Value: tc.arg}}))
 			assertQueryCode(t, err, mongoerr.CodeFailedToParse)
 		})
+	}
+}
+
+// TestSampleRatePredicate pins the $sampleRate parse contract: the boundaries are deterministic (p==0
+// matches no document, p==1 every document), 0<p<1 parses as a probabilistic predicate, and out-of-range
+// / NaN / non-numeric arguments are BadValue at parse time. It is top-level only — inside a field operator
+// sub-document it is an unknown operator (BadValue), matching mongod's kUserSubDocument rejection code. The
+// probabilistic selection itself is non-deterministic, so it is verified against the oracle by the
+// EvidenceSampleRate contract differential (TestDiffSampleRateRapid / TestDiffSampleRateNotFolded).
+//
+// The sub-document rejection is BadValue on both backends (moncko: unknown path operator via parseSub;
+// mongod: unknown operator at a field sub-document, or the kUserSubDocument guard inside $elemMatch).
+func TestSampleRatePredicate(t *testing.T) {
+	doc := bson.D{{Key: "a", Value: int32(1)}}
+	if matchRawFilter(t, bson.D{{Key: "$sampleRate", Value: 0.0}}, doc) {
+		t.Error("$sampleRate: 0.0 must match no document")
+	}
+	if !matchRawFilter(t, bson.D{{Key: "$sampleRate", Value: 1.0}}, doc) {
+		t.Error("$sampleRate: 1.0 must match every document")
+	}
+	if matchRawFilter(t, bson.D{{Key: "$sampleRate", Value: int32(0)}}, doc) {
+		t.Error("$sampleRate: int 0 must match no document")
+	}
+	if !matchRawFilter(t, bson.D{{Key: "$sampleRate", Value: int32(1)}}, doc) {
+		t.Error("$sampleRate: int 1 must match every document")
+	}
+	if _, err := Parse(rawFilter(t, bson.D{{Key: "$sampleRate", Value: 0.5}})); err != nil {
+		t.Errorf("$sampleRate: 0.5 must parse as a probabilistic predicate: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		arg  any
+	}{
+		{"negative", -0.1},
+		{"above-one", 1.5},
+		{"two", int32(2)},
+		{"nan", math.NaN()},
+		{"string", "x"},
+		{"bool", true},
+	} {
+		t.Run("badarg/"+tc.name, func(t *testing.T) {
+			_, err := Parse(rawFilter(t, bson.D{{Key: "$sampleRate", Value: tc.arg}}))
+			assertQueryCode(t, err, mongoerr.CodeBadValue)
+		})
+	}
+	t.Run("sub-document-rejected", func(t *testing.T) {
+		_, err := Parse(rawFilter(t, bson.D{{Key: "a", Value: bson.D{{Key: "$sampleRate", Value: 0.5}}}}))
+		assertQueryCode(t, err, mongoerr.CodeBadValue)
+	})
+}
+
+// TestSampleRateProbability pins the 0<p<1 desugaring ({$lt: [{$rand}, p]}): it must select with
+// probability p. Parse once and evaluate many times (each Matches re-draws $rand); the observed rate must
+// sit in a band around p — wide enough that a correct implementation effectively never flakes (~1e-11),
+// tight enough to catch a wrong probability (a folded constant, 1-p, or a hardcoded value). This is the
+// magnitude teeth the conformance not-folded property (proper-subset only) does not provide.
+func TestSampleRateProbability(t *testing.T) {
+	const (
+		n  = 4000
+		p  = 0.3
+		lo = 0.25
+		hi = 0.35
+	)
+	dr, err := bson.Marshal(bson.D{{Key: "a", Value: int32(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := value.FromRaw(bson.Raw(dr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(rawFilter(t, bson.D{{Key: "$sampleRate", Value: p}}))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	matched := 0
+	for range n {
+		ok, err := m.Matches(doc, nil)
+		if err != nil {
+			t.Fatalf("match: %v", err)
+		}
+		if ok {
+			matched++
+		}
+	}
+	if rate := float64(matched) / n; rate < lo || rate > hi {
+		t.Errorf("$sampleRate %v selected %d/%d (rate %.3f) — outside [%.2f,%.2f], the desugared probability looks wrong", p, matched, n, rate, lo, hi)
 	}
 }
 

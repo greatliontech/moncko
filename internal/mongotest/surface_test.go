@@ -303,6 +303,7 @@ func surfaceEvidence() map[string][]string {
 	addExprTreeRegionEvidence(m)
 	addExprRandEvidence(m)
 	addQueryTreeRegionEvidence(m)
+	addSampleRateEvidence(m)
 	addCommandDifferentialEvidence(m)
 	addStageDifferentialEvidence(m)
 	return m

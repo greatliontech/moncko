@@ -337,6 +337,7 @@ var nonPayloadRunners = map[surface.EvidenceRunner]bool{
 	surface.EvidenceExprTree:            true, // evidenced by the genExpr tree differential (addExprTreeRegionEvidence)
 	surface.EvidenceExprRand:            true, // evidenced by the $rand contract tests (addExprRandEvidence)
 	surface.EvidenceQueryTree:           true, // evidenced by the genFilter matcher-tree differential (addQueryTreeRegionEvidence)
+	surface.EvidenceSampleRate:          true, // evidenced by the $sampleRate contract tests (addSampleRateEvidence)
 	surface.EvidenceCommandDifferential: true, // evidenced by command differentials (addCommandDifferentialEvidence)
 	surface.EvidenceStageDifferential:   true, // evidenced by stage differentials (addStageDifferentialEvidence)
 }

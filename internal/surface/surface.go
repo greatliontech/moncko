@@ -155,6 +155,7 @@ const (
 	EvidenceExprTree              EvidenceRunner = "exprTree"
 	EvidenceExprRand              EvidenceRunner = "exprRand"
 	EvidenceQueryTree             EvidenceRunner = "queryTree"
+	EvidenceSampleRate            EvidenceRunner = "sampleRate"
 	EvidenceCommandDifferential   EvidenceRunner = "commandDifferential"
 	EvidenceStageDifferential     EvidenceRunner = "stageDifferential"
 	EvidenceBothReject            EvidenceRunner = "bothReject"
@@ -556,6 +557,19 @@ var Runners = map[EvidenceRunner]RunnerDef{
 		Expectation: ExpectationParity,
 		Oracle:      OracleStandaloneOK,
 		Compare:     []Compare{CompareByteExact},
+		Placement:   []Placement{PlacementCursorReply},
+	},
+	// EvidenceSampleRate attributes $sampleRate, the probabilistic match predicate. mongod simplifies the
+	// boundaries (0.0 → matches none, 1.0 → matches all — deterministic) and desugars 0 < p < 1 to
+	// {$expr: {$lt: [{$rand: {}}, p]}}, a per-document non-deterministic selection. Like EvidenceExprRand,
+	// the differential verifies the observable contract (parse/level/error parity + boundary determinism +
+	// a not-folded per-document selection) rather than a cross-backend document comparison — hence
+	// CompareNonDeterministic. The match runs in a find, so the selection surfaces in the cursor reply.
+	EvidenceSampleRate: {
+		Name:        EvidenceSampleRate,
+		Expectation: ExpectationParity,
+		Oracle:      OracleStandaloneOK,
+		Compare:     []Compare{CompareNonDeterministic},
 		Placement:   []Placement{PlacementCursorReply},
 	},
 	// EvidenceBothReject attributes recognized-but-unimplemented atoms the oracle ALSO rejects (with its own
