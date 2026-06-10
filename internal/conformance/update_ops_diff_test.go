@@ -295,7 +295,7 @@ func TestDiffFindAndModifyRapid(t *testing.T) {
 // TestDiffFindAndModifyPipelineRapid: a findAndModify whose `update` is the array (pipeline) form must
 // agree with the oracle on the reply (n/updatedExisting/upserted + the returned pre/post-image value)
 // AND on the resulting collection — findAndModify routes a pipeline update through the same executor as
-// the update command (mongod's update_driver → pipeline_executor.cpp), so this pins that the
+// the update command (mongod's update driver → pipeline executor, MongoDB 8.0), so this pins that the
 // single-document findAndModify path applies it identically (incl. new:true/false and upsert-seed).
 // Distinct-key random corpus (genReshapeDoc), like TestDiffUpdatePipelineRapid. The focused
 // duplicate-input cases are pinned in TestDiffUpdatePipelineDuplicateInput; the random corpus stays

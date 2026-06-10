@@ -12,7 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// groupExec is a compiled $group stage (document_source_group_base.cpp + the accumulator family). It
+// groupExec is a compiled $group stage (the $group base plus the accumulator family). It
 // partitions the input stream by a group-key expression (_id) and, per group, runs a set of
 // accumulators. Group equality is the canonical value order (value.Compare == 0), so 1, 1L and 1.0
 // share a group; the representative _id output is the first key seen. Output is one document per
@@ -141,9 +141,9 @@ func parseGroup(spec bson.Raw, vars *expr.Vars) (*groupExec, error) {
 	return g, nil
 }
 
-// parseGroupID parses the _id group-key expression (parseIdExpression): an empty object groups on the
+// parseGroupID parses the _id group-key expression: an empty object groups on the
 // constant {}; an object whose first field is $-prefixed is an operator expression; any other object
-// is a document key (an ExpressionObject) that may not use inclusion-style number/bool fields (17390);
+// is a document key (an object-literal expression) that may not use inclusion-style number/bool fields (17390);
 // anything else (field path, constant) is a plain operand.
 func parseGroupID(rv bson.RawValue, vars *expr.Vars) (expr.Expr, error) {
 	if doc, ok := rv.DocumentOK(); ok {
@@ -167,8 +167,7 @@ func isNumberOrBool(v value.Value) bool {
 	return value.IsNumeric(v)
 }
 
-// parseAccStatement parses one accumulator field {<field>: {<$acc>: <arg>}}
-// (AccumulationStatement::parseAccumulationStatement).
+// parseAccStatement parses one accumulator field {<field>: {<$acc>: <arg>}}.
 func parseAccStatement(field string, val bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	doc, ok := val.DocumentOK()
 	sel, _ := bson.Raw(doc).Elements()
@@ -187,7 +186,7 @@ func parseAccStatement(field string, val bson.RawValue, vars *expr.Vars) (groupA
 	accName := sel[0].Key()
 	argRV := sel[0].Value()
 	// The array-unary check (40237) is structural and applies to EVERY accumulator before its parser
-	// runs (accumulation_statement.cpp:104), so an array spec is "is a unary operator" even for the
+	// runs, so an array spec is "is a unary operator" even for the
 	// object-spec accumulators ($minN, $topN, $percentile, …) — it precedes their spec parsing.
 	if argRV.Type == bson.TypeArray {
 		return groupAcc{}, mongoerr.Newf(mongoerr.CodeAccUnary, "The %s accumulator is a unary operator", accName)
@@ -226,8 +225,8 @@ func parseAccStatement(field string, val bson.RawValue, vars *expr.Vars) (groupA
 	return groupAcc{name: field, kind: kind, arg: arg}, nil
 }
 
-// parseNAcc parses an N-accumulator statement {<field>: {$minN|$maxN|$firstN|$lastN: {input, n}}}
-// (accumulator_multi.cpp parseArgs): the spec must be an object with exactly the 'input' and 'n'
+// parseNAcc parses an N-accumulator statement {<field>: {$minN|$maxN|$firstN|$lastN: {input, n}}}:
+// the spec must be an object with exactly the 'input' and 'n'
 // fields. 'input' is the per-document argument and 'n' is the per-group count expression.
 func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	specCode := mongoerr.CodeNAccMinMaxSpec
@@ -269,7 +268,7 @@ func parseNAcc(field string, kind accumKind, accName string, argRV bson.RawValue
 }
 
 // parseTopBottom parses a $top/$bottom/$topN/$bottomN statement {output, sortBy[, n]}
-// (accumulator_multi.cpp accumulatorNParseArgs, needSortBy=true). The single variants ($top/$bottom)
+// (these accumulators require a sortBy). The single variants ($top/$bottom)
 // take an implicit n=1 and do NOT accept an explicit 'n' field — it falls into the unknown-argument
 // branch (5788002). The output expression is stored as arg; sortBy compiles to field-path sort parts;
 // for the N variants 'n' is the per-group count expression. Missing-field codes (5788003/4/5) are
@@ -323,8 +322,8 @@ func parseTopBottom(field string, kind accumKind, accName string, argRV bson.Raw
 	return acc, nil
 }
 
-// parseSortBy compiles a $top/$bottom sortBy object into field-path sort parts (sort_pattern.cpp):
-// each field maps to a numeric direction (safeNumberLong; must be 1 ascending or -1 descending, else
+// parseSortBy compiles a $top/$bottom sortBy object into field-path sort parts:
+// each field maps to a numeric direction (coerced to a long; must be 1 ascending or -1 descending, else
 // 15975; a non-number is 15974) and a "$<field>" path expression resolved against the input document.
 // A duplicate field is 7472500. $meta sort keys are not supported here.
 func parseSortBy(rv bson.RawValue) ([]sortKeyPart, error) {
@@ -365,7 +364,7 @@ func parseSortBy(rv bson.RawValue) ([]sortKeyPart, error) {
 }
 
 // fieldPathExpr builds the "$<field>" field-path expression used as a $top/$bottom sort key, matching
-// mongod's construction of the sortFields argument (accumulator_multi.cpp parseTopBottomN).
+// mongod's construction of the sort-fields argument.
 func fieldPathExpr(field string) (expr.Expr, error) {
 	tp, data, err := bson.MarshalValue("$" + field)
 	if err != nil {
@@ -375,10 +374,10 @@ func fieldPathExpr(field string) (expr.Expr, error) {
 }
 
 // parsePercentileMedian parses a $percentile {input, p, method} or $median {input, method} statement
-// (accumulator_percentile.cpp / .idl, a strict struct). 8.0.23 supports only method "approximate"
+// (a strict struct). 8.0.23 supports only method "approximate"
 // (BadValue otherwise). The struct is strict: an unrecognised field is 40415 and a missing required
 // field is 40414 (checked after the field loop). The method validator runs while iterating, so a bad
-// method outranks a missing field; 'p' contents are validated after the IDL parse (parseP). $median
+// method outranks a missing field; 'p' contents are validated after the struct parse. $median
 // has no 'p' field (so a 'p' field is "unknown") and uses an implicit p=[0.5].
 func parsePercentileMedian(field string, kind accumKind, accName string, argRV bson.RawValue, vars *expr.Vars) (groupAcc, error) {
 	median := kind == accMedian
@@ -431,7 +430,7 @@ func parsePercentileMedian(field string, kind accumKind, accName string, argRV b
 	return groupAcc{name: field, kind: kind, arg: arg, pcts: pcts}, nil
 }
 
-// parsePercentileArray validates the $percentile 'p' field (accumulator_percentile.cpp parseP): a
+// parsePercentileArray validates the $percentile 'p' field: a
 // non-empty array (7750301) of numbers (7750302) each in [0.0, 1.0] (7750303). In a $group the array
 // is a literal, so the constant-expression requirement (7750300) is implicit.
 func parsePercentileArray(rv bson.RawValue) ([]float64, error) {
@@ -505,7 +504,7 @@ func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
 // validateAccN coerces and validates an N-accumulator's 'n'. mongo 8.0.23 runs these accumulators through
 // the SBE $group path, which requires 'n' to be losslessly coercible to a positive 64-bit integer and
 // reports a single 7548606 for a constant 'n' that is non-numeric, fractional, or non-positive
-// (sbe_stage_builder_accumulator.cpp) — not the classic interpreter's distinct codes.
+// — not the classic interpreter's distinct codes.
 func validateAccN(v value.Value) (int, error) {
 	if value.IsNumeric(v) {
 		f := numToFloat(v)
@@ -741,7 +740,7 @@ func (a *lastAcc) result() value.Value {
 }
 
 // pushAcc collects the non-missing inputs into an array (null/undefined are kept; only missing is
-// dropped, per accumulator_push.cpp).
+// dropped).
 type pushAcc struct{ arr value.Array }
 
 func (a *pushAcc) add(v value.Value) error {
@@ -794,8 +793,7 @@ func (a *addToSetAcc) result() value.Value {
 }
 
 // mergeObjectsAcc merges the input documents into one (later fields override earlier; a missing field
-// is skipped, null/undefined kept). A nullish input is skipped; any other non-document input is 40400
-// (accumulator_merge_objects.cpp).
+// is skipped, null/undefined kept). A nullish input is skipped; any other non-document input is 40400.
 type mergeObjectsAcc struct{ out *value.Document }
 
 func (a *mergeObjectsAcc) add(v value.Value) error {
@@ -817,10 +815,10 @@ func (a *mergeObjectsAcc) add(v value.Value) error {
 func (a *mergeObjectsAcc) result() value.Value { return a.out }
 
 // percentileAcc implements $percentile (an array result, one value per requested p) and $median (a
-// single value, p=[0.5]) — accumulator_percentile.cpp. 8.0.23 uses the t-digest "approximate" method,
+// single value, p=[0.5]). 8.0.23 uses the t-digest "approximate" method,
 // but for the group sizes a $group sees (far below the t-digest delta) no centroid is ever compacted,
 // so every value stays its own weight-1 centroid and the result is the EXACT nearest-rank percentile:
-// the value at computeTrueRank(n, p) in the sorted finite inputs (p>=1 → max, p<=0 → min). Inputs are
+// the value at the true rank for (n, p) in the sorted finite inputs (p>=1 → max, p<=0 → min). Inputs are
 // taken as float64 (non-numeric ignored). An empty group yields N nulls ($percentile) or null
 // ($median). Output values are always doubles (t-digest converts inputs to double).
 type percentileAcc struct {
@@ -859,7 +857,7 @@ func (a *percentileAcc) result() value.Value {
 	return out
 }
 
-// percentileRank is mongod's PercentileAlgorithm::computeTrueRank (percentile_algo.h): the 0-based rank
+// percentileRank is MongoDB 8.0's true-rank computation: the 0-based rank
 // of the p-th percentile over n sorted values. p>=1 selects the max (n-1); p<=0 selects the min (0).
 func percentileRank(n int, p float64) int {
 	if p >= 1.0 {
@@ -872,14 +870,14 @@ func percentileRank(n int, p float64) int {
 	return r
 }
 
-// topBottomNAcc implements $top/$bottom/$topN/$bottomN (accumulator_multi.cpp AccumulatorTopBottomN).
+// topBottomNAcc implements $top/$bottom/$topN/$bottomN.
 // It keeps the n elements with the smallest ($top, sense=+1) or largest ($bottom, sense=-1) sort keys
-// under the sortBy order. mongod backs this with a bounded std::multimap keyed by the sort key: at
-// capacity a strictly-better newcomer evicts the current worst (for $top the largest-key element,
-// std::prev(end); for $bottom the smallest-key element, begin), and a tie at the boundary keeps the
+// under the sortBy order. mongod backs this with a bounded sorted multimap keyed by the sort key: at
+// capacity a strictly-better newcomer evicts the current worst (for $top the largest-key element;
+// for $bottom the smallest-key element), and a tie at the boundary keeps the
 // first-seen element. The eviction is order-dependent, so this is a faithful simulation rather than a
-// single sort: `kept` is held sorted by (sortKey asc, insertion-seq asc) — exactly the multimap's
-// iteration order — so getValue reads off directly (both senses iterate begin→end, i.e. ascending
+// single sort: `kept` is held sorted by (sortKey asc, insertion-seq asc) — exactly the sorted-multimap
+// iteration order — so the result reads off directly (both senses iterate front-to-back, i.e. ascending
 // sort-key order). The single variants ($top/$bottom) use n=1 and emit the lone output value (null if
 // the group was empty); the N variants emit the array.
 type topBottomNAcc struct {
@@ -917,7 +915,7 @@ func (a *topBottomNAcc) cmpKey(x, y []value.Value) int {
 }
 
 // insertSorted places e before the first kept element with a strictly-greater sort key, so equal keys
-// stay in insertion order (FIFO) — matching std::multimap::insert.
+// stay in insertion order (FIFO) — matching mongod's sorted-multimap insertion.
 func (a *topBottomNAcc) insertSorted(e topBottomEntry) {
 	idx := len(a.kept)
 	for i := range a.kept {

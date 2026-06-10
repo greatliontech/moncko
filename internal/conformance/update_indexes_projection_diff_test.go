@@ -506,7 +506,7 @@ func TestDiffUpdateArrayFilterRapid(t *testing.T) {
 }
 
 // --- $push modifiers ($each / $position / $slice / $sort): insert the $each values at $position,
-// then $sort the whole array, then $slice it (push_node.cpp). The corpus carries a scalar array
+// then $sort the whole array, then $slice it (MongoDB 8.0). The corpus carries a scalar array
 // "arr" (sometimes a non-array, to hit "must be an array") and a document array "ds" (for $sort by
 // field). The generator spans the valid combinations and the parse errors. ---
 

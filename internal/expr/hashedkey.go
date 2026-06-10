@@ -5,7 +5,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// hashedkey.go — $toHashedIndexKey (ExpressionToHashedIndexKey, expression.cpp): the BSONElementHasher
+// hashedkey.go — $toHashedIndexKey (MongoDB 8.0): the BSONElementHasher
 // hash64 of the argument's value with the default seed, the value mongod stores for a hashed index /
 // hashed shard key. Unlike the fixed-arity single-argument operators, its parse is parseOperand on the
 // raw argument (NOT parseArguments), so an array argument is a single array value to hash — never an

@@ -129,7 +129,7 @@ func (s *Store) Insert(ns string, docs []bson.Raw, ordered bool) (int, []WriteEr
 // prepareDoc returns the document to store and its decoded _id. If the document has no _id, a fresh
 // ObjectID is prepended (mongod adds _id at the front). Any top-level field that is an empty timestamp
 // (Timestamp(0,0)) is replaced with a server cluster timestamp, exactly as mongod does on insert
-// (object_replace_executor.cpp); _id and nested fields are exempt. The result is what gets stored and
+// (MongoDB 8.0); _id and nested fields are exempt. The result is what gets stored and
 // later returned by find (byte-faithful — untouched unless a replacement actually occurs).
 func (s *Store) prepareDoc(raw bson.Raw) (bson.Raw, value.Value, *mongoerr.CommandError) {
 	var doc bson.Raw
@@ -151,7 +151,7 @@ func (s *Store) prepareDoc(raw bson.Raw) (bson.Raw, value.Value, *mongoerr.Comma
 }
 
 // replaceEmptyTimestamps rewrites every top-level field that is an empty timestamp (Timestamp(0,0))
-// with a fresh server cluster timestamp — mongod's insert behavior (object_replace_executor.cpp:78):
+// with a fresh server cluster timestamp — mongod's insert behavior (MongoDB 8.0):
 // the loop is top-level only (nested timestamps are kept) and _id is exempt. The exact value is a
 // server-generated source (like a generated _id), not byte-reproducible across servers. The bytes are
 // returned untouched when no top-level empty timestamp is present (the common case).
@@ -342,7 +342,7 @@ type UpdateResult struct {
 // no match, the document built by mkInsert is inserted (its _id generated like a normal insert). Matching,
 // mutation, and the upsert are atomic under the write lock.
 // replacementRaw, when non-nil, is the raw replacement document for a replacement-style update: nModified
-// then follows mongod's object_replace_executor noop rule (binaryEqual(original, replacement)) rather
+// then follows mongod's replacement-update noop rule (binaryEqual(original, replacement)) rather
 // than the operator rule (the re-encoded document differs from the original), so a replacement that
 // omits _id but reconstructs the same stored bytes still counts as modified.
 func (s *Store) Update(ns string, pred func(bson.Raw) (bool, error), apply func(*value.Document) (bool, error), multi, upsert bool, mkInsert func() (bson.Raw, error), replacementRaw bson.Raw) (UpdateResult, *mongoerr.CommandError) {

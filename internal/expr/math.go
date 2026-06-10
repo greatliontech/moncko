@@ -9,7 +9,7 @@ import (
 )
 
 // Math expressions ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow + trig), grounded in
-// expression.cpp / expression_trigonometric.h (r8.0.23). int32/int64/double are computed with Go's math
+// MongoDB 8.0. int32/int64/double are computed with Go's math
 // (transcendental result low bits compared under bounded double tolerance — libm vs Go math differ by a
 // few ULPs).
 //

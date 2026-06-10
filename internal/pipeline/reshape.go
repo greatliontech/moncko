@@ -11,8 +11,8 @@ import (
 )
 
 // projExec is a compiled single-document reshape — $project / $addFields / $set / $unset. It mirrors
-// mongo r8.0.23's projection executors (projection_node.cpp + {inclusion,exclusion,add_fields}_
-// projection_executor.cpp), which share one ProjectionNode tree and differ only in a handful of
+// MongoDB 8.0's inclusion/exclusion/add-fields projection executors, which share one projection-node
+// tree and differ only in a handful of
 // per-mode behaviours. The three modes:
 //
 //   - addition  ($addFields/$set): output = a copy of the input with the computed fields overlaid.
@@ -120,7 +120,7 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 		}
 		return out, nil
 	case modeExclusion:
-		// exclusion_projection_executor.h / $unset: each excluded field is REMOVED — its slot dropped
+		// exclusion / $unset: each excluded field is REMOVED — its slot dropped
 		// (unlike a $set-to-missing tombstone, which keeps the field's slot). The difference is observable
 		// when a later pipeline stage re-adds the field: it appends at the end rather than reusing the slot.
 		out := in.Clone()
@@ -145,7 +145,7 @@ func (e *projExec) apply(in *value.Document) (*value.Document, error) {
 	}
 }
 
-// applyProjections is the path phase (projection_node.cpp applyProjections): iterate the input fields
+// applyProjections is the path phase: iterate the input fields
 // in order, keeping included leaves / recursing children (inclusion), or removing excluded leaves /
 // recursing children (exclusion). For inclusion, out starts empty; for exclusion, out is a clone of
 // the input, so unmentioned fields survive. An excluded leaf is REMOVED (slot dropped). Raw-backed
@@ -198,8 +198,8 @@ func (n *projNode) applyProjections(in *value.Document, out *value.Document, isI
 	}
 }
 
-// applyProjectionsToValue descends a child subtree into a field value (projection_node.cpp
-// applyProjectionsToValue): a document recurses; an array maps element-wise (aggregate's array
+// applyProjectionsToValue descends a child subtree into a field value:
+// a document recurses; an array maps element-wise (aggregate's array
 // recursion policy is kRecurseNestedArrays, so nested arrays are descended too) dropping any element
 // that becomes Missing unless a computed field needs it later; a scalar is dropped (inclusion) or
 // kept (exclusion).
@@ -237,7 +237,7 @@ func (n *projNode) applyProjectionsToValue(v value.Value, isIncl bool, rawFastPa
 	}
 }
 
-// applyExpressions is the computed phase (projection_node.cpp applyExpressions): in spec order,
+// applyExpressions is the computed phase: in spec order,
 // evaluate each computed leaf and overlay it, and recurse into each child whose subtree contains
 // computed fields (a pure-projection child was already handled in the path phase). Path leaves carry
 // no computed work. Expressions read the original root (via ctx); children descend into the value
@@ -266,8 +266,8 @@ func (n *projNode) applyExpressions(out *value.Document, ctx *expr.EvalCtx) erro
 	return nil
 }
 
-// applyExpressionsToValue overlays a computed subtree onto an existing value (projection_node.cpp
-// applyExpressionsToValue): a document is cloned and overlaid; an array maps element-wise (dropping
+// applyExpressionsToValue overlays a computed subtree onto an existing value:
+// a document is cloned and overlaid; an array maps element-wise (dropping
 // Missing); a scalar/missing is replaced by a fresh document of the computed fields (every node here
 // has hasComputed, so this always materialises).
 func (n *projNode) applyExpressionsToValue(cur value.Value, ctx *expr.EvalCtx) (value.Value, error) {
@@ -336,7 +336,7 @@ func ParseFindProjection(spec bson.Raw) (RawStage, error) {
 // --- $addFields / $set ---
 
 // parseAddFields compiles a $addFields/$set spec (mode=addition). Validation runs first (mirroring
-// mongo's ProjectionSpecValidator, which executes before the tree is built), so a path conflict or a
+// mongod's projection-spec validation, which executes before the tree is built), so a path conflict or a
 // malformed sub-spec outranks an expression parse error.
 func parseAddFields(spec bson.Raw, vars *expr.Vars) (*projExec, error) {
 	elems, err := spec.Elements()
@@ -398,9 +398,9 @@ func addFieldsBuild(root *projNode, prefix []string, val bson.RawValue, vars *ex
 	return root.insert(prefix, true, e)
 }
 
-// --- $addFields spec validator (ProjectionSpecValidator) ---
+// --- $addFields spec validator ---
 
-// projValidateElem mirrors ProjectionSpecValidator::parseElement: an object recurses, anything else
+// projValidateElem mirrors mongod's projection-spec element validation: an object recurses, anything else
 // registers its full path (checking for a conflict). path is the fully-qualified component list.
 func projValidateElem(val bson.RawValue, path []string, seen *[][]string) error {
 	if doc, ok := val.DocumentOK(); ok {
@@ -409,7 +409,7 @@ func projValidateElem(val bson.RawValue, path []string, seen *[][]string) error 
 	return ensureNoConflict(path, seen)
 }
 
-// projValidateNested mirrors ProjectionSpecValidator::parseNestedObject: a $-prefixed first field
+// projValidateNested mirrors mongod's projection-spec nested-object validation: a $-prefixed first field
 // makes the object an expression (which must be its only field, else 40181) registered at the
 // prefix; a dotted sub-field name is rejected (40183); otherwise the field recurses one level deeper.
 func projValidateNested(obj bson.Raw, prefix []string, seen *[][]string) error {
@@ -438,7 +438,7 @@ func projValidateNested(obj bson.Raw, prefix []string, seen *[][]string) error {
 }
 
 // ensureNoConflict registers path, erroring (40176) if it duplicates or prefix-overlaps a previously
-// seen path (e.g. 'a' and 'a.b', or 'a.b' twice) — mongo's ProjectionSpecValidator path-conflict rule.
+// seen path (e.g. 'a' and 'a.b', or 'a.b' twice) — mongod's projection-spec path-conflict rule.
 func ensureNoConflict(path []string, seen *[][]string) error {
 	for _, s := range *seen {
 		if componentPrefix(s, path) || componentPrefix(path, s) {
@@ -466,7 +466,7 @@ func componentPrefix(a, b []string) bool {
 }
 
 // fieldPathComponents splits a (possibly dotted) field name into components, rejecting an empty
-// component (mongo's FieldPath 15998); a top-level dotted key is allowed (unlike a dotted sub-field).
+// component (mongod's field-path rule, 15998); a top-level dotted key is allowed (unlike a dotted sub-field).
 func fieldPathComponents(key string) ([]string, error) {
 	comps := strings.Split(key, ".")
 	if slices.Contains(comps, "") {
@@ -490,7 +490,7 @@ type projParseCtx struct {
 	idExcluded  bool
 }
 
-// parseProject compiles a $project / find-projection spec (projection_parser.cpp parseAndAnalyze,
+// parseProject compiles a $project / find-projection spec (the
 // aggregate subset: no find-only $slice/$elemMatch/positional). It determines the projection
 // type, validates inclusion/exclusion mixing, and applies the _id default rules. allowEmpty selects
 // the find policy (an empty spec {} is a valid no-op exclusion) versus the aggregate policy (an empty
@@ -551,7 +551,7 @@ func (n *projNode) removeTopLevel(field string) {
 	n.order = slices.DeleteFunc(n.order, func(s string) bool { return s == field })
 }
 
-// projParseElement mirrors projection_parser.cpp parseElement (aggregate subset). It classifies each
+// projParseElement mirrors MongoDB 8.0's projection element parsing (aggregate subset). It classifies each
 // spec element as a sub-object (expression or nested sub-projection), an inclusion/exclusion flag, or
 // a computed literal, updating the type and tree.
 func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.RawValue, vars *expr.Vars) error {
@@ -643,8 +643,8 @@ func projParseElement(pc *projParseCtx, root *projNode, key string, val bson.Raw
 // --- $unset ---
 
 // parseUnset compiles a $unset spec: a string, or an array of strings, naming the (possibly dotted)
-// fields to remove. It is sugar for an exclusion projection {field:0,…} (document_source_project.cpp
-// buildExclusionProjectionSpecification), so it reuses the exclusion tree and its 31250 collision rule.
+// fields to remove. It is sugar for an exclusion projection {field:0,…},
+// so it reuses the exclusion tree and its 31250 collision rule.
 func parseUnset(val bson.RawValue) (*projExec, error) {
 	var fields []string
 	switch val.Type {

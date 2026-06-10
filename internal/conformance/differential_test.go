@@ -825,7 +825,7 @@ func genExpr(t *rapid.T, depth int, vars []string) any {
 			bE("in", genExpr(t, depth-1, inner)))))
 	case 9:
 		// $expr as an aggregation expression is the identity wrapper {$expr: X} ≡ X
-		// (expression.cpp:parseParenthesisExprObj); threading it through arbitrary positions exercises
+		// (MongoDB 8.0); threading it through arbitrary positions exercises
 		// it across every genExpr consumer (find $expr = classic, $project/$group/$addFields = SBE).
 		return bD(bE("$expr", genExpr(t, depth-1, vars)))
 	default:
@@ -865,7 +865,7 @@ func TestDiffExprRapid(t *testing.T) {
 }
 
 // TestDiffEmptyTimestamp: a top-level Timestamp(0,0) is a server-generated value — mongod (and now
-// moncko) replace it with a cluster timestamp on insert (object_replace_executor.cpp:78). The exact
+// moncko) replace it with a cluster timestamp on insert (MongoDB 8.0). The exact
 // value is non-deterministic (each server's own clock), so it is NOT byte-differentiable — like a
 // generated _id; the contract both backends honor is that the stored field is no longer Timestamp(0,0).
 // A NESTED empty timestamp and an _id empty timestamp are exempt → preserved byte-identically.

@@ -1,7 +1,7 @@
 # ValidateN double-coerces 'n' instead of mirroring coerceToLong (out-of-int64-range / >2^53 edges)
 
-Lands: when `accumulator.ValidateN` validates 'n' with mongod's type-aware `coerceToLong` semantics
-(accumulator_multi.cpp AccumulatorN::validateN) instead of `int64(value.CoerceToDouble(n))`
+Lands: when `accumulator.ValidateN` validates 'n' with MongoDB 8.0's type-aware `coerceToLong` semantics
+(the server's N-accumulator `validateN`) instead of `int64(value.CoerceToDouble(n))`
 
 ## The gap
 

@@ -79,8 +79,8 @@ func (p *parseCtx) withVar(name string) *parseCtx {
 }
 
 // Vars is the per-run correlated-variable cell for a $lookup sub-pipeline — moncko's collapse of
-// mongod's mutable Variables in the shared ExpressionContext (variables.cpp copyToExpCtx +
-// setConstantValue): the declared names are fixed at parse (so $$name validates, 17276) and the
+// mongod's mutable Variables in the shared ExpressionContext (MongoDB 8.0): the declared names are
+// fixed at parse (so $$name validates, 17276) and the
 // values are re-bound per input document (Bind) before each sub-pipeline run. A nil *Vars means "no
 // correlated variables"; every top-level (variable-free) call passes nil and is byte-identical to
 // the variable-free path. moncko aggregates single-threaded, so the single mutable cell read by
@@ -187,7 +187,7 @@ func ConstValue(e Expr) (value.Value, bool) {
 	return nil, false
 }
 
-// parseOperand dispatches a BSON value to a node kind (expression.cpp:parseOperand): a $-prefixed
+// parseOperand dispatches a BSON value to a node kind (MongoDB 8.0): a $-prefixed
 // string is a field path / variable; a single-$-field object is an operator; another object is an
 // object literal; an array is an array literal; anything else is a constant.
 func parseOperand(rv bson.RawValue, pc *parseCtx) (Expr, error) {
@@ -261,7 +261,7 @@ func parseArrayLiteral(arr bson.Raw, pc *parseCtx) (Expr, error) {
 }
 
 // parseArgs parses an operator's argument(s): an array yields one Expr per element; a non-array is a
-// single argument (expression.cpp:parseArguments).
+// single argument (MongoDB 8.0).
 func parseArgs(rv bson.RawValue, pc *parseCtx) ([]Expr, error) {
 	if rv.Type == bson.TypeArray {
 		arr, _ := rv.ArrayOK()

@@ -3,7 +3,7 @@ package value
 import "math"
 
 // Numeric arithmetic over the four numeric BSON types, matching mongod's aggregation arithmetic
-// (expression.cpp AddState / MultiplyState / ExpressionSubtract / ExpressionDivide / ExpressionMod):
+// ($add / $multiply / $subtract / $divide / $mod, MongoDB 8.0):
 // the result type follows the widest operand (Int < Long < Double < Decimal), int/long overflow
 // promotes to double, and an all-integer result is rendered int32-when-it-fits else int64
 // (Value::createIntOrLong). Decimal128 arithmetic (decimal_arith.go) computes the contract-relevant
@@ -245,7 +245,7 @@ func ModNumeric(a, b Value) (Value, bool) {
 }
 
 // SafeAdd / SafeMul are the binary arithmetic the update modifiers $inc/$mul use — mongod's SafeNum
-// (safe_num.cpp), NOT the aggregation AddState/MultiplyState. The promotion lattice is the same
+// (MongoDB 8.0), NOT the aggregation $add/$multiply. The promotion lattice is the same
 // (int32-op-int32 → int32-if-fits-else-int64; any double → double; any decimal → decimal) with one
 // crucial difference: once a NumberLong is involved the result is int64, and an int64 overflow yields
 // an INVALID result (ok=false) — which the caller raises as "Failed to apply" (BadValue) — rather than

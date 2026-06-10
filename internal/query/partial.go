@@ -5,14 +5,14 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// partialFilterMaxDepth is mongo's internalPartialFilterExpressionMaxDepth server parameter
-// (query_knobs.idl, r8.0.23 default 4): a partialFilterExpression node at depth d is rejected when
+// partialFilterMaxDepth is MongoDB 8.0's internalPartialFilterExpressionMaxDepth server parameter
+// (default 4): a partialFilterExpression node at depth d is rejected when
 // (d+1) > partialFilterMaxDepth.
 const partialFilterMaxDepth = 4
 
 // CheckPartialIndexFilter reports whether a filter is legal as a createIndexes
-// partialFilterExpression, a faithful port of MongoDB r8.0.23 index_catalog_impl.cpp
-// `_checkValidFilterExpressions`. Two things are validated, both yielding CannotCreateIndex (67) —
+// partialFilterExpression, a faithful port of MongoDB 8.0's partial-filter validation. Two things
+// are validated, both yielding CannotCreateIndex (67) —
 // the message is non-contractual, the code is the contract proven against the live oracle
 // (architecture §1):
 //
@@ -72,9 +72,9 @@ func checkPartial(m MatchExpr) error {
 	}
 }
 
-// checkPartialDepth mirrors the depth half of mongo's _checkValidFilterExpressions on the RAW filter,
-// reconstructing mongo's parse tree (expression_parser.cpp `parse`): a document's implicit $and is
-// unwrapped when it has exactly one child (line 465-466), each operator of a multi-operator field is
+// checkPartialDepth mirrors the depth half of MongoDB 8.0's partial-filter validation on the RAW filter,
+// reconstructing MongoDB 8.0's parse tree: a document's implicit $and is
+// unwrapped when it has exactly one child, each operator of a multi-operator field is
 // a SEPARATE child of that $and (parseSub adds each to the enclosing AND), and $and/$or are nesting
 // levels whose array elements parse one level deeper. `level` is the depth at which obj's resulting
 // node is placed.

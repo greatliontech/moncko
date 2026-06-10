@@ -7,8 +7,8 @@
 // unimplemented one's method returns the loud CommandNotSupported (it is fully defined, just not yet
 // implemented — implementing it means filling in its method body and, if strict, its field set). A name
 // absent from the table is not a real MongoDB command → CommandNotFound. Never a silent {ok:1}.
-// Strict wrappers make the top-level IDL envelope the first step of the command handler; detailed
-// argument semantics remain owned by the command parser.
+// Strict wrappers make the top-level field-set check (matching MongoDB 8.0's strict command envelope)
+// the first step of the command handler; detailed argument semantics remain owned by the command parser.
 package command
 
 import (
@@ -102,11 +102,11 @@ func lenientSpec(name string, h handlerFunc) commandSpec {
 // CommandNotSupported until they graduate to a real implementation.
 var commandSpecs = []commandSpec{
 	// handshake / diagnostic — implemented
-	lenientSpec("hello", (*Dispatcher).hello),    // strict:false: unknown handshake fields are tolerated
-	lenientSpec("ismaster", (*Dispatcher).hello), // legacy alias of hello; strict:false
+	lenientSpec("hello", (*Dispatcher).hello),    // lenient: unknown handshake fields are tolerated
+	lenientSpec("ismaster", (*Dispatcher).hello), // legacy alias of hello; lenient
 	strictSpec("ping", (*Dispatcher).ping),
 	strictSpec("endsessions", (*Dispatcher).endSessions),
-	lenientSpec("buildinfo", (*Dispatcher).buildInfo), // no IDL
+	lenientSpec("buildinfo", (*Dispatcher).buildInfo), // lenient: no strict field set in MongoDB 8.0
 
 	// reads + cursors
 	strictSpec("find", (*Dispatcher).find),

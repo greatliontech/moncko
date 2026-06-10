@@ -7,7 +7,7 @@ import (
 )
 
 // summation.go — DoubleDoubleSum is a faithful port of mongod's DoubleDoubleSummation
-// (util/summation.{h,cpp}): an error-free-transformation ("2Sum"/Neumaier) compensated sum that keeps a
+// (MongoDB 8.0): an error-free-transformation ("2Sum"/Neumaier) compensated sum that keeps a
 // (sum, addend) double-double pair so a long run of additions stays far more accurate than naive
 // left-to-right += — the algorithm the $sum/$avg accumulators use for their non-decimal running total.
 // Every step is exact IEEE-754 double arithmetic, and Go performs float64 operations at float64
@@ -21,7 +21,7 @@ type DoubleDoubleSum struct {
 	special float64 // simple running sum, returned when sum is NaN (keeps ±Inf from spuriously NaN-ing)
 }
 
-// fast2Sum returns (a+b, error) assuming |a| >= |b| (summation.h _fast2Sum).
+// fast2Sum returns (a+b, error) assuming |a| >= |b| (mongod's _fast2Sum).
 func fast2Sum(a, b float64) (s, t float64) {
 	s = a + b
 	z := s - a
@@ -29,7 +29,7 @@ func fast2Sum(a, b float64) (s, t float64) {
 	return
 }
 
-// twoSum returns (a+b, error) for arbitrary magnitudes (summation.h _2Sum).
+// twoSum returns (a+b, error) for arbitrary magnitudes (mongod's _2Sum).
 func twoSum(a, b float64) (s, t float64) {
 	s = a + b
 	aPrime := s - b
@@ -40,7 +40,7 @@ func twoSum(a, b float64) (s, t float64) {
 	return
 }
 
-// AddDouble adds x to the running sum (summation.h addDouble).
+// AddDouble adds x to the running sum (mongod's addDouble).
 func (d *DoubleDoubleSum) AddDouble(x float64) {
 	d.special += x // keep a simple sum to use in case of NaN
 	x, d.addend = fast2Sum(x, d.addend)
@@ -48,11 +48,11 @@ func (d *DoubleDoubleSum) AddDouble(x float64) {
 	d.addend += x
 }
 
-// AddInt adds an int32 (summation.h addInt → addDouble).
+// AddInt adds an int32 (mongod's addInt → addDouble).
 func (d *DoubleDoubleSum) AddInt(x int32) { d.AddDouble(float64(x)) }
 
 // AddLong adds an int64, splitting it into two exactly-representable doubles so the partial sums stay
-// exact (summation.h addLong).
+// exact (mongod's addLong).
 func (d *DoubleDoubleSum) AddLong(x int64) {
 	high := x / (1 << 32) * (1 << 32)
 	low := x - high
@@ -75,7 +75,7 @@ func (d *DoubleDoubleSum) AddNumeric(v Value) {
 	}
 }
 
-// GetDouble returns the sum as a double (summation.h getDouble): the simple sum if the compensated sum
+// GetDouble returns the sum as a double (mongod's getDouble): the simple sum if the compensated sum
 // went NaN (so +Inf/-Inf survive), else the compensated sum.
 func (d *DoubleDoubleSum) GetDouble() float64 {
 	if math.IsNaN(d.sum) {
@@ -118,7 +118,7 @@ const (
 	minLongAsDouble = float64(math.MinInt64)
 )
 
-// FitsLong reports whether the rounded sum is in int64 range (summation.h fitsLong). Correct for
+// FitsLong reports whether the rounded sum is in int64 range (mongod's fitsLong). Correct for
 // NaN/±Inf (they are out of range → false).
 func (d *DoubleDoubleSum) FitsLong() bool {
 	// Fast path: a rounded sum strictly inside the bounds is always valid.
@@ -136,7 +136,7 @@ func (d *DoubleDoubleSum) FitsLong() bool {
 	return false
 }
 
-// GetLong returns the sum rounded to the nearest int64, ties away from zero (summation.h getLong). The
+// GetLong returns the sum rounded to the nearest int64, ties away from zero (mongod's getLong). The
 // caller must have checked FitsLong (mongod uassert-overflows otherwise).
 func (d *DoubleDoubleSum) GetLong() int64 {
 	if d.sum == maxLongAsDouble {

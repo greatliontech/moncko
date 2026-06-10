@@ -1,6 +1,6 @@
 # moncko — architecture & design
 
-> Target: **MongoDB 8.0.23** — the `r8.0.23` source ref, verified against
+> Target: **MongoDB 8.0.23**, verified against
 > **`mongo:8.0.23`** (server, pinned by digest). 8.0 is the current LTS line (what most deployments run)
 > and runs on any supported kernel; the 8.3 rapid release was dropped (it churns quarterly and its
 > kernel guard won't run on newer dev hosts). This document defines the architecture, build order,
@@ -32,7 +32,7 @@ The single unforgivable state is **silent wrong result**. Trust is exactly the a
 - **mongo owns the spec; the differential *is* the spec** (§1).
 - **Loud-fail is a first-class design element**, not an afterthought — the type system and the
   parser are built so that "we can't faithfully do this" is reachable and explicit (§3, §6).
-- **The oracle is pinned**: source `r8.0.23`, server `mongo:8.0.23` *by image digest*. A trust-by-
+- **The oracle is pinned**: MongoDB 8.0.23, server `mongo:8.0.23` *by image digest*. A trust-by-
   differential design is only as trustworthy as a fixed oracle; a floating tag silently moves the
   spec under us (§5).
 
@@ -52,7 +52,7 @@ describes scope, verification, and moncko-specific contracts.
   - **moncko-specific surfaces** — in-process transport, deterministic clock / ObjectID sources,
     fault injection (mongo has no contract for these);
   - the **conformance strategy** — how we verify (§5);
-  - **references** to canonical mongo (pinned `r8.0.23` source paths + manual URLs), never restating
+  - **references** to canonical MongoDB 8.0 behaviour (the manual + the pinned oracle), never restating
     behaviour.
 - **Behavioural prose survives only at opted-partial boundaries** — the one place we legitimately
   own a contract, because the divergence is *our* decision (e.g. "RE2, so these PCRE constructs
@@ -65,8 +65,8 @@ reference pointers. Behavioural parity is pinned by executable differentials.
 
 ## 2. The value model (the foundation)
 
-Everything sits on this; it's the long pole and the densest fidelity surface. Grounded in mongo's
-`Value`/`Document` (`src/mongo/db/exec/document_value/`, r8.0.23).
+Everything sits on this; it's the long pole and the densest fidelity surface. Grounded in MongoDB 8.0's
+`Value`/`Document` model.
 
 ### 2.1 Two representations, one boundary
 
@@ -105,7 +105,7 @@ type Value interface {
 }
 
 // One Go type per kind:
-type Missing  struct{}      // distinct from Null (mongo value.h:120: default Value is Missing) — the
+type Missing  struct{}      // distinct from Null (in MongoDB 8.0 the default Value is Missing) — the
                             // "absent" state, load-bearing across $ifNull / $eq[missing,null] /
                             // {f:null} / $$REMOVE / the stage tombstone.
 type Null     struct{}
@@ -335,7 +335,7 @@ hermetic.
 6. `command` breadth (aggregate/update/delete/cursors), `fault`, the scope ledger + meta-test.
 
 **Release criterion:** the scoped surface is verified-parity or explicitly loud-failed by the ledger.
-Each layer is derived from MongoDB `r8.0.23` source and verified against `mongo:8.0.23` by the
+Each layer is derived from MongoDB 8.0.23 behaviour and verified against `mongo:8.0.23` by the
 differential.
 
 ---
@@ -350,5 +350,5 @@ differential.
 - **[D4] ✅ scoped mini-framework allowed** — abstraction yes, generality no; build the operator-
   declaration facility as far as the repo needs. §3.4 / §5.3.
 - **[D5] ✅ module path `github.com/greatliontech/moncko`**. §7.
-- **[D6] ✅ MongoDB source + differential anchor behaviour** — derive behaviour from `r8.0.23` and
+- **[D6] ✅ MongoDB + differential anchor behaviour** — derive behaviour from MongoDB 8.0.23 and
   executable parity tests, not from prose or non-authoritative implementation code. §7.

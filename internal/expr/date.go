@@ -11,7 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// date.go — the date component extractors (DateExpressionAcceptingTimeZone, expression.h r8.0.23):
+// date.go — the date component extractors (MongoDB 8.0):
 // $year $month $dayOfMonth $hour $minute $second $millisecond $dayOfWeek $dayOfYear $week
 // $isoDayOfWeek $isoWeek $isoWeekYear. Each takes a date argument (optionally inside a
 // {date, timezone} object) and reports one calendar component. mongod evaluates these through
@@ -29,7 +29,7 @@ import (
 
 // --- the broken-down components, computed against a time.Time already in the target zone ---
 //
-// These mirror date_time_support.cpp's TimeZone methods one-to-one:
+// These mirror mongod's TimeZone methods one-to-one (MongoDB 8.0):
 //   - dayOfWeek = timelib_day_of_week (0=Sun..6=Sat) + 1   → [1,7], Sunday=1
 //   - dayOfYear = timelib_day_of_year (0-based) + 1         → [1,366]
 //   - isoDayOfWeek = timelib_iso_day_of_week               → [1,7], Monday=1..Sunday=7
@@ -47,7 +47,7 @@ func dpIsoDayOfWeek(t time.Time) int {
 }
 
 // dpWeek is TimeZone::week verbatim: the one-based index of the week of the previous Sunday,
-// computed via the next Sunday's zero-based week (date_time_support.cpp). nextSunday is always in
+// computed via the next Sunday's zero-based week (MongoDB 8.0). nextSunday is always in
 // [1,372], so the truncating division matches C++.
 func dpWeek(t time.Time) int {
 	weekDay := dpDayOfWeek(t)
@@ -87,7 +87,7 @@ var dateComponents = map[string]dateComponent{
 	"$isoWeekYear": func(t time.Time, _ int64) value.Value { y, _ := t.ISOWeek(); return value.Int64(int64(y)) },
 }
 
-// coerceToDateMillis is Value::coerceToDate (value.cpp): Date → itself; Timestamp → secs*1000;
+// coerceToDateMillis is Value::coerceToDate (MongoDB 8.0): Date → itself; Timestamp → secs*1000;
 // ObjectID → its embedded timestamp (a signed big-endian int32 of seconds) *1000; anything else
 // (after the caller's nullish short-circuit) is the 16006 type error.
 func coerceToDateMillis(v value.Value) (int64, error) {

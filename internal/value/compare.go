@@ -7,7 +7,7 @@ import (
 )
 
 // Compare returns -1, 0, or +1 for a<b, a==b, a>b in MongoDB's canonical total order — a faithful
-// port of Value::compare (r8.0.23 src/mongo/db/exec/document_value/value.cpp). Cross-type comparison
+// port of Value::compare (MongoDB 8.0). Cross-type comparison
 // uses the canonical rank (Type.CanonicalRank); within a rank each kind has its own rule. String
 // comparison is binary — no collation, mongo's default.
 //
@@ -127,7 +127,7 @@ func compareNumbers(a, b Value) int {
 	panic("value: compareNumbers on non-numeric kind")
 }
 
-// compareLongToDouble ports compare_numbers.h (r8.0.23): precise beyond 2^53, where naive
+// compareLongToDouble ports mongod's long-to-double comparison (MongoDB 8.0): precise beyond 2^53, where naive
 // float64(long) would lose bits. All longs sort above NaN. Leaves use cmp.Compare (whose float NaN
 // order matches mongo's).
 func compareLongToDouble(l int64, r float64) int {

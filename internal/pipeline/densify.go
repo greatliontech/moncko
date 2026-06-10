@@ -10,7 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
 
-// densifyMaxDocs is the default of internalQueryMaxAllowedDensifyDocs (query_knobs.idl): $densify
+// densifyMaxDocs is the default of the internalQueryMaxAllowedDensifyDocs server parameter: $densify
 // loud-fails (5897900) once it would generate more than this many documents.
 const densifyMaxDocs = 500000
 
@@ -22,7 +22,7 @@ const (
 	densifyPartition                          // bounds: "partition"
 )
 
-// densifyExec is a compiled $densify stage (document_source_densify.cpp). $densify is sugar that mongod
+// densifyExec is a compiled $densify stage. $densify is sugar that mongod
 // desugars to [$sort(partitionFields…, field), $_internalDensify]; $_internalDensify is a generative
 // streaming stage that fills gaps in the numeric/date `field` on a step grid, per partition, over full /
 // partition / explicit [lo,hi) bounds. moncko's `stage` is a faithful materialized port of that streaming
@@ -46,8 +46,8 @@ type densifyExec struct {
 	sortLess   func(a, b bson.Raw) bool
 }
 
-// densifyIncrement returns v + one step: numeric ExpressionAdd (AddNumeric) when ex.unit is empty, else a
-// calendar/fixed dateAdd of `step` units to the Date v (UTC, mongod's DensifyValue::increment).
+// densifyIncrement returns v + one step: a numeric add when ex.unit is empty, else a
+// calendar/fixed dateAdd of `step` units to the Date v (UTC, matching MongoDB 8.0's $densify grid increment).
 func (ex *densifyExec) densifyIncrement(v value.Value) (value.Value, error) {
 	if ex.unit == "" {
 		return value.AddNumeric([]value.Value{v, ex.step}), nil
@@ -64,7 +64,7 @@ func (ex *densifyExec) densifyIncrement(v value.Value) (value.Value, error) {
 	return value.Datetime(ms), nil
 }
 
-// parseDensify compiles a $densify stage. It fully validates DensifySpec/RangeSpec (every Location and IDL
+// parseDensify compiles a $densify stage. It fully validates the spec and its range (every Location and schema
 // error code) regardless of mode, then either builds the explicit-numeric executor or loud-fails the
 // not-yet-implemented modes.
 func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
@@ -74,7 +74,7 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			"The $densify stage specification must be an object, found %s", spec.Type.String())
 	}
 
-	// DensifySpec (strict IDL): field (string, required), partitionByFields (array<string>), range (object,
+	// The $densify spec (a strict schema): field (string, required), partitionByFields (array<string>), range (object,
 	// required). Wrong type → 14, unknown field → 40415, first encountered in BSON order.
 	var fieldStr string
 	var rangeRV bson.RawValue
@@ -179,7 +179,7 @@ func parseDensify(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	return ex.stage, nil
 }
 
-// parseDensifyRange parses and validates RangeSpec (step/unit/bounds) per RangeStatement::parse.
+// parseDensifyRange parses and validates the $densify range (step/unit/bounds).
 func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, haveUnit bool, bk densifyBoundsKind, lo, hi value.Value, err error) {
 	var stepRV, boundsRV bson.RawValue
 	var haveStep, haveBounds bool
@@ -207,7 +207,7 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 		return nil, "", false, 0, nil, nil, mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field 'RangeSpec.bounds' is missing but a required field")
 	}
 	step, _ = value.Decode(stepRV)
-	if !value.IsNumeric(step) { // RangeSpec.step is IDL type 'numeric'
+	if !value.IsNumeric(step) { // the range 'step' must be numeric
 		return nil, "", false, 0, nil, nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "BSON field 'RangeSpec.step' is the wrong type '%s', expected type 'numeric'", stepRV.Type.String())
 	}
 	// 5733401: step must be strictly positive.
@@ -215,7 +215,7 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 		return nil, "", false, 0, nil, nil, mongoerr.New(mongoerr.CodeDensifyStepPositive, "The step parameter in a range statement must be a strictly positive numeric value")
 	}
 	if haveUnit {
-		if _, ok := value.Integral64(step); !ok { // 6586400 (Value::integral64Bit)
+		if _, ok := value.Integral64(step); !ok { // 6586400 (step must be a whole number)
 			return nil, "", false, 0, nil, nil, mongoerr.New(mongoerr.CodeDensifyStepDateWhole, "The step parameter in a range statement must be a whole number when densifying a date range")
 		}
 		if !expr.IsTimeUnit(unit) { // parseTimeUnit
@@ -275,7 +275,7 @@ func parseDensifyRange(rangeRV bson.RawValue) (step value.Value, unit string, ha
 }
 
 // densifyGetField reads the densify field's value from a decoded document along the path, WITHOUT array
-// traversal (Document::getNestedField): an intermediate that is missing or not a sub-document yields
+// traversal (plain nested-field descent): an intermediate that is missing or not a sub-document yields
 // Missing.
 func densifyGetField(doc *value.Document, path []string) value.Value {
 	cur := doc
@@ -315,7 +315,7 @@ func densifySetNested(doc *value.Document, path []string, val value.Value) {
 	doc.Set(path[0], sub)
 }
 
-// densifyDecrement returns v − one step (DensifyValue::decrement): numeric ExpressionSubtract, else a
+// densifyDecrement returns v − one step: a numeric subtract, else a
 // dateAdd of −step units to the Date v (UTC).
 func (ex *densifyExec) densifyDecrement(v value.Value) (value.Value, error) {
 	if ex.unit == "" {
@@ -334,21 +334,21 @@ func (ex *densifyExec) densifyDecrement(v value.Value) (value.Value, error) {
 }
 
 // densifyPart is one partition's running state: its key value (for equality lookup), the key document for
-// generated-doc includeFields (nil = non-partitioned, no extra fields), and the last stored DensifyValue.
+// generated-doc include-fields (nil = non-partitioned, no extra fields), and the last stored densify value.
 type densifyPart struct {
 	key    value.Value
 	keyDoc *value.Document
 	val    value.Value
 }
 
-// stage runs $densify as a faithful materialized port of mongod's $_internalDensify streaming state
-// machine (document_source_densify.cpp doGetNext): it sorts the input by the desugar's sort pattern, then
+// stage runs $densify as a faithful materialized port of MongoDB 8.0's $_internalDensify streaming state
+// machine: it sorts the input by the desugar's sort pattern, then
 // walks it maintaining a per-partition "last value" table, emitting each input document plus the grid
-// documents generated to fill the gaps before it (checkFirstDocAgainstRangeStart / handleNeedGen), and
-// finally generates each partition's remaining grid (handleSourceExhausted). The table-advancement — not
+// documents generated to fill the gaps before it, and
+// finally generates each partition's remaining grid. The table-advancement — not
 // an explicit coincidence dedup — is what suppresses a generated point at an on-step real doc, which is why
 // this reproduces mongod's quirks (e.g. the partitioned-'full' duplicate) exactly. The grid increments via
-// densifyIncrement (numeric AddNumeric / date dateAdd), byte-identical to mongod's DensifyValue::increment.
+// densifyIncrement (numeric add / date dateAdd), byte-identical to mongod's grid increment.
 func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 	sorted := append([]bson.Raw(nil), docs...)
 	sort.SliceStable(sorted, func(i, j int) bool { return ex.sortLess(sorted[i], sorted[j]) })
@@ -623,7 +623,7 @@ func (ex *densifyExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 // Intel-BID arithmetic via ericlagergren — decimal-math-ops.md), the one deferred grid type.
 func densifyDecimal(v value.Value) bool { return v.Type() == value.TypeDecimal128 }
 
-// densifyNullish reports whether v is missing, null, or undefined (Value::nullish — the densify
+// densifyNullish reports whether v is missing, null, or undefined (mongod's nullish — the densify
 // pass-through predicate; distinct from this package's match-key isNullish, which excludes missing and
 // includes array).
 func densifyNullish(v value.Value) bool {

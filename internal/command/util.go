@@ -82,8 +82,8 @@ func intArg(body bson.Raw, key string) (int64, bool, error) {
 	}
 }
 
-// safeInt64Arg reads MongoDB IDL safeInt64: any BSON numeric value coerced with
-// BSONElement::safeNumberLong. Missing is not an error.
+// safeInt64Arg reads MongoDB 8.0's safeInt64: any BSON numeric value coerced to a long
+// (the safeNumberLong coercion). Missing is not an error.
 func safeInt64Arg(body bson.Raw, key string) (int64, bool, error) {
 	rv, err := body.LookupErr(key)
 	if err != nil {

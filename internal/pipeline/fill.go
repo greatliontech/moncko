@@ -8,8 +8,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 )
 
-// parseFill compiles a $fill stage (document_source_fill.cpp). $fill is pure parse-time SUGAR: mongod's
-// document_source_fill::createFromBson desugars it into a $setWindowFields stage (for every 'method'
+// parseFill compiles a $fill stage. $fill is pure parse-time SUGAR: mongod
+// desugars it into a $setWindowFields stage (for every 'method'
 // output field — locf→{$locf: "$f"}, linear→{$linearFill: "$f"}) followed by an $addFields stage (for
 // every 'value' output field — {$ifNull: ["$f", <value>]}), carrying sortBy/partitionBy/partitionByFields
 // onto the $setWindowFields. moncko performs the IDENTICAL desugar — it builds the same two spec objects
@@ -29,7 +29,7 @@ func parseFill(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 			"The $fill stage specification must be an object, found %s", spec.Type.String())
 	}
 
-	// FillSpec (strict IDL): output (object, required), sortBy (object), partitionBy (object|string),
+	// The $fill spec (a strict schema): output (object, required), sortBy (object), partitionBy (object|string),
 	// partitionByFields (array<string>). A wrong-typed field is TypeMismatch (14), an unknown field 40415,
 	// each thrown at first encounter in BSON order; a missing required 'output' is 40414 after the scan.
 	var outputRV, sortByRV, partitionByRV bson.RawValue
@@ -86,7 +86,7 @@ func parseFill(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 	}
 
 	// Build the $setWindowFields output sub-document (method fields) and the $addFields document (value
-	// fields) in one pass over the output spec, mirroring createFromBson's loop.
+	// fields) in one pass over the output spec, mirroring mongod's $fill desugar loop.
 	var swfOutIdx int32
 	var swfOut []byte
 	swfOutIdx, swfOut = bsoncore.AppendDocumentStart(nil)
@@ -100,7 +100,7 @@ func parseFill(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 		if oe.Value().Type != bson.TypeEmbeddedDocument {
 			return nil, mongoerr.New(mongoerr.CodeFillOutputSpecObject, "Each fill output specification must be an object with exactly one field")
 		}
-		// FillOutputSpec (strict IDL): method (string), value (any), both optional.
+		// The fill output spec (a strict schema): method (string), value (any), both optional.
 		var method string
 		var valueRV bson.RawValue
 		var haveMethod, haveValue bool
@@ -220,9 +220,9 @@ func coreValue(rv bson.RawValue) bsoncore.Value {
 	return bsoncore.Value{Type: bsoncore.Type(rv.Type), Data: rv.Value}
 }
 
-// fillPartitionByFieldsObj builds the partitionBy object expression that mongod's createFromBson produces
-// from partitionByFields: for each field f it runs MutableDocument::setNestedField(f, "$"+f), which treats
-// f as a dotted FieldPath (so "a.b" nests as {a: {b: "$a.b"}}) and, per its contract, creates/REPLACES any
+// fillPartitionByFieldsObj builds the partitionBy object expression that mongod produces
+// from partitionByFields: for each field f it nests "$"+f under f as a dotted field path
+// (so "a.b" nests as {a: {b: "$a.b"}}) and creates/REPLACES any
 // intermediate that is not already a document — so a later path overwrites an earlier conflicting one
 // (last write along a path wins). The resulting object is parsed as an object-literal expression by the
 // $setWindowFields partitionBy parser.

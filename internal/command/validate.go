@@ -20,8 +20,8 @@ func newFieldSet(names ...string) fieldSet {
 	return s
 }
 
-// genericArgs are the command arguments every command tolerates (mongo idl/generic_argument.idl,
-// strict:false): never an unknown-field error on any command.
+// genericArgs are the command arguments every command tolerates in MongoDB 8.0: never an
+// unknown-field error on any command.
 var genericArgs = newFieldSet(
 	"apiVersion", "apiStrict", "apiDeprecationErrors", "$db", "maxTimeMS", "readConcern",
 	"writeConcern", "lsid", "clientOperationKey", "txnNumber", "autocommit", "startTransaction",

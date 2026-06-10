@@ -25,7 +25,7 @@ func assertDateCode(t *testing.T, err error, code mongoerr.Code) {
 }
 
 // TestDateArithOverflowGuards pins the representable-range guards moncko's date arithmetic mirrors from mongod
-// (date_time_support.cpp): an extreme Datetime arithmetic result raises mongod's exact overflow code instead of
+// (MongoDB 8.0): an extreme Datetime arithmetic result raises mongod's exact overflow code instead of
 // silently wrapping. Each case is a reachable in-spec input whose result overflows int64 by a gross margin (so
 // it is independent of the sub-second ±1-second edge effect; see the conformance TestDiffDateArithOverflow and
 // docs/issues/date-extreme-subsecond-boundary.md). dateDiff's non-millisecond units and dateAdd's day-or-larger

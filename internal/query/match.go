@@ -26,10 +26,10 @@ type MatchExpr interface {
 }
 
 // posRecorder captures the positional-$ array offset during a match run — the index of the first
-// array element a leaf predicate matched (mongo's MatchDetails::elemMatchKey, expression_path.h). The
+// array element a leaf predicate matched (MongoDB 8.0's elemMatchKey). The
 // last leaf to record wins (so within an AND a later array predicate overrides an earlier one), an
-// $or/$nor subtree never records (mongo passes nullptr details to their children), and a failing AND
-// child resets it.
+// $or/$nor subtree never records (MongoDB 8.0 does not propagate match details to their children), and
+// a failing AND child resets it.
 type posRecorder struct {
 	key   string
 	found bool
@@ -39,7 +39,7 @@ func (r *posRecorder) record(idx int) { r.key, r.found = strconv.Itoa(idx), true
 func (r *posRecorder) reset()         { r.key, r.found = "", false }
 
 // FirstArrayMatch runs m against doc recording the positional-$ array offset, and returns it as a
-// string (mongo re-runs the query with requestElemMatchKey in update_stage.cpp to resolve '$'). found
+// string (MongoDB 8.0 re-runs the query with requestElemMatchKey to resolve '$'). found
 // is false when the match did not bind to any array element (e.g. it matched the array as a whole or a
 // scalar field); the update layer turns that into the "positional operator did not find a match" error.
 // doc is expected to already match m (callers run this only for a matched document).
@@ -71,7 +71,7 @@ const (
 	opGTE
 )
 
-// --- path traversal (ElementPath) ---
+// --- path traversal ---
 
 // candidates resolves a dotted path against root and returns the values a leaf predicate is tested
 // against (query.md §5): descending non-leaf arrays element-wise, and at the leaf yielding the field
@@ -84,9 +84,9 @@ func candidates(root *value.Document, path []string, leafTraverse bool) []candid
 	return out
 }
 
-// collect appends the leaf candidates for path under v, in mongo's ElementIterator order: a traversed
-// leaf array yields its ELEMENTS FIRST (each carrying the outermost-array offset) and the array as a
-// whole LAST (path.cpp). off is the offset of the outermost array traversed so far (-1 = none yet);
+// collect appends the leaf candidates for path under v, in MongoDB 8.0's element-iteration order: a
+// traversed leaf array yields its ELEMENTS FIRST (each carrying the outermost-array offset) and the
+// array as a whole LAST. off is the offset of the outermost array traversed so far (-1 = none yet);
 // once set by the first implicit array traversal it propagates unchanged, which is the offset the
 // positional $ resolves to (mongo's "use our array offset if we have one, otherwise the subcursor's").
 func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]candidate) {
@@ -107,8 +107,8 @@ func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]ca
 			*out = append(*out, candidate{fv, off})
 			return
 		}
-		// Descend. A missing or scalar intermediate means the dotted path cannot continue here; mongo's
-		// ElementPath yields a single Missing leaf for that (so {a.x: null} and {a.x: {$exists:false}}
+		// Descend. A missing or scalar intermediate means the dotted path cannot continue here; MongoDB
+		// 8.0 yields a single Missing leaf for that (so {a.x: null} and {a.x: {$exists:false}}
 		// match a document whose a is absent or non-traversable), not zero candidates.
 		switch fv.(type) {
 		case *value.Document, value.Array:
@@ -117,14 +117,14 @@ func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]ca
 			*out = append(*out, candidate{value.Missing{}, off})
 		}
 	case value.Array:
-		// Non-leaf array descent, mirroring mongo's BSONElementIterator (path.cpp). Per element:
+		// Non-leaf array descent, mirroring MongoDB 8.0's element iteration. Per element:
 		//   • a sub-DOCUMENT is traversed with the full remaining path (implicit field traversal),
 		//     recording the outermost implicit-array offset for positional-$;
 		//   • the element whose INDEX equals an all-digits component is an array-offset match, for ANY
-		//     element type (mongo's isArrayOffsetMatch) — a terminal offset yields the element as-is
-		//     (mongo's _next.reset(element, EOO): no leaf expansion, no positional offset), a non-terminal
+		//     element type (an array-offset match in MongoDB 8.0) — a terminal offset yields the element
+		//     as-is (no leaf expansion, no positional offset), a non-terminal
 		//     offset descends into it with the rest of the path.
-		// A non-object element that is NOT the offset index yields nothing: mongo does not field-descend
+		// A non-object element that is NOT the offset index yields nothing: MongoDB 8.0 does not field-descend
 		// into array/scalar elements. (This is why {arr.0: 1} over [[1,2],[3]] does NOT match 1 — arr.0
 		// is the whole [1,2], not its elements.)
 		numIdx, isNum := arrayOffset(path[0])
@@ -146,8 +146,8 @@ func collect(v value.Value, path []string, leafTraverse bool, off int, out *[]ca
 }
 
 // arrayOffset reports whether s is a canonical array index — all digits with no redundant leading
-// zeros — and returns it. mongo's isArrayOffsetMatch compares the path component by string equality
-// with the element's BSON fieldName ("0","1",…), so "01" is all-digits yet matches no element; the
+// zeros — and returns it. MongoDB 8.0 compares the path component by string equality
+// with the element's BSON field name ("0","1",…), so "01" is all-digits yet matches no element; the
 // strconv.Itoa round-trip enforces that canonical form (rejecting "01", "00", and "" while accepting
 // "0" and "10").
 func arrayOffset(s string) (int, bool) {
@@ -204,8 +204,8 @@ func (c *comparison) Matches(doc *value.Document, rec *posRecorder) (bool, error
 	return c.matchPath(doc, c.matchesElem, rec), nil
 }
 
-// compareMatch is mongo's ComparisonMatchExpression::matchesSingleElement: type-bracketed, with the
-// null/missing, MinKey/MaxKey, and NaN special cases (expression_leaf.cpp).
+// compareMatch is MongoDB 8.0's comparison-match semantics: type-bracketed, with the
+// null/missing, MinKey/MaxKey, and NaN special cases.
 func compareMatch(op cmpOp, e, rhs value.Value) bool {
 	if e.Type().CanonicalRank() != rhs.Type().CanonicalRank() {
 		// null (rhs) vs missing (e): treated the same for EQ/LTE/GTE.
@@ -263,7 +263,7 @@ func isNaN(v value.Value) bool {
 type inNode struct {
 	pathLeaf
 	values  []value.Value
-	regexes []*regexNode // $in/$nin may list regex literals (mongo: InMatchExpression::_regexes)
+	regexes []*regexNode // $in/$nin may list regex literals (MongoDB 8.0)
 	negate  bool         // $nin
 }
 
@@ -273,8 +273,8 @@ func (n *inNode) matchesElem(e value.Value) bool {
 			return true
 		}
 	}
-	// An element also matches if it matches any listed regex (mongo: InMatchExpression::
-	// matchesSingleElement ORs _equalities with _regexes, expression_leaf.cpp:493).
+	// An element also matches if it matches any listed regex (MongoDB 8.0 ORs the $in
+	// equalities with its regexes).
 	for _, r := range n.regexes {
 		if r.matchesElem(e) {
 			return true
@@ -296,9 +296,9 @@ type existsNode struct {
 	want bool
 }
 
-// matchesElem is the per-element form used inside $elemMatch's value form. mongo's
-// ExistsMatchExpression::matchesSingleElement is `!eoo` (the element is present), and {$exists:false}
-// is NOT(exists) (expression_parser.cpp:1843); an array element is never Missing, so $exists:true
+// matchesElem is the per-element form used inside $elemMatch's value form. In MongoDB 8.0 {$exists:true}
+// matches a present element, and {$exists:false}
+// is its negation; an array element is never Missing, so $exists:true
 // matches every element and $exists:false matches none. want folds both: present iff want.
 func (n *existsNode) matchesElem(e value.Value) bool {
 	_, missing := e.(value.Missing)
@@ -338,7 +338,7 @@ func (l *logical) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	switch l.kind {
 	case kindAnd:
 		// $and threads the recorder so an array predicate sets the positional offset; a failing child
-		// resets it (mongo's AndMatchExpression::resetOutput).
+		// resets it (MongoDB 8.0's $and output-reset behavior).
 		for _, c := range l.children {
 			ok, err := c.Matches(doc, rec)
 			if err != nil {

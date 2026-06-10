@@ -17,7 +17,7 @@ func dec(t *testing.T, s string) Decimal {
 	return Decimal{H: h, L: l}
 }
 
-// TestDecimalCompare hard-verifies the decimal ordering edges against the r8.0.23 compare_numbers.h
+// TestDecimalCompare hard-verifies the decimal ordering edges against MongoDB 8.0
 // semantics: representation-independent value equality, NaN below all (NaN==NaN), ±Inf, -0==+0,
 // and exact cross-type comparison with int/long/double (incl. the inexact-double boundary). Each
 // case asserts forward, reverse (=-want), and Equal. (The live differential additionally checks

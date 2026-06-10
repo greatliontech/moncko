@@ -11,13 +11,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// parseGraphLookup compiles $graphLookup (document_source_graph_lookup.cpp): a per-input-document
+// parseGraphLookup compiles $graphLookup: a per-input-document
 // breadth-first transitive-closure traversal over a foreign collection. For each input document,
 // 'startWith' is evaluated to seed a frontier; each round matches the foreign documents whose
 // 'connectToField' is in the frontier (AND 'restrictSearchWithMatch', plus a connectToField:$exists
-// guard when the frontier holds null/missing — createMatchStageFromFrontier), newly-visited documents
+// guard when the frontier holds null/missing), newly-visited documents
 // (de-duplicated by _id) are collected into 'as', and their 'connectFromField' value(s) — array-
-// flattened via visitAllValuesAtPath — seed the next round; the loop stops at 'maxDepth' or when no
+// flattened along the path — seed the next round; the loop stops at 'maxDepth' or when no
 // new documents are found. 'depthField', if set, records each document's first-discovery depth (the
 // round at which it was reached; the first round is depth 0).
 //

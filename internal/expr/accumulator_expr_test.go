@@ -8,7 +8,7 @@ import (
 	"github.com/greatliontech/moncko/internal/value"
 )
 
-// TestAccumExprFold pins ExpressionFromAccumulator's three feeding paths (expression.h:674): a SINGLE array
+// TestAccumExprFold pins ExpressionFromAccumulator's three feeding paths (MongoDB 8.0): a SINGLE array
 // operand folds over its elements, a single non-array operand is processed alone, and MULTIPLE arguments are
 // each processed. The per-value math is the shared kernel's (tested in internal/accumulator) — here we pin that
 // the expression node feeds values in correctly.

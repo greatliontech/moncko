@@ -1,6 +1,6 @@
-// Code generated from mongo r8.0.23 src/mongo/base/error_codes.yml; DO NOT EDIT.
-// Regenerate: for each `{code: N,name: X}` entry in that file, emit `CodeX Code = N` and a
-// `codeNames[CodeX] = "X"` entry (the two blocks below).
+// Code generated from the MongoDB 8.0 error-code catalogue; DO NOT EDIT.
+// Regenerate: for each `{code: N, name: X}` entry in MongoDB 8.0's error catalogue, emit
+// `CodeX Code = N` and a `codeNames[CodeX] = "X"` entry (the two blocks below).
 //
 // The full MongoDB ErrorCodes catalogue, named once (architecture §6: one error catalogue).
 // Many codes are not yet surfaced by moncko — defined for completeness (define ALL, implement

@@ -1,7 +1,7 @@
 # wire / command / store — the drivable boundary (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §4. Grounded
-> in the **mongo r8.0.23 source** (`src/mongo/rpc/`, `src/mongo/db/commands/`, `src/mongo/db/query/`) and
+> in the observable behavior of **MongoDB 8.0** (wire protocol, command surface, cursor responses) and
 > the **mongo Go driver** (`mongo-driver/v2`). The differential is the final authority.
 >
 > **Definition completeness:** this sketch defines the **whole** surface (every command, the full
@@ -29,10 +29,10 @@ would fail to even set them up), not because we chose to cap. Full parity, bound
 
 ## 3. `wire` — framing + handshake + transport
 
-**Framing.** 16-byte header (`messageLength, requestID, responseTo, opCode`) + body. Opcodes
-(`rpc/message.h:53`): `dbMsg=2013` (OP_MSG, all post-handshake traffic), `dbQuery=2004`/OP_REPLY
-(handshake only), `dbCompressed=2012`. OP_MSG (`rpc/op_msg.h`): flag bits `kChecksumPresent` (`:79`),
-`kMoreToCome` (`:80`), `kExhaustAllowed`; sections kind-0 (body doc) + kind-1 (document sequence —
+**Framing.** 16-byte header (`messageLength, requestID, responseTo, opCode`) + body. MongoDB 8.0
+opcodes: `dbMsg=2013` (OP_MSG, all post-handshake traffic), `dbQuery=2004`/OP_REPLY
+(handshake only), `dbCompressed=2012`. OP_MSG: flag bits `kChecksumPresent`,
+`kMoreToCome`, `kExhaustAllowed`; sections kind-0 (body doc) + kind-1 (document sequence —
 the batched `documents`/`updates`/`deletes` arrays of write commands).
 
 **Handshake (driver-verified).** The **first** frame on every connection is a legacy **OP_QUERY
@@ -54,7 +54,7 @@ moot).
 ## 4. The complete command surface (define ALL; implement incrementally)
 
 Command = the **first key** of the OP_MSG body, dispatched through one `handleCommand(ctx, cmd) →
-reply` chokepoint (mongo's `CommandRegistry`/`findCommand`, `db/commands.h:1494,1510`). The registry
+reply` chokepoint (MongoDB 8.0's `CommandRegistry`/`findCommand`). The registry
 defines the **whole** standalone surface up front; each command flips from `Planned`→`Implemented`
 without redefining the set. Unknown command → loud **`CommandNotFound`**.
 
@@ -119,9 +119,9 @@ A cursor registry maps `cursorId (int64) → cursor state {ns, remaining iterato
   `batchSize` docs (if given) else the default **101 documents** *or* the **16 MiB** message cap,
   whichever first. If the iterator is exhausted by the first batch (or `singleBatch:true`) →
   `cursor.id = 0` (closed inline); else register a non-zero `id`. Modern `find` command `limit` is
-  parsed as a non-negative `safeInt64` by mongo 8.0.23 IDL; negative legacy-query limits are not accepted
+  parsed as a non-negative `safeInt64` by MongoDB 8.0; negative legacy-query limits are not accepted
   here.
-  Reply: `{cursor:{id, ns, firstBatch:[…]}, ok:1}` (`db/query/cursor_response.h:169`).
+  Reply: `{cursor:{id, ns, firstBatch:[…]}, ok:1}` (MongoDB 8.0 cursor reply shape).
 - **`getMore {getMore:id, collection, batchSize?}`** → next batch (fill until `batchSize` else 16 MiB
   cap), `{cursor:{id, ns, nextBatch:[…]}}`; `id=0` when the iterator drains.
 - **`killCursors {killCursors, cursors:[ids]}`** → frees them, reports `cursorsKilled`/`cursorsNotFound`.
@@ -205,8 +205,8 @@ per-field **structural compare-mode** asserts shape (type/constraints), flagged 
    define how much of `explain` is parity vs structurally-stubbed (it is a defined command, not
    skipped).
 
-## References (mongo r8.0.23 + driver)
-- `src/mongo/rpc/{message.h,op_msg.h,protocol.h}` — framing, OP_MSG, opcodes.
-- `src/mongo/db/commands.h` — `Command`, `CommandRegistry`, `findCommand`.
-- `src/mongo/db/query/cursor_response.h` — cursor reply shape.
+## References (MongoDB 8.0 + driver)
+- MongoDB Wire Protocol — framing, OP_MSG, opcodes.
+- Command dispatch — `Command`, `CommandRegistry`, `findCommand`.
+- Cursor reply shape.
 - `mongo-driver/v2` — `options.ContextDialer`, handshake/`NewServerDescription` field expectations.

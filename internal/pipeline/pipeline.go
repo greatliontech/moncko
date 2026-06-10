@@ -179,8 +179,8 @@ func parsePipelineStages(pc *pipeCtx, rv bson.RawValue) ([]pipelineStage, error)
 		stages = append(stages, st)
 	}
 	// Pass 3 (position): a collectionless source ($documents) is only valid as the FIRST stage and a
-	// write stage ($out/$merge) only as the LAST (pipeline.cpp validateCommon, PositionRequirement
-	// kFirst→40602 / kLast→40601). Checked after full parse so a stage content error outranks it.
+	// write stage ($out/$merge) only as the LAST (first-position violation→40602 /
+	// last-position violation→40601). Checked after full parse so a stage content error outranks it.
 	for i, so := range stageObjs {
 		fields, _ := so.Elements()
 		if len(fields) == 0 {
@@ -717,8 +717,8 @@ func parseRawStageByName(pc *pipeCtx, name string, spec bson.RawValue) (stageFn,
 	return nil, mongoerr.Newf(mongoerr.CodeUnknownStage, "Unrecognized pipeline stage name: '%s'", name)
 }
 
-// parseUnionWith compiles a $unionWith stage (document_source_union_with.cpp). The spec is a foreign
-// collection name (string form) or an object {coll?, pipeline?} — a strict IDL, so an unknown field is
+// parseUnionWith compiles a $unionWith stage. The spec is a foreign
+// collection name (string form) or an object {coll?, pipeline?} — a strict schema, so an unknown field is
 // 40415. The stage emits its input stream unchanged, then the foreign collection run through the
 // optional sub-pipeline appended after it (a union-ALL: no dedup, input first). A non-object/non-string
 // spec is FailedToParse; a coll-less object must begin its pipeline with a collectionless source
@@ -837,7 +837,7 @@ type facetPipeline struct {
 	stages []docStreamOp
 }
 
-// parseFacet compiles a $facet stage (document_source_facet.cpp): a non-empty object mapping output
+// parseFacet compiles a $facet stage: a non-empty object mapping output
 // field names to sub-pipelines. Every sub-pipeline runs over the SAME input — the full stream entering
 // $facet — and its result becomes an array under its name in the single output document $facet always
 // emits (even over empty input). Validation: a non-empty object (40169); each field name a valid field
@@ -921,8 +921,8 @@ func (f *facetExec) apply(docs []*value.Document) ([]*value.Document, error) {
 	return []*value.Document{out}, nil // $facet always emits exactly one document
 }
 
-// validateFacetName checks a $facet output field name against mongod's field-path rules
-// (FieldPath::validateFieldName): non-empty (15998), not $-prefixed (16410), no NUL (16411), no '.' (16412).
+// validateFacetName checks a $facet output field name against mongod's field-path rules:
+// non-empty (15998), not $-prefixed (16410), no NUL (16411), no '.' (16412).
 func validateFacetName(name string) error {
 	switch {
 	case name == "":
@@ -937,7 +937,7 @@ func validateFacetName(name string) error {
 	return nil
 }
 
-// parseLookup compiles $lookup (document_source_lookup.cpp createFromBson). Two shapes:
+// parseLookup compiles $lookup. Two shapes:
 //
 //   - Equality form {from, localField, foreignField, as}: a left outer equi-join — for each input
 //     document, the foreign documents whose foreignField equals the localField value(s) are collected
@@ -1251,8 +1251,8 @@ func (l *lookupExec) applyPipeline(docs []*value.Document, foreign []bson.Raw) (
 	return out, nil
 }
 
-// lookupLocalValues extracts the equi-join values at path from doc, mongod's
-// document_path_support::visitAllValuesAtPath: it descends documents and arrays-of-documents and
+// lookupLocalValues extracts the equi-join values at path from doc, matching mongod's
+// path traversal: it descends documents and arrays-of-documents and
 // flattens a trailing array into its non-missing elements (it does NOT expand arrays-within-arrays).
 // The numeric-positional path form ("a.0") is rejected at parse until that traversal mode is modeled.
 func lookupLocalValues(doc *value.Document, path []string) []value.Value {
@@ -1313,7 +1313,7 @@ func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExp
 	return query.Parse(raw)
 }
 
-// parseSortByCount compiles $sortByCount (document_source_sort_by_count.cpp), which mongod desugars to
+// parseSortByCount compiles $sortByCount, which mongod desugars to
 // {$group: {_id: <arg>, count: {$sum: 1}}} then {$sort: {count: -1}}. The argument must be a $-prefixed
 // path string (40148) or an expression object whose first field is $-prefixed (40147); any other type
 // is 40149. The {count:-1} sort leaves tied counts in an unspecified order (as in mongod).
@@ -1375,7 +1375,7 @@ func parseSortByCount(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
 	}, nil
 }
 
-// parseSample compiles $sample (document_source_sample.cpp): {size: N} returns a random sample of
+// parseSample compiles $sample: {size: N} returns a random sample of
 // min(N, |input|) distinct documents (without replacement). mongod assigns each document a random sort
 // key ($rand) and takes the top N; moncko shuffles and truncates — both yield a uniform random subset,
 // so the contract (size, distinctness, subset) is what the differential checks, not the order/identity.
@@ -1443,7 +1443,7 @@ func sampleSize(rv bson.RawValue) (int64, bool) {
 	return 0, false
 }
 
-// parseDocuments compiles $documents (document_source_documents.cpp): a collectionless source whose
+// parseDocuments compiles $documents: a collectionless source whose
 // argument is an expression that must evaluate to an array of objects, emitted as the stage's output.
 // mongod desugars it to {$queue:[{}]},$project,$unwind,$replaceRoot — i.e. the expression is evaluated
 // against a single empty document; a non-array result rides $unwind's strict 5858203, and a non-object
@@ -1494,8 +1494,8 @@ func IsCollectionlessAggregate(rv bson.RawValue) bool {
 	return false
 }
 
-// ValidateCollectionlessAggregate enforces the top-level collectionless contract (pipeline.cpp
-// validateTopLevelPipeline), after the pipeline has parsed (a stage content error outranks it): an
+// ValidateCollectionlessAggregate enforces the top-level collectionless contract,
+// after the pipeline has parsed (a stage content error outranks it): an
 // empty {aggregate:1} pipeline is 73; {aggregate:1} requires the first stage to be a collectionless
 // source (73); a collectionless source as the first stage of a normal (over-a-collection) aggregate is
 // 73 ("can only be run with {aggregate: 1}").
@@ -1526,7 +1526,7 @@ func ValidateCollectionlessAggregate(collectionless bool, pipelineRV bson.RawVal
 	return nil
 }
 
-// parseBucket compiles $bucket (document_source_bucket.cpp), which mongod desugars to a $group over a
+// parseBucket compiles $bucket, which mongod desugars to a $group over a
 // $switch on the sorted boundaries followed by $sort {_id:1}. moncko builds the identical $group spec
 // (as a value tree, so the decoded constants round-trip) and reuses parseGroup; a value that falls
 // outside every boundary with no 'default' rides the $switch's 40066 at group time. groupBy must be a
@@ -1689,7 +1689,7 @@ func bucketID(raw bson.Raw) value.Value {
 	return v
 }
 
-// parseBucketAuto compiles $bucketAuto (document_source_bucket_auto.cpp): it sorts the input by groupBy
+// parseBucketAuto compiles $bucketAuto: it sorts the input by groupBy
 // and divides it into 'buckets' buckets of ≈ round(n/buckets) documents each (the last bucket takes the
 // remainder), emitting one document per bucket {_id: {min, max}, …output}. A bucket boundary never
 // splits equal groupBy values (they are absorbed into the earlier bucket); a bucket's max is the next
@@ -1973,7 +1973,7 @@ func pipelineInt(rv bson.RawValue) (int64, bool) {
 	return 0, false
 }
 
-// countField validates a $count field name (document_source_count.cpp): a non-empty string, not
+// countField validates a $count field name: a non-empty string, not
 // $-prefixed and not containing a NUL or '.'.
 func countField(rv bson.RawValue) (string, error) {
 	s, ok := rv.StringValueOK()

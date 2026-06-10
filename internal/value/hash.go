@@ -9,7 +9,7 @@ import (
 	"strconv"
 )
 
-// HashIndexKey computes mongod's BSONElementHasher::hash64 of v with the default seed 0 (db/hasher.cpp)
+// HashIndexKey computes mongod's BSONElementHasher::hash64 of v with the default seed 0 (MongoDB 8.0)
 // — the int64 that backs $toHashedIndexKey and hashed indexes / hashed shard keys. The element hashed
 // is BSON("" << v): v is wrapped in a one-field document with an empty field name, then for that
 // element (and recursively for any sub-element) the canonical type, optional field name, and value are
@@ -32,7 +32,7 @@ func HashIndexKey(v Value) int64 {
 	return int64(binary.LittleEndian.Uint64(sum[:8]))
 }
 
-// recursiveHash is a faithful port of hasher.cpp's recursiveHash: it writes the element's canonical
+// recursiveHash is a faithful port of mongod's recursiveHash (MongoDB 8.0): it writes the element's canonical
 // type (little-endian int32), then — when includeFieldName — the field name plus its terminating null
 // (BSONElement::fieldNameSize is nameLen+1), then the value: a number squashed to an int64, an
 // object/array/codeWScope's children followed by the EOO terminator, or the raw BSON value bytes.
@@ -94,7 +94,7 @@ func recursiveHash(h hash.Hash, fieldName string, v Value, includeFieldName bool
 // (kFixedSizes[EOO]=1 → valuesize 0), so only the 4-byte little-endian canonical type is written.
 func writeEOO(h hash.Hash) { h.Write([]byte{0, 0, 0, 0}) }
 
-// safeNumberLongForHash ports BSONElement::safeNumberLongForHash (bsonelement.h): the int64 a numeric
+// safeNumberLongForHash ports BSONElement::safeNumberLongForHash (MongoDB 8.0): the int64 a numeric
 // element squashes to for hashing. Int/Long are exact; Double and Decimal clamp out-of-range / NaN.
 func safeNumberLongForHash(v Value) int64 {
 	switch x := v.(type) {

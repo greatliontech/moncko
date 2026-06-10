@@ -190,8 +190,8 @@ func TestDiffUpdatePipelineRapid(t *testing.T) {
 	})
 }
 
-// TestDiffUpdatePipelineIdImmutable pins the _id rules of a pipeline-style update (object_replace_
-// executor.cpp): the original _id is kept when the output omits it, restated _id (same value) is a
+// TestDiffUpdatePipelineIdImmutable pins the _id rules of a pipeline-style update (MongoDB 8.0):
+// the original _id is kept when the output omits it, restated _id (same value) is a
 // noop, and an output that alters _id is rejected with ImmutableField. A single-document, _id-pinned
 // filter keeps it deterministic (no multi-update ordering). Each case asserts full outcome + error-code
 // parity against the oracle.
@@ -254,12 +254,12 @@ func TestDiffUpdatePipelineBadStage(t *testing.T) {
 }
 
 // TestDiffUpdatePipelineDupField pins the oplog-diff duplicate-field rejection (7693400,
-// document_diff_serialization.cpp DocumentSubDiffNode::addChild, the SERVER-76934 fix): a pipeline
+// MongoDB 8.0, the SERVER-76934 fix): a pipeline
 // update whose output document carries a duplicate field name at one level cannot be expressed as a v2
 // delta and is rejected. The corpus stays distinct-key (duplicate field names in the INPUT are
 // MongoDB-undefined — see TestDiffUpdatePipelineRapid); the duplicate is introduced only in the OUTPUT,
 // via a $literal object (a bare object literal cannot carry duplicate keys), which is the well-defined
-// case mongod's own pipeline_executor_test.cpp covers. Each case asserts error-code parity against the
+// case mongod's own pipeline-executor tests cover. Each case asserts error-code parity against the
 // oracle. dupK is a duplicate-key object built field-by-field (bson.D keeps both entries).
 func TestDiffUpdatePipelineDupField(t *testing.T) {
 	b := dialBackends(t)

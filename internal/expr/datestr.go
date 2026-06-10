@@ -10,8 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// datestr.go — $dateToString (ExpressionDateToString) and its strftime format layer
-// (TimeZone::outputDateWithFormat, date_time_support.{h,cpp} r8.0.23). The format string is hand-rolled
+// datestr.go — $dateToString and its strftime format layer
+// (TimeZone::outputDateWithFormat, MongoDB 8.0). The format string is hand-rolled
 // (NOT Go's reference layout); every padded component must fall in [0, 9999] or it is 18537.
 
 // dateToStringSpecifiers is mongod's kDateToStringFormatMap: the format characters valid after '%' in

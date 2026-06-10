@@ -12,9 +12,9 @@ import (
 // validation, architecture §3), so a malformed/unknown operator errors before any document is examined
 // — even over an empty collection.
 //
-// limit semantics follow mongod's countParseLimit (count_request.cpp): limit and -limit mean the same
-// (the count cap is the absolute value), and limit 0 means unlimited. skip must be non-negative (the
-// IDL validator). collation is result-relevant and not yet honored, so it is loud-unimplemented; hint
+// limit semantics follow MongoDB 8.0: limit and -limit mean the same
+// (the count cap is the absolute value), and limit 0 means unlimited. skip must be non-negative
+// (MongoDB 8.0 rejects a negative skip). collation is result-relevant and not yet honored, so it is loud-unimplemented; hint
 // only selects a plan, so it is validated (a hint to no existing index is BadValue) and then ignored.
 func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	matcher, err := query.Parse(subDoc(req.Body, "query"))
@@ -53,7 +53,7 @@ func (d *Dispatcher) count(req *wire.Request) (bson.D, error) {
 	}, nil
 }
 
-// countN renders a count as mongod does (BSONObjBuilder::appendNumber): an int32 when it fits in
+// countN renders a count as MongoDB 8.0 does: an int32 when it fits in
 // int32, else an int64. Pinning the reply type keeps the {n} field byte-faithful to mongod's.
 func countN(n int) any {
 	if n >= -2147483648 && n <= 2147483647 {

@@ -50,7 +50,7 @@ type deleteStmt struct {
 var deleteStatementFields = newFieldSet("q", "limit", "hint", "collation", "sampleId")
 
 // deleteStatements gathers and validates the `deletes` statements.
-// The limit field is validated here — a command-level FailedToParse, as mongod's IDL parse does;
+// The limit field is validated here — a command-level FailedToParse, as MongoDB 8.0 does at parse;
 // filter compilation is deferred to execution, so a malformed filter is a per-statement write error.
 func deleteStatements(req *wire.Request) ([]deleteStmt, error) {
 	raws, err := requestDocumentList(req, "delete", "deletes")
@@ -81,9 +81,9 @@ func deleteStatements(req *wire.Request) ([]deleteStmt, error) {
 	return stmts, nil
 }
 
-// deleteLimit reads a delete statement's limit, which mongod requires to be exactly 0 or 1
-// (write_ops.cpp readMultiDeleteProperty): 0 → delete all (returns true), 1 → delete one. Anything
-// else is FailedToParse; a missing/non-numeric limit is the IDL missing-required-field error.
+// deleteLimit reads a delete statement's limit, which MongoDB 8.0 requires to be exactly 0 or 1:
+// 0 → delete all (returns true), 1 → delete one. Anything
+// else is FailedToParse; a missing/non-numeric limit is the missing-required-field error.
 func deleteLimit(rv bson.RawValue) (bool, error) {
 	var n float64
 	switch rv.Type {

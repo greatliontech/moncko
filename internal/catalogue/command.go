@@ -352,8 +352,8 @@ var commandOptionDecls = func() []commandOption {
 			unimpl("runtimeConstants"),
 			acc("encryptionInformation"), acc("sampleId"), acc("bypassEmptyTsReplacement"), acc("stmtId"), acc("collectionUUID"),
 		}}},
-		// bulkWrite's IDL is strict; its top-level field set (mongo r8.0.23 src/mongo/db/commands/bulk_write.idl
-		// BulkWriteCommandRequest) is declared so an unknown top-level field loud-fails (IDLUnknownField) as the
+		// bulkWrite's schema is strict; its top-level field set is declared so an unknown top-level field
+		// loud-fails (IDLUnknownField) as the
 		// oracle does. let is loud-failed like the sibling write commands (the per-op structure is validated in
 		// the handler's parseBulkOps).
 		{wire: "bulkwrite", display: "bulkWrite", meta: surface.CommandMeta{Options: []surface.OptionDecl{
@@ -363,8 +363,8 @@ var commandOptionDecls = func() []commandOption {
 		}}},
 
 		// DDL
-		// create declares the COMPLETE set of collection-defining options of the pinned oracle (mongo
-		// r8.0.23 src/mongo/db/commands/create.idl) so any present option loud-fails rather than being
+		// create declares the COMPLETE set of collection-defining options of the pinned oracle (MongoDB
+		// 8.0.23) so any present option loud-fails rather than being
 		// silently ignored; re-verify this list when the oracle digest bumps. Three are proven opted-partial
 		// (capped/validator/collation carry a fail-loud row); the rest are unimplemented-backlog. note is
 		// accepted-and-ignored (mongod ignores it too — parity).
@@ -393,7 +393,7 @@ var commandOptionDecls = func() []commandOption {
 				// partialFilterExpression is implemented (the store enforces partial uniqueness over the
 				// filter-matching subset). Two rejection regions loud-fail with CannotCreateIndex: a filter
 				// using operators or nesting MongoDB forbids in a partial index (query.CheckPartialIndexFilter),
-				// and a partial filter on the _id index (index_catalog_impl.cpp:1052).
+				// and a partial filter on the _id index.
 				withContracts("partialFilterExpression", errc("unsupported expression"), errc("_id index")),
 				loud("collation", "index option"),
 				loud("expireAfterSeconds", "index option"),

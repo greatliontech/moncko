@@ -114,7 +114,7 @@ func rawFacetPipeline(t *testing.T, stageName string) bson.RawValue {
 }
 
 var sourceStageNames = []string{
-	// Source-derived from MongoDB 8.0.23 src/mongo/db/pipeline REGISTER_*DOCUMENT_SOURCE macros.
+	// The set of aggregation pipeline stages registered by MongoDB 8.0.23.
 	"$addFields",
 	"$bucket",
 	"$bucketAuto",

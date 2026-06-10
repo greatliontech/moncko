@@ -7,8 +7,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// accumExpr is ExpressionFromAccumulator (expression.h): an accumulator mongod also exposes as an aggregation
-// expression ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp). Per expression.h:674 evaluate: with a SINGLE argument
+// accumExpr is ExpressionFromAccumulator (MongoDB 8.0): an accumulator mongod also exposes as an aggregation
+// expression ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp). Per mongod's evaluate: with a SINGLE argument
 // it folds the accumulator over the elements of an ARRAY operand, or processes a single non-array operand; with
 // MULTIPLE arguments it processes each. The per-value semantics are the shared internal/accumulator kernel's —
 // identical to the $group form (the expression form only differs in how values are fed in). The kernels skip
@@ -64,7 +64,7 @@ func parseAccumExpr(newAcc func() accumulator.Accumulator) func(bson.RawValue, *
 	}
 }
 
-// accumNExpr is ExpressionFromAccumulatorN (expression.h:742): an {n, input} accumulator exposed as an expression
+// accumNExpr is ExpressionFromAccumulatorN (MongoDB 8.0): an {n, input} accumulator exposed as an expression
 // ($minN/$maxN/$firstN/$lastN). Eval validates 'n' (classic codes via accumulator.ValidateN), evaluates 'input'
 // — which MUST be an array (5788200 otherwise, nullish included) — folds the N-kernel over its elements, then
 // returns the result array. 'n' is validated BEFORE the input is required to be an array (mongod's order:

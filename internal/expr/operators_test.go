@@ -64,7 +64,7 @@ func assertExprCode(t *testing.T, err error, code mongoerr.Code) {
 }
 
 var sourceExpressionNames = []string{
-	// Source-derived from MongoDB 8.0.23 REGISTER_*EXPRESSION macros, excluding test-only registrations.
+	// The set of aggregation expressions MongoDB 8.0 registers, excluding test-only registrations.
 	"abs",
 	"acos",
 	"acosh",

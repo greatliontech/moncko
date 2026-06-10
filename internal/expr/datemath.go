@@ -9,7 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// datemath.go — the date arithmetic operators (expression.cpp + date_time_support.cpp r8.0.23):
+// datemath.go — the date arithmetic operators (MongoDB 8.0):
 // $dateAdd / $dateSubtract (ExpressionDateArithmetics), $dateDiff (ExpressionDateDiff), and $dateTrunc
 // (ExpressionDateTrunc). These port timelib's dateAdd / dateDiff / truncateDate one-to-one onto Go's
 // time package, reusing wallToInstant (date.go) for the wall-clock→instant step so curated
@@ -49,7 +49,7 @@ func IsTimeUnit(name string) bool {
 
 // DateAddMillis adds 'amount' of the named time unit to the epoch-millisecond instant 'millis' in UTC,
 // returning the resulting instant — mongod's dateAdd with the default (UTC) timezone, used to compute the
-// boundary of a $setWindowFields range-based window with a time 'unit' (partition_iterator.cpp). The unit
+// boundary of a $setWindowFields range-based window with a time 'unit'. The unit
 // is expected to be pre-validated (IsTimeUnit); an unknown unit is FailedToParse.
 func DateAddMillis(millis int64, unitName string, amount int64) (int64, error) {
 	u, ok := timeUnitNames[unitName]
@@ -153,7 +153,7 @@ func daysInMonth(y int64, mo int) int {
 	return time.Date(int(y), time.Month(mo)+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
-// addMonths is date_time_support.cpp addMonths: month + amount, carrying into years.
+// addMonths is mongod's addMonths (MongoDB 8.0): month + amount, carrying into years.
 func addMonths(year, month, amount int64) (int64, int64) {
 	m := month + amount
 	y := year
@@ -178,7 +178,7 @@ func floorDiv(a, b int64) int64 {
 }
 
 // mulOverflow returns a*b and whether the signed multiplication overflowed int64 (mongod's overflow::mul,
-// used by date_time_support.cpp's dateAdd / binSizeInMillis guards). b is always a positive constant here
+// used by mongod's dateAdd / binSizeInMillis guards). b is always a positive constant here
 // (1000, or a unitFixedMillis), so it is never 0 or -1 — the r/b round-trip is exact and cannot itself trap.
 func mulOverflow(a, b int64) (int64, bool) {
 	r := a * b
@@ -188,11 +188,11 @@ func mulOverflow(a, b int64) (int64, bool) {
 	return r, false
 }
 
-// --- dateDiff (date_time_support.cpp) ---
+// --- dateDiff (MongoDB 8.0) ---
 
 func dateDiffUnit(startMillis, endMillis int64, unit timeUnit, loc *time.Location, sow dayOfWeek) (int64, error) {
 	if unit == unitMillisecond {
-		// mongod's dateDiffMillisecond guards the raw difference (date_time_support.cpp); a difference across
+		// mongod's dateDiffMillisecond guards the raw difference; a difference across
 		// the int64 extremes (e.g. int64 max − int64 min) overflows and errors 5166308. The non-millisecond
 		// units below diff broken-down components (years ≈ ±2.9e8, days ≈ ±1.1e11), which cannot overflow int64,
 		// matching mongod's unguarded paths.
@@ -229,7 +229,7 @@ func dateDiffUnit(startMillis, endMillis int64, unit timeUnit, loc *time.Locatio
 	return 0, nil
 }
 
-// --- dateAdd (date_time_support.cpp) ---
+// --- dateAdd (MongoDB 8.0) ---
 
 // dateAddMaxAmount is isDateAddAmountValid's per-unit |amount| bound: the result must roughly fit Date_t.
 // maxDays = ULLONG_MAX/kMillisecondsPerDay + 1; the rest derive from it (matching the C++ constants).
@@ -265,7 +265,7 @@ func dateAddMaxAmount(unit timeUnit) int64 {
 func dateAddUnit(millis int64, unit timeUnit, amount int64, loc *time.Location) (int64, error) {
 	if unit == unitMillisecond {
 		// mongod's dateAdd millisecond path is `date + Milliseconds(amount)`, whose Duration add is checked
-		// (util/duration.h) and errors DurationOverflow (159) on int64 overflow — distinct from the day-or-larger
+		// and errors DurationOverflow (159) on int64 overflow — distinct from the day-or-larger
 		// units' sse*1000 guard (5166406) below, since the millisecond unit never reaches the seconds multiply.
 		r, of := addMs(millis, amount)
 		if of {
@@ -316,7 +316,7 @@ func dateAddUnit(millis int64, unit timeUnit, amount int64, loc *time.Location) 
 			newSse = wallToInstant(loc, naiveWallSeconds(c.y, int64(c.mo), int64(c.d)+intervalDays, int64(c.h), int64(c.mi), int64(c.s)))
 		}
 	}
-	// mongod's dateAdd guard (date_time_support.cpp): the result seconds→millis multiply is checked, but the
+	// mongod's dateAdd guard: the result seconds→millis multiply is checked, but the
 	// subsequent + usRemMs is NOT (mongod adds the sub-second term unguarded after the mul check) — mirror both
 	// so an extreme-date result errors 5166406 exactly where mongod does, and wraps in the same absolute corner.
 	res, of := mulOverflow(newSse, 1000)
@@ -326,7 +326,7 @@ func dateAddUnit(millis int64, unit timeUnit, amount int64, loc *time.Location) 
 	return res + usRemMs, nil
 }
 
-// --- dateTrunc (date_time_support.cpp) ---
+// --- dateTrunc (MongoDB 8.0) ---
 
 func distanceToBinLowerBound(value, binSize int64) int64 {
 	r := value % binSize
@@ -378,7 +378,7 @@ func defaultReferencePoint(loc *time.Location, unit timeUnit, sow dayOfWeek) dat
 func truncateDate(millis int64, unit timeUnit, binSize int64, loc *time.Location, sow dayOfWeek) (int64, error) {
 	switch unit {
 	case unitMillisecond, unitSecond, unitMinute, unitHour:
-		// mongod's truncateDateMillis path (date_time_support.cpp): binSizeInMillis (the binSize×millisPerUnit
+		// mongod's truncateDateMillis path: binSizeInMillis (the binSize×millisPerUnit
 		// multiply, 5439002), then date−referencePoint (5439000), then date−distanceToBinLowerBound (5439001) —
 		// each checked, since an extreme date or a large fixed-unit binSize overflows int64.
 		binMs, of := mulOverflow(binSize, unitFixedMillis(unit))

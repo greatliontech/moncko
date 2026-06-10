@@ -12,7 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// string.go — string-manipulation expression operators (expression.cpp). This file holds the
+// string.go — string-manipulation expression operators (MongoDB 8.0). This file holds the
 // coercion-free, string-strict ops: $concat (any nullish arg → null; any non-string non-nullish → 16702)
 // and $strLenBytes / $strLenCP (a non-string argument — INCLUDING nullish — errors, 34473 / 34471). The
 // codes are classic and verified identical on the SBE aggregate path (probe). $strLenBytes is the byte
@@ -118,10 +118,10 @@ func parseStrLen(op string, cp bool, code mongoerr.Code) func(bson.RawValue, *pa
 	}
 }
 
-// coerceToString mirrors Value::coerceToString (value.cpp): string/symbol/code → the raw string;
-// int/long → base-10; double → C printf %g (default precision 6, lossy — matching str::stream<<double,
-// builder.h SBNUM "%g"); decimal → its canonical Decimal128 string; null/missing/undefined → "". A Date
-// renders as the UTC ISO string (kIsoFormatStringZ "%Y-%m-%dT%H:%M:%S.%LZ") — the SAME date→string output
+// coerceToString mirrors Value::coerceToString (MongoDB 8.0): string/symbol/code → the raw string;
+// int/long → base-10; double → C printf %g (default precision 6, lossy — matching mongod's
+// str::stream<<double "%g"); decimal → its canonical Decimal128 string; null/missing/undefined → "". A Date
+// renders as the UTC ISO string ("%Y-%m-%dT%H:%M:%S.%LZ") — the SAME date→string output
 // $convert/$toString use (convert.go's {Date,String} entry is the identical formatDate call). A Timestamp
 // coerces via mongod's ctime/local-tz Timestamp::toStringPretty, which stays loud-unimplemented (see the
 // Timestamp case). Any other type errors 16007.
@@ -144,7 +144,7 @@ func coerceToString(v value.Value) (string, error) {
 	case value.Null, value.Missing, value.Undefined:
 		return "", nil
 	case value.Datetime:
-		// value.cpp Value::coerceToString's Date case → utcZone().formatDate(kIsoFormatStringZ); reuse the
+		// mongod's Value::coerceToString Date case → utcZone().formatDate(UTC-ISO); reuse the
 		// identical UTC-ISO render $convert/$toString(Date) use. A year ∉ [0,9999] surfaces formatDate's 18537
 		// range error, exactly as $toString(Date) does — never a silent wrong string.
 		s, err := formatDate("%Y-%m-%dT%H:%M:%S.%LZ", int64(x), time.UTC)

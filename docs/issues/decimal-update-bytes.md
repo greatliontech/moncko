@@ -45,4 +45,4 @@ other decimal arithmetic operators for decimal/int/long operands.
 
 - `internal/value/decimal_arith.go` (ericlagergren `+−×÷`; exact `decBinMod` value plus `bid128_fmod` cohort encoder).
 - `internal/value/codec.go` (`Identical` — SafeNum identity, including Decimal128).
-- mongo r8.0.23 `src/mongo/platform/decimal128.cpp` (Intel BID; preferred-exponent + fmod).
+- MongoDB 8.0's Decimal128 arithmetic (Intel BID; preferred-exponent + fmod).

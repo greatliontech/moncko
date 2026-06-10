@@ -62,15 +62,15 @@ func parseInScopeMode(filter bson.Raw, vars *expr.Vars, sbeExpr bool) (MatchExpr
 
 func matchAll() MatchExpr { return &logical{kind: kindAnd} }
 
-// constMatch is a constant predicate node — mongod's AlwaysTrue/AlwaysFalseMatchExpression. $alwaysTrue
-// (result true) matches every document, $alwaysFalse (result false) none. Bound by alwaysBoolParser.
+// constMatch is a constant predicate node, the $alwaysTrue/$alwaysFalse predicates of MongoDB 8.0.
+// $alwaysTrue (result true) matches every document, $alwaysFalse (result false) none. Bound by alwaysBoolParser.
 type constMatch struct{ result bool }
 
 func (c *constMatch) Matches(*value.Document, *posRecorder) (bool, error) { return c.result, nil }
 func (c *constMatch) isMatchExpr()                                        {}
 
 // isIntegerOne reports whether rv is a numeric value exactly equal to the integer 1 — the sole accepted
-// argument to $alwaysTrue/$alwaysFalse (mongod parseAlwaysBoolean: parseIntegerElementToLong, then reject
+// argument to $alwaysTrue/$alwaysFalse (MongoDB 8.0 parses the argument to a long, then rejects
 // != 1). A numeric equal to 1 is necessarily integral and in range, so a cross-type value compare is the
 // faithful collapse: NaN, 1.5, 2, an out-of-range double, and any non-numeric all reject.
 func isIntegerOne(rv bson.RawValue) bool {
@@ -234,7 +234,7 @@ func inParser(negate bool) pathParser {
 		for _, e := range elems {
 			if e.Value().Type == bson.TypeRegex {
 				// A regex literal in the $in list contributes a regex predicate, not an equality
-				// (mongo: parseInExpression collects RegexMatchExpressions, expression_parser.cpp:773).
+				// (MongoDB 8.0).
 				rn, err := parseRegex(path, e.Value(), bson.RawValue{})
 				if err != nil {
 					return nil, err
@@ -277,8 +277,7 @@ func truthy(rv bson.RawValue) bool {
 }
 
 // $not wraps an operator document (or a regex) and negates its whole-document match. A regex argument
-// negates the regex match (mongo: parseNot wraps a RegexMatchExpression in a NotMatchExpression,
-// expression_parser.cpp:1638).
+// negates the regex match (MongoDB 8.0 wraps the regex predicate in a negation).
 func notParser(path string, rv bson.RawValue) (MatchExpr, error) {
 	if rv.Type == bson.TypeRegex {
 		rn, err := parseRegex(path, rv, bson.RawValue{})
@@ -313,7 +312,7 @@ func parsePathless(op string, rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (
 
 // exprMatch is the $expr seam into the aggregation-expression engine (architecture §3.3): it
 // evaluates an expr.Expr against the document and coerces the result to a bool (value.CoerceToBool —
-// mongo's MatchExpression for $expr does exactly this). It is the only matcher node whose evaluation
+// MongoDB 8.0's $expr does exactly this). It is the only matcher node whose evaluation
 // can fail at runtime (e.g. $switch with no matching branch and no default). vars (nil outside a
 // correlated $lookup sub-pipeline) supplies the per-input-document $$var bindings at match time.
 type exprMatch struct {

@@ -41,7 +41,7 @@ func (d Decimal) rat() *big.Rat {
 
 // Int64Trunc returns the decimal truncated toward zero as an int64, and whether the value is finite
 // and representable as an int64 — mongo's representAs<long long>(round(kRoundTowardZero)) used by the
-// $mod matcher (matcher/expression_leaf.cpp). NaN, ±Inf, and out-of-range magnitudes return (0, false).
+// $mod matcher (MongoDB 8.0). NaN, ±Inf, and out-of-range magnitudes return (0, false).
 func (d Decimal) Int64Trunc() (int64, bool) {
 	if d.IsNaN() || d.infSign() != 0 {
 		return 0, false
@@ -57,7 +57,7 @@ func (d Decimal) Int64Trunc() (int64, bool) {
 
 // Int64Exact returns the decimal as an int64 only when it is finite, integral, and representable as
 // an int64, and whether it qualifies — mongo's $bits acceptance test (a NaN/±Inf, non-integral, or
-// out-of-range NumberDecimal is not a $bits target, matcher/expression_leaf.cpp).
+// out-of-range NumberDecimal is not a $bits target, MongoDB 8.0).
 func (d Decimal) Int64Exact() (int64, bool) {
 	if d.IsNaN() || d.infSign() != 0 {
 		return 0, false
@@ -99,7 +99,7 @@ func (d Decimal) toFloat() float64 {
 	return f
 }
 
-// compareDecimals ports compare_numbers.h compareDecimals (r8.0.23): numeric order for finite/±Inf,
+// compareDecimals ports mongod's compareDecimals (MongoDB 8.0): numeric order for finite/±Inf,
 // then NaN rules — a NaN sorts below every non-NaN, and NaN==NaN. (mongo calls Intel isGreater/
 // isLess first, which are false for NaN, then the NaN checks; finite/Inf is the exact value order.)
 func compareDecimals(l, r Decimal) int {

@@ -11,7 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// regex.go — the $regex* aggregation expressions (expression.cpp ExpressionRegex family). $regexMatch
+// regex.go — the $regex* aggregation expressions (MongoDB 8.0). $regexMatch
 // returns a bool; $regexFind returns a single match document {match, idx, captures} (or null); $regexFindAll
 // returns the array of such documents. They share one parse (CommonRegexParse: {input, regex, options?} —
 // 51103/31022/31023/31024), one input/regex/options validation (51104-51111), and one engine: RE2

@@ -7,7 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// parseRedact compiles $redact (document_source_redact.cpp / redact_processor.cpp): an expression that,
+// parseRedact compiles $redact: an expression that,
 // per (sub-)document, must return one of the system variables $$DESCEND / $$PRUNE / $$KEEP — which are
 // the string sentinels "descend" / "prune" / "keep". $$KEEP keeps the current sub-document as-is (no
 // recursion), $$PRUNE removes it, $$DESCEND keeps it but re-applies the expression to every nested

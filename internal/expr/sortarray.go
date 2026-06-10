@@ -10,7 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// $sortArray ({input, sortBy}), grounded in expression.cpp r8.0.23. sortBy is 1/-1 (sort whole elements by
+// $sortArray ({input, sortBy}), grounded in MongoDB 8.0. sortBy is 1/-1 (sort whole elements by
 // the value comparator) or {field: ±1, ...} (sort by extracted fields). An absent field or a non-document
 // element extracts to NULL (mongod's extractNullForAllFields / extractElements with nullForMissing), so a
 // missing field sorts equal to a present null. The sort is STABLE: mongod uses std::sort, which for ≤16

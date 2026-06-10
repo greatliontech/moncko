@@ -360,11 +360,11 @@ func TypeOpPartitions() map[string]surface.Partition {
 	return m
 }
 
-// accumExprAtoms are the VARIADIC accumulators mongod also exposes as aggregation expressions
-// (ExpressionFromAccumulator, expression.h): $sum/$avg/$min/$max/$stdDevPop/$stdDevSamp. The expression form folds
+// accumExprAtoms are the VARIADIC accumulators mongod also exposes as aggregation expressions:
+// $sum/$avg/$min/$max/$stdDevPop/$stdDevSamp. The expression form folds
 // the shared internal/accumulator kernel over the elements of a single array operand, a single scalar operand, or
-// the argument list (the $group form's process/getValue, reused). The {n, input} accumulators $minN/$maxN/$firstN/
-// $lastN are bound separately (accumNExprAtoms, ExpressionFromAccumulatorN); only $median/$percentile (t-digest)
+// the argument list (the same accumulate/finalize the $group form uses, reused). The {n, input} accumulators $minN/$maxN/$firstN/
+// $lastN are bound separately (accumNExprAtoms); only $median/$percentile (t-digest)
 // remain loud-unimplemented as expressions.
 var accumExprAtoms = []string{"$sum", "$avg", "$min", "$max", "$stdDevPop", "$stdDevSamp"}
 
@@ -392,7 +392,7 @@ func AccumExprPartitions() map[string]surface.Partition {
 	return m
 }
 
-// accumNExprAtoms are the {n, input} accumulators mongod exposes as ExpressionFromAccumulatorN: $minN/$maxN
+// accumNExprAtoms are the {n, input} accumulators mongod also exposes as aggregation expressions: $minN/$maxN
 // (the n smallest/largest) and $firstN/$lastN (the first/last n in input order). The expression form requires
 // 'input' to evaluate to an ARRAY (5788200 otherwise) and 'n' to a positive integer; it folds the shared
 // internal/accumulator N-kernel over the array elements.
@@ -424,7 +424,7 @@ func AccumNExprPartitions() map[string]surface.Partition {
 // binarySizeAtoms is $binarySize — a §3.1-honest per-outcome cover (region-outcome-split): byteExact on a
 // string OR BinData operand (an Int32 byte/data length), a null result on null/missing, and an eval-time error
 // (51276) on any other non-nullish operand. Derisked from the prod impl (internal/expr/typeops.go binarySizeOf,
-// mirroring mongod ExpressionBinarySize::evaluate). The success boundary (string ∨ BinData) is VALUE-LEVEL
+// mirroring mongod's $binarySize evaluation). The success boundary (string ∨ BinData) is VALUE-LEVEL
 // within OperandOther/OperandString — operandKind cannot single out a BinData — so it is a ClassifierToken
 // (binarySizeable), not a KindSet.
 var binarySizeAtoms = []string{"$binarySize"}
@@ -450,11 +450,11 @@ func BinarySizePartitions() map[string]surface.Partition {
 // bsonSizeAtoms is $bsonSize — a §3.1-honest per-outcome cover (region-outcome-split): byteExact on a document
 // operand (an Int32 serialized-BSON size), a null result on null/missing, and an eval-time error (31393) on any
 // other non-nullish operand (incl. an array, which is NOT a document). Derisked from the prod impl
-// (internal/expr/typeops.go bsonSizeOf, mirroring mongod ExpressionBsonSize::evaluate). The success boundary (a
+// (internal/expr/typeops.go bsonSizeOf, mirroring mongod's $bsonSize evaluation). The success boundary (a
 // *Document within OperandOther — an array/string/BinData are all "other" too) is VALUE-LEVEL, so it is a
 // ClassifierToken (bsonSizeable), not a KindSet. byteExact is sound for a read-through document: mongod's
-// $bsonSize is arg.getDocument().toBson().objsize(), and toBson re-appends each field's ORIGINAL element bytes
-// verbatim (Document::toBson), so the size equals the bytes moncko serialized and inserted — agreeing even where
+// $bsonSize is the serialized object size of the document, and that serialization re-appends each field's ORIGINAL element bytes
+// verbatim, so the size equals the bytes moncko serialized and inserted — agreeing even where
 // a byte-compare of a payload (a NaN double / a Decimal128 NaN) would diverge, since those are fixed-width.
 var bsonSizeAtoms = []string{"$bsonSize"}
 
@@ -706,7 +706,7 @@ func RangePartitions() map[string]surface.Partition {
 // sortArrayAtoms ($sortArray) is an array-input operator with a byteExact (sorted) result — a §3.1-honest
 // per-outcome cover (arrayOpPartition). Derisked from the prod impl (internal/expr/sortarray.go): an array
 // INPUT → the byteExact sorted result, a nullish input short-circuits to null (isNullish→Null), a non-array
-// non-nullish input rejects (CodeSortArrayInputNotArray). byteExact is sound because mongod's std::sort is a
+// non-nullish input rejects (CodeSortArrayInputNotArray). byteExact is sound because mongod's array sort is a
 // stable insertion sort for ≤16 elements, so for the small arrays the success source emits (genArrayV, ≤4
 // elements) value-equal-but-byte-distinct entries (e.g. 1 vs NumberLong(1)) keep their input order on both
 // backends. The sortBy spec (direction / by-field path / parse errors) is held at a valid constant in the
@@ -1166,7 +1166,7 @@ func TsPartitions() map[string]surface.Partition {
 }
 
 // hashedAtoms is $toHashedIndexKey — a single byteExact "any type" region (anyTypeKinds): it hashes a value
-// of any BSON kind (the corpus roams genValue's full kind range) to a NumberLong (BSONElementHasher::hash64,
+// of any BSON kind (the corpus roams genValue's full kind range) to a NumberLong (the BSON element hash,
 // seed 0); the hash is byte-exact, and a missing operand hashes as null. Both mongod engines (SBE/classic)
 // and moncko's single engine must compute the same value.
 var hashedAtoms = []string{"$toHashedIndexKey"}

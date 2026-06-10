@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// typeops.go — the type-inspection / size expression operators (expression.cpp). All take a single
+// typeops.go — the type-inspection / size expression operators (MongoDB 8.0). All take a single
 // argument: $type reports the BSON type name (a missing field → "missing"); $isArray / $isNumber are
 // booleans; $binarySize is the byte length of a string or BinData (nullish → null, else 51276); $bsonSize
 // is the serialized size of a document (nullish → null, else 31393). None of $type/$isArray/$isNumber

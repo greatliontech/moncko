@@ -4,8 +4,7 @@ Lands: when tailable / awaitData cursor semantics are implemented
 
 ## Why this exists
 
-MongoDB allows `getMore.maxTimeMS` only for awaitData cursors (`src/mongo/db/commands/getmore_cmd.cpp`
-in the local MongoDB checkout at `/home/nikolas/repos/github.com/mongodb/mongo`). moncko currently
+MongoDB 8.0 allows `getMore.maxTimeMS` only for awaitData cursors. moncko currently
 loud-fails `find.tailable` and `find.awaitData`, so no reachable cursor can legally accept
 `getMore.maxTimeMS`.
 

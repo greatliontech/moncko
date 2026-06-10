@@ -8,7 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// rand.go — $rand (ExpressionRandom, expression.cpp): a non-deterministic operator yielding a uniform
+// rand.go — $rand (MongoDB 8.0): a non-deterministic operator yielding a uniform
 // double in [kMinValue, kMaxValue) = [0.0, 1.0). Its argument must be an EMPTY object (an empty array
 // is also accepted — BSONElement::Obj() treats an array as a BSONObj, and [] is empty). A non-empty
 // object/array is 3040501; anything that is not an object/array is the generic 10065 from Obj()'s

@@ -78,7 +78,7 @@ func sourcePathlessOpArg(op string) any {
 }
 
 var sourcePathQueryOps = []string{
-	// Source-derived from MongoDB 8.0.23 expression_parser.cpp queryOperatorMap.
+	// The path-accepting query operators MongoDB 8.0.23 recognizes.
 	"$all",
 	"$bitsAllClear",
 	"$bitsAllSet",
@@ -127,7 +127,7 @@ var sourcePathQueryOps = []string{
 }
 
 var sourcePathlessQueryOps = []string{
-	// Source-derived from MongoDB 8.0.23 expression_parser.cpp pathlessOperatorMap.
+	// The pathless (top-level) query operators MongoDB 8.0.23 recognizes.
 	"$alwaysFalse",
 	"$alwaysTrue",
 	"$and",

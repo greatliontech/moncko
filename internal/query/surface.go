@@ -90,22 +90,22 @@ func pathlessOpParsers() map[string]pathlessParser {
 	}
 }
 
-// parseSampleRate binds $sampleRate, the probabilistic match predicate (mongod parseSampleRate). The
-// argument must be a numeric in [0, 1]; mongod simplifies the boundaries and desugars the interior to an
+// parseSampleRate binds $sampleRate, the probabilistic match predicate of MongoDB 8.0. The
+// argument must be a numeric in [0, 1]; MongoDB 8.0 simplifies the boundaries and desugars the interior to an
 // $expr over $rand, and this is a faithful collapse of that exact lowering:
-//   - p == 0 → constMatch{false} (mongod: ExprMatchExpression(const false)) — matches no document;
-//   - p == 1 → constMatch{true}  (mongod: ExprMatchExpression(const true))  — matches every document;
+//   - p == 0 → constMatch{false} (MongoDB 8.0: a constant-false $expr) — matches no document;
+//   - p == 1 → constMatch{true}  (MongoDB 8.0: a constant-true $expr)  — matches every document;
 //   - 0 < p < 1 → exprMatch over {$lt: [{$rand: {}}, p]} (mongod's literal desugaring), reusing the
 //     already-evidenced $rand so the per-document draw matches by construction.
 //
-// $sampleRate is top-level only in mongod (parseSampleRate rejects kUserSubDocument). moncko enforces
+// $sampleRate is top-level only in MongoDB 8.0 (it rejects $sampleRate within a sub-document). moncko enforces
 // that structurally: a pathless operator is dispatched only at the top level and inside $and/$or/$nor —
-// the non-sub-document positions mongod accepts. At a sub-document position mongod also rejects with
-// BadValue, whether as an unknown operator (a field sub-document {a:{$sampleRate}}) or via the
-// kUserSubDocument guard ({a:{$elemMatch:{$sampleRate}}}); moncko's parseSub likewise rejects it as an
+// the non-sub-document positions MongoDB 8.0 accepts. At a sub-document position MongoDB 8.0 also rejects with
+// BadValue, whether as an unknown operator (a field sub-document {a:{$sampleRate}}) or as a rejected
+// sub-document operator ({a:{$elemMatch:{$sampleRate}}}); moncko's parseSub likewise rejects it as an
 // unknown path operator (BadValue), so the code parity holds at every position.
 //
-// The numeric argument coerces via value.CoerceToDouble, which equals mongod's numberDouble() across
+// The numeric argument coerces via value.CoerceToDouble, which equals MongoDB 8.0's numeric→double across
 // int/long/double and is byte-exact for the decimal→double leg (big.Rat RTNE = Intel bid128_to_binary64),
 // so a NumberDecimal argument coerces identically.
 func parseSampleRate(rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (MatchExpr, error) {
@@ -140,10 +140,10 @@ func parseSampleRate(rv bson.RawValue, vars *expr.Vars, sbeExpr bool) (MatchExpr
 }
 
 // alwaysBoolParser binds $alwaysTrue/$alwaysFalse — constant predicates ($alwaysTrue matches every
-// document, $alwaysFalse none; mongod's AlwaysTrue/AlwaysFalseMatchExpression). The argument must be a
-// numeric equal to 1, else FailedToParse (isIntegerOne). mongod's parseAlwaysBoolean carries no
-// kUserSubDocument restriction, so binding it here makes it valid wherever a pathless operator is
-// dispatched (top level and inside $and/$or/$nor), matching mongod.
+// document, $alwaysFalse none, as in MongoDB 8.0). The argument must be a
+// numeric equal to 1, else FailedToParse (isIntegerOne). MongoDB 8.0 imposes no
+// sub-document restriction on these, so binding it here makes it valid wherever a pathless operator is
+// dispatched (top level and inside $and/$or/$nor), matching MongoDB 8.0.
 func alwaysBoolParser(name string, result bool) pathlessParser {
 	return func(rv bson.RawValue, _ *expr.Vars, _ bool) (MatchExpr, error) {
 		if !isIntegerOne(rv) {

@@ -10,14 +10,14 @@ import (
 
 // arrayFilterSet maps an array-filter identifier — the placeholder a $[<id>] path segment references,
 // e.g. "x" for $[x] — to the compiled match expression that selects the array elements the update
-// applies to (parsed_update_array_filters.cpp). nil when the command declares no arrayFilters.
+// applies to, following MongoDB 8.0. nil when the command declares no arrayFilters.
 type arrayFilterSet map[string]query.MatchExpr
 
 // ParseArrayFilters compiles a command's arrayFilters array. Each filter is a match expression whose
 // single top-level field name is its identifier (the placeholder a $[<id>] references). A filter with
 // no top-level field, a duplicate identifier, or a placeholder that is not an alphanumeric string
-// beginning with a lowercase letter is rejected (FailedToParse / BadValue, mirroring
-// expression_with_placeholder.cpp + parsed_update_array_filters.cpp). The result is nil for none.
+// beginning with a lowercase letter is rejected (FailedToParse / BadValue, mirroring MongoDB 8.0).
+// The result is nil for none.
 func ParseArrayFilters(raws []bson.Raw) (arrayFilterSet, error) {
 	if len(raws) == 0 {
 		return nil, nil
@@ -49,8 +49,8 @@ func ParseArrayFilters(raws []bson.Raw) (arrayFilterSet, error) {
 	return out, nil
 }
 
-// validPlaceholder reports whether s matches ^[a-z][a-zA-Z0-9]*$ (expression_with_placeholder.cpp's
-// matchesPlaceholderPattern).
+// validPlaceholder reports whether s matches ^[a-z][a-zA-Z0-9]*$, the array-filter placeholder pattern
+// MongoDB 8.0 enforces.
 func validPlaceholder(s string) bool {
 	if s == "" || s[0] < 'a' || s[0] > 'z' {
 		return false
@@ -65,7 +65,7 @@ func validPlaceholder(s string) bool {
 }
 
 // topLevelField extracts the single top-level field name a filter is over (its placeholder), mirroring
-// expression_with_placeholder.cpp's parseTopLevelFieldName: a path predicate contributes the field
+// MongoDB 8.0: a path predicate contributes the field
 // before its first '.'; $and/$or/$nor recurse into their sub-filters; any other top-level $-operator
 // contributes no field. Returns ("", nil) when the filter has no top-level field, or an error when two
 // predicates disagree on the field.
@@ -125,7 +125,7 @@ func topLevelField(raw bson.Raw) (string, error) {
 }
 
 // isArrayFilterSeg reports whether a path segment is an array-filter placeholder — the all-positional
-// $[] or a named $[<id>] (field_checker.cpp's isArrayFilterIdentifier).
+// $[] or a named $[<id>], as MongoDB 8.0 identifies them.
 func isArrayFilterSeg(seg string) bool {
 	return len(seg) >= 3 && seg[0] == '$' && seg[1] == '[' && seg[len(seg)-1] == ']'
 }
@@ -134,7 +134,7 @@ func isArrayFilterSeg(seg string) bool {
 func filterID(seg string) string { return seg[2 : len(seg)-1] }
 
 // unusedFilterErr is the FailedToParse error for a declared array filter that no update path uses
-// (update_driver.cpp).
+// (MongoDB 8.0).
 func unusedFilterErr(id string) error {
 	return mongoerr.Newf(mongoerr.CodeFailedToParse,
 		"The array filter for identifier '%s' was not used in the update", id)

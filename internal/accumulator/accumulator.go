@@ -69,7 +69,7 @@ func FirstN(n int) Accumulator { return &firstLastNAcc{n: n} }
 func LastN(n int) Accumulator  { return &firstLastNAcc{n: n, last: true} }
 
 // minMaxNAcc collects the n smallest ($minN, sense=+1) or n largest ($maxN, sense=-1) non-nullish inputs
-// (accumulator_multi.cpp AccumulatorMinMaxN). $minN outputs them ascending, $maxN descending. Inputs are
+// (MongoDB 8.0's $minN/$maxN accumulators). $minN outputs them ascending, $maxN descending. Inputs are
 // gathered and selected at result time; a value-equal-but-byte-distinct tie's kept instance is non-contractual,
 // so the result is compared logicalOrdered, not byteExact.
 type minMaxNAcc struct {
@@ -101,8 +101,8 @@ func (a *minMaxNAcc) Result() value.Value {
 	return out
 }
 
-// firstLastNAcc collects the first ($firstN) or last ($lastN) n inputs in feed order (accumulator_multi.cpp
-// AccumulatorFirstLastN); a missing input is stored as null. Output is in insertion order.
+// firstLastNAcc collects the first ($firstN) or last ($lastN) n inputs in feed order (MongoDB 8.0's
+// $firstN/$lastN accumulators); a missing input is stored as null. Output is in insertion order.
 type firstLastNAcc struct {
 	n    int
 	last bool
@@ -180,8 +180,8 @@ func (a *avgAcc) Result() value.Value {
 // minMaxAcc keeps the canonical min (sense=1) or max (sense=-1) of the non-nullish inputs; an empty group
 // (no non-nullish value) is null. Among value-EQUAL inputs that differ in bytes (0.0 vs -0.0, a Decimal128
 // cohort, or a cross-type Int32(0)/Double(0.0) tie), which one is kept depends on the engine: keepFirst=false
-// keeps the LAST (mongod's SBE $group accumulator, verified differentially) and keepFirst=true keeps the FIRST
-// (mongod's classic ExpressionFromAccumulator, accumulator_min_max.cpp processInternal swaps only on cmp > 0).
+// keeps the LAST (MongoDB 8.0's SBE $group accumulator, verified differentially) and keepFirst=true keeps the
+// FIRST (MongoDB 8.0's classic $min/$max aggregation expression, which swaps only on a strict comparison).
 type minMaxAcc struct {
 	sense     int
 	keepFirst bool // expression form (classic engine) keeps the FIRST tie-winner; $group (SBE) keeps the LAST
@@ -212,9 +212,9 @@ func (a *minMaxAcc) Result() value.Value {
 }
 
 // stdDevAcc computes the population (StdDevPop) or sample (StdDevSamp) standard deviation of the numeric
-// inputs (non-numeric ignored), via Welford's online algorithm exactly as mongod does
-// (accumulator_std_dev.cpp / sbe/vm/arith.cpp aggStdDevImpl — the two engines do the identical
-// operations in the same order). Each numeric input is taken as a float64 via value.CoerceToDouble —
+// inputs (non-numeric ignored), via Welford's online algorithm exactly as MongoDB 8.0 does — both its
+// classic and SBE $stdDevPop/$stdDevSamp engines do the identical operations in the same order. Each
+// numeric input is taken as a float64 via value.CoerceToDouble —
 // mongod's input.coerceToDouble(), so a Decimal128 input contributes its correctly-rounded double value
 // (CoerceToDouble routes a decimal through big.Rat → nearest float64, matching Intel bid128_to_binary64),
 // not 0. The result is sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an

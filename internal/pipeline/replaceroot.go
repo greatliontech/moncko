@@ -7,7 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// replaceRootStage is a compiled $replaceRoot / $replaceWith stage (document_source_replace_root.cpp).
+// replaceRootStage is a compiled $replaceRoot / $replaceWith stage.
 // It replaces each document's root with the result of an expression, which must evaluate to a document
 // (else 40228). $replaceWith is sugar for {$replaceRoot: {newRoot: <expr>}}; ctxLabel distinguishes
 // the two only in the error message.

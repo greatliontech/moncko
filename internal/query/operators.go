@@ -280,9 +280,9 @@ func compileRE2(pattern, options string) (*regexp.Regexp, error) {
 
 // --- $all (the AND of its element predicates: equality / regex / $elemMatch) ---
 
-// allNode is mongo's representation of $all: an AND of one conjunct per array element, each a leaf
-// predicate over the same path (expression_parser.cpp:1508 builds an AndMatchExpression). An empty
-// list ({$all:[]}) matches nothing (mongo: AlwaysFalseMatchExpression).
+// allNode is MongoDB 8.0's representation of $all: an AND of one conjunct per array element, each a
+// leaf predicate over the same path. An empty
+// list ({$all:[]}) matches nothing.
 type allNode struct {
 	conjuncts []MatchExpr
 }
@@ -308,10 +308,10 @@ func (a *allNode) Matches(doc *value.Document, rec *posRecorder) (bool, error) {
 	return true, nil
 }
 
-// allForbiddenKeywords is mongo's path-accepting-keyword table (expression_parser.cpp:2293, the
+// allForbiddenKeywords is MongoDB 8.0's path-accepting-keyword table (the
 // user-facing subset): in $all's non-$elemMatch mode, an object element whose FIRST field is one of
-// these is the "no $ expressions in $all" error. $not is deliberately absent — mongo routes it outside
-// that table (parseSubField), so a {$not:…} object element is matched as a literal equality, not
+// these is the "no $ expressions in $all" error. $not is deliberately absent — MongoDB 8.0 routes it
+// outside that table, so a {$not:…} object element is matched as a literal equality, not
 // rejected.
 var allForbiddenKeywords = map[string]bool{
 	"$all": true, "$bitsAllClear": true, "$bitsAllSet": true, "$bitsAnyClear": true,
@@ -333,7 +333,7 @@ func parseAll(path string, rv bson.RawValue) (MatchExpr, error) {
 	}
 
 	// $elemMatch mode is keyed off the FIRST element being {$elemMatch: …}; every element must then be
-	// {$elemMatch: …}, else "$all/$elemMatch has to be consistent" (expression_parser.cpp:1521).
+	// {$elemMatch: …}, else "$all/$elemMatch has to be consistent" (MongoDB 8.0).
 	if len(elems) > 0 && firstFieldIs(elems[0].Value(), "$elemMatch") {
 		conjuncts := make([]MatchExpr, 0, len(elems))
 		for _, e := range elems {
@@ -356,7 +356,7 @@ func parseAll(path string, rv bson.RawValue) (MatchExpr, error) {
 
 	// Value/regex mode: a regex literal → a regex predicate; an object whose first field is a
 	// path-accepting keyword → "no $ expressions in $all"; anything else (scalar or bare {k:v}) →
-	// equality (expression_parser.cpp:1555).
+	// equality (MongoDB 8.0).
 	conjuncts := make([]MatchExpr, 0, len(elems))
 	for _, e := range elems {
 		switch {
@@ -390,7 +390,7 @@ func firstFieldIs(rv bson.RawValue, key string) bool {
 }
 
 // isForbiddenAllObject reports whether a $all value/regex-mode element is an object whose first field
-// is a path-accepting keyword — the "no $ expressions in $all" error (expression_parser.cpp:1562). An
+// is a path-accepting keyword — the "no $ expressions in $all" error (MongoDB 8.0). An
 // empty object {} (no first field) and a bare {k:v} are not forbidden — they are equality operands.
 func isForbiddenAllObject(rv bson.RawValue) bool {
 	d, ok := rv.DocumentOK()
@@ -418,10 +418,10 @@ func (n *elemMatchObject) Matches(doc *value.Document, rec *posRecorder) (bool, 
 			continue
 		}
 		for i, e := range arr {
-			// mongo evaluates the sub-filter against every element that is itself an object or array
-			// (BSONElement::isABSONObj); a scalar element is skipped. An array element is viewed as a
-			// document with numeric-string keys (BSONElement::Obj()), so a non-numeric sub-path resolves
-			// to Missing rather than array-traversing (expression_array.cpp ElemMatchObject::matchesArray).
+			// MongoDB 8.0 evaluates the sub-filter against every element that is itself an object or array;
+			// a scalar element is skipped. An array element is viewed as a
+			// document with numeric-string keys, so a non-numeric sub-path resolves
+			// to Missing rather than array-traversing.
 			var root *value.Document
 			switch x := e.(type) {
 			case *value.Document:
@@ -436,7 +436,7 @@ func (n *elemMatchObject) Matches(doc *value.Document, rec *posRecorder) (bool, 
 				return false, err
 			}
 			if m {
-				if rec != nil { // $elemMatch records the matching element's index (expression_array.cpp)
+				if rec != nil { // $elemMatch records the matching element's index (MongoDB 8.0)
 					rec.record(i)
 				}
 				return true, nil
@@ -447,7 +447,7 @@ func (n *elemMatchObject) Matches(doc *value.Document, rec *posRecorder) (bool, 
 }
 
 // arrayAsDocument views an array as a document with numeric-string field names ("0","1",…) — how
-// mongo exposes a non-document array element to an $elemMatch object sub-filter (BSONElement::Obj()).
+// MongoDB 8.0 exposes a non-document array element to an $elemMatch object sub-filter.
 func arrayAsDocument(a value.Array) *value.Document {
 	d := value.NewDocument()
 	for i, e := range a {
@@ -527,12 +527,11 @@ func isElemValueForm(firstKey string) bool {
 }
 
 // elemPred extracts the per-element predicate for a $elemMatch value-form operator node, reporting
-// false when the node cannot apply per-element. mongo runs each value-form sub-expression's
-// matchesSingleElement against every array element (expression_array.cpp:166): leaf operators are
-// elemMatchers; $not negates its child's per-element result (NotMatchExpression::matchesSingleElement,
-// expression_tree.h:292) — including a multi-operator body, which parseSub builds as an AND whose
-// per-element result is the conjunction of its children (AndMatchExpression::matchesSingleElement,
-// expression_tree.cpp:542). $or/$nor are MONGO_UNREACHABLE per-element (expression_tree.cpp:589) and
+// false when the node cannot apply per-element. MongoDB 8.0 runs each value-form sub-expression
+// against every array element: leaf operators are
+// elemMatchers; $not negates its child's per-element result — including a multi-operator body, which
+// parseSub builds as an AND whose
+// per-element result is the conjunction of its children. $or/$nor have no per-element form and
 // cannot reach here ($and/$or/$nor are excluded from the value form, and parseSub admits neither under
 // $not). Operators with no per-element form ($all, nested $elemMatch) yield false → loud Unimplemented.
 func elemPred(node MatchExpr) (func(value.Value) bool, bool) {
@@ -637,7 +636,7 @@ func asInt64Trunc(v value.Value) (int64, bool) {
 }
 
 // asUint64Bits returns the low-64-bit pattern of a $bits target value, and whether v is a target at
-// all (matcher/expression_leaf.cpp BitTestMatchExpression::matchesSingleElement). Targets: integers;
+// all (the $bitsAll*/$bitsAny* test of MongoDB 8.0). Targets: integers;
 // integral, in-int64-range double/decimal (NaN/±Inf, non-integral, or out-of-range yield no match);
 // and BinData (its first 8 bytes, little-endian — byte b, bit p%8). The generator stays within bit
 // positions [0,63] and ≤8-byte BinData, so the low 64 bits are exactly the testable surface.

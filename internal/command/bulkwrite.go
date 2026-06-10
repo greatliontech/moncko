@@ -13,11 +13,11 @@ import (
 // nInserted/nMatched/nModified/nUpserted/nDeleted/nErrors summary counts. It delegates each operation to
 // the existing insert/update/delete appliers (store.Insert / applyUpdate / applyDelete), so the per-op
 // semantics — and moncko's feature boundaries — are exactly those of the standalone write commands; the
-// new work is the unified envelope, the per-op reply items, and the cursor reply shape (mongod's
-// bulk_write.cpp / bulk_write.idl). It is a strict command (its top-level field set is declared in the
-// spine, so an unknown field loud-fails like the oracle's IDLUnknownField); the unsupported options (let)
+// new work is the unified envelope, the per-op reply items, and the cursor reply shape (MongoDB 8.0's
+// bulkWrite). It is a strict command (its top-level field set is declared in the
+// spine, so an unknown field loud-fails like the oracle's unknown-field error); the unsupported options (let)
 // loud-fail here, and the per-op structure/feature validation is the command's own (parseBulkOps), done
-// before any operation executes (mongod parses the whole batch first).
+// before any operation executes (MongoDB 8.0 parses the whole batch first).
 func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
 	if err := rejectUnsupportedCommandOptions(req.Body, "bulkWrite"); err != nil {
 		return nil, err
@@ -30,7 +30,7 @@ func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	// mongod (bulk_write_common.cpp validateRequest) requires 1..kMaxWriteBatchSize operations.
+	// MongoDB 8.0 requires 1..kMaxWriteBatchSize operations per bulkWrite.
 	if n := len(ops); n == 0 || n > maxWriteBatchSize {
 		return nil, mongoerr.Newf(mongoerr.CodeInvalidLength, "Write batch sizes must be between 1 and %d. Got %d operations", maxWriteBatchSize, n)
 	}
@@ -65,7 +65,7 @@ func (d *Dispatcher) bulkWrite(req *wire.Request) (bson.D, error) {
 	return d.bulkReply(req, items, c), nil
 }
 
-const bulkWriteNS = "admin.$cmd.bulkWrite" // mongod NamespaceString::makeBulkWriteNSS
+const bulkWriteNS = "admin.$cmd.bulkWrite" // the bulkWrite cursor namespace in MongoDB 8.0
 
 type bulkCounts struct {
 	nErrors, nInserted, nMatched, nModified, nUpserted, nDeleted int
@@ -250,7 +250,7 @@ func (d *Dispatcher) runBulkOp(idx int, op bulkOp, c *bulkCounts) (bson.D, bool,
 		res, werr := d.applyUpdate(op.ns, op.update)
 		if werr != nil {
 			// An update op's reply item carries nModified (0 here) even on failure, unlike insert/delete
-			// (mongod's BulkWriteReplyItem for an update op).
+			// (MongoDB 8.0's bulkWrite reply item for an update op).
 			zero := 0
 			return bulkErrorItem(idx, werr, &zero), true, nil
 		}
@@ -276,8 +276,8 @@ func (d *Dispatcher) runBulkOp(idx int, op bulkOp, c *bulkCounts) (bson.D, bool,
 	}
 }
 
-// bulkResultItem builds a success reply item {ok, idx, n, [nModified], [upserted]} in mongod's field
-// order (BulkWriteReplyItem::serialize). nModified is set only for updates; upserted only for an upsert.
+// bulkResultItem builds a success reply item {ok, idx, n, [nModified], [upserted]} in MongoDB 8.0's
+// reply-item field order. nModified is set only for updates; upserted only for an upsert.
 func bulkResultItem(idx, n int, nModified *int, upsertedID *bson.RawValue) bson.D {
 	item := bson.D{
 		{Key: "ok", Value: float64(1)},

@@ -57,8 +57,7 @@ Implications:
 
 ## References
 
-- mongo r8.0.23: `src/mongo/db/concurrency/lock_manager_defs.h` (the intent-lock
-  compatibility matrix).
+- MongoDB 8.0: the lock-manager intent-lock compatibility matrix.
 - `internal/store/store.go` (`Store.mu`).
 - architecture.md §2.1 (correctness-first; "measure only if it ever proves to matter") and
   §5.4 (model-based / stateful differential).

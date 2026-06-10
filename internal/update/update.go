@@ -1,6 +1,6 @@
 // Package update is moncko's update AST (architecture §3): the modification language for the update
-// and findAndModify commands. An update argument (`u`) is one of three forms (mongo's UpdateType,
-// update_driver.h): an operator update ({$set:…,$inc:…} — the default), a replacement document (no
+// and findAndModify commands. An update argument (`u`) is one of three forms in MongoDB 8.0:
+// an operator update ({$set:…,$inc:…} — the default), a replacement document (no
 // $-prefixed field), or an aggregation pipeline (an array). Parsing is validation; Apply mutates a
 // value.Document. One Go type per operator, dispatched by a switch.
 package update
@@ -34,8 +34,8 @@ type Update interface {
 
 // PipelineApplier runs a compiled pipeline-style update against one document, returning the single
 // transformed document. The pipeline package supplies the implementation, and command injects the
-// builder, so update stays free of the pipeline engine (mongo's PipelineExecutor,
-// pipeline_executor.cpp).
+// builder, so update stays free of the pipeline engine (mirroring MongoDB 8.0's pipeline-style
+// update execution).
 type PipelineApplier interface {
 	ApplyPipeline(doc *value.Document) (*value.Document, error)
 }
@@ -165,7 +165,7 @@ func parseOperators(elems []bson.RawElement, filters arrayFilterSet) (Update, er
 }
 
 // validatePositional checks the array-filter placeholders in a path against the declared filters
-// (update_object_node.cpp parseArrayFilterIdentifier): a placeholder may not be first; a named $[<id>]
+// (MongoDB 8.0): a placeholder may not be first; a named $[<id>]
 // needs a declared filter (recorded in used); the all-positional $[] needs none.
 func validatePositional(p []string, filters arrayFilterSet, used map[string]bool) error {
 	for i, seg := range p {
@@ -200,8 +200,8 @@ func (*replacement) IsPositional() bool  { return false }
 // Apply replaces every field except _id with the replacement document's fields (mongod preserves the
 // existing _id; the replacement may not specify a different _id, but moncko's command layer guards
 // that). It reports whether the whole document actually changed (the empty-replacement path uses this;
-// a non-empty replacement's nModified follows mongod's binaryEqual(original, replacement) rule applied
-// in the store).
+// a non-empty replacement's nModified follows MongoDB 8.0's byte-equality (original vs replacement)
+// rule applied in the store).
 func (r *replacement) Apply(doc *value.Document, _ bool, _ string) (bool, error) {
 	before, _ := doc.ToRaw()
 	id, hasID := doc.Get("_id")
@@ -224,7 +224,7 @@ func (r *replacement) Apply(doc *value.Document, _ bool, _ string) (bool, error)
 
 // --- pipeline-style update ---
 
-// pipelineUpdate is the aggregation-pipeline form of `u` (mongo's UpdateType::kPipeline): the matched
+// pipelineUpdate is the aggregation-pipeline form of `u` (MongoDB 8.0's pipeline update type): the matched
 // (or upsert-seed) document is run through the pipeline and replaced by the single output document. It
 // is not a replacement (multi:true is allowed) and uses no positional $.
 type pipelineUpdate struct{ applier PipelineApplier }
@@ -233,18 +233,17 @@ func (*pipelineUpdate) isUpdate()           {}
 func (*pipelineUpdate) IsReplacement() bool { return false }
 func (*pipelineUpdate) IsPositional() bool  { return false }
 
-// Apply runs doc through the pipeline and replaces it with the output, preserving _id per mongod's
-// ObjectReplaceExecutor (object_replace_executor.cpp): the original _id is kept when the output omits
+// Apply runs doc through the pipeline and replaces it with the output, preserving _id per MongoDB 8.0:
+// the original _id is kept when the output omits
 // it, and an output that alters _id is rejected (the immutable-_id rule). Top-level $-prefixed fields
-// are permitted (allowTopLevelDollarPrefixedFields).
+// are permitted.
 //
-// The "modified" flag follows mongod's ObjectReplaceExecutor noop rule (object_replace_executor.cpp +
-// the mutablebson damage toggle in update_stage.cpp), checked against the raw PIPELINE OUTPUT before _id
-// reconciliation: the update is a noop iff the output is binaryEqual to the original, OR the replace
-// removes and inserts nothing — which arises only when the original has no field besides _id and the
+// The "modified" flag follows MongoDB 8.0's replace noop rule, checked against the raw PIPELINE OUTPUT
+// before _id reconciliation: the update is a noop iff the output is byte-equal to the original, OR the
+// replace removes and inserts nothing — which arises only when the original has no field besides _id and the
 // output is empty ({}), so the kept _id is the whole document and nothing changes. Otherwise it is
-// modified — even a remove-then-reinsert that reproduces the original bytes counts (mutablebson records
-// the rewrite), e.g. {$replaceWith:{a,b}} that restates the existing fields. _id reconciliation does not
+// modified — even a remove-then-reinsert that reproduces the original bytes counts (the rewrite is
+// recorded), e.g. {$replaceWith:{a,b}} that restates the existing fields. _id reconciliation does not
 // change this: a pipeline that drops _id while leaving other fields still modifies the document.
 func (p *pipelineUpdate) Apply(doc *value.Document, _ bool, _ string) (bool, error) {
 	before, err := doc.ToRaw()
@@ -263,9 +262,9 @@ func (p *pipelineUpdate) Apply(doc *value.Document, _ bool, _ string) (bool, err
 	}
 	// outRaw is the raw transformed document (before withID). len == emptyDocBSONSize ⟺ it has no field
 	// to insert, so the replace inserts nothing; combined with no original field to remove (only _id), the
-	// remove/insert sequence is empty and mongod's mutablebson reports no change.
+	// remove/insert sequence is empty and MongoDB 8.0 reports no change.
 	modified := !bytes.Equal(before, outRaw) && (origHasNonID || len(outRaw) > emptyDocBSONSize)
-	// mongod tests for _id on the SERIALIZED output (transformedDoc.hasField): a tombstoned _id (e.g.
+	// MongoDB 8.0 tests for _id on the SERIALIZED output: a tombstoned _id (e.g.
 	// {$project:{_id:0}}, which keeps the field slot as Missing) is dropped by ToRaw and so counts as
 	// "no _id" — the original _id is then kept. Get returns a tombstone as present, so check for a LIVE
 	// value, not mere presence.
@@ -306,7 +305,7 @@ func docHasNonIDField(d *value.Document) bool {
 	return false
 }
 
-// withID returns out with id as a leading _id field (mongod's ObjectReplaceExecutor keeps the original
+// withID returns out with id as a leading _id field (MongoDB 8.0 keeps the original
 // _id in its original — first — position when the replacement omits one). Any _id already in out is
 // dropped first; the caller only invokes this when out has no _id.
 func withID(out *value.Document, id value.Value) *value.Document {

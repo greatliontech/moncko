@@ -52,8 +52,8 @@ func (d *Dispatcher) renameCollection(req *wire.Request) (bson.D, error) {
 	from := strVal(req.Body, "renameCollection")
 	to := strVal(req.Body, "to")
 	// A rename to the same namespace is rejected at the command layer with IllegalOperation, BEFORE any
-	// source-existence check (rename_collection_cmd.cpp typedRun: uassert "Can't rename a collection to
-	// itself" precedes the catalog lookup) — so from==to fails 20 even when the source does not exist.
+	// source-existence check (in MongoDB 8.0 the "Can't rename a collection to itself" error precedes
+	// the catalog lookup) — so from==to fails 20 even when the source does not exist.
 	if from == to {
 		return nil, mongoerr.New(mongoerr.CodeIllegalOperation, "Can't rename a collection to itself")
 	}

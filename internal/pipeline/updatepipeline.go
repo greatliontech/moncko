@@ -16,9 +16,9 @@ type UpdateApplier interface {
 // update.Parse by the command layer). It mirrors mongod's pipeline-update parse order exactly: the
 // whole pipeline is FULLY parsed first via the shared aggregate parser — so any stage's own content
 // error (an unrecognized name → UnknownStage; a $set path conflict → 40176; a bad stage spec) surfaces
-// in stage order, just as mongod's Pipeline::parse runs before the allow-check — and only then is the
-// allow-check applied (mongod's PipelineExecutor validation loop): every stage must be one of the six
-// SingleDocumentTransformation stages, else the first violation is InvalidOptions (72) "<stage> is not
+// in stage order, just as mongod parses the whole pipeline before the allow-check — and only then is the
+// allow-check applied: every stage must be one of the six
+// single-document-transformation stages, else the first violation is InvalidOptions (72) "<stage> is not
 // allowed to be used within an update". The update executor reuses the aggregate parser's compiled
 // docStage payloads rather than reparsing allowed stages. An empty pipeline compiles to the identity.
 //

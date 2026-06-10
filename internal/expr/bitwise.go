@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// bitwise.go — the integer bitwise expression operators (expression.cpp / safe_num.cpp). $bitAnd/$bitOr/
+// bitwise.go — the integer bitwise expression operators (MongoDB 8.0). $bitAnd/$bitOr/
 // $bitXor are variadic and fold from an identity ($bitAnd from all-ones -1, $bitOr/$bitXor from 0); a
 // nullish operand makes the whole result null, and a non-int/long operand is a TypeMismatch (14). The
 // result is a NumberLong if ANY operand (the identity excluded) is a long, else a NumberInt — mirroring

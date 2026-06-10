@@ -6,10 +6,10 @@ import (
 )
 
 func TestSourceDerivedCommandFieldSets(t *testing.T) {
-	// The want lists are source-derived from MongoDB 8.0.23 IDL: generic_argument.idl, find_command.idl,
-	// aggregate_command.idl, count_command.idl, getmore_command.idl, and write_ops.idl. The per-command
+	// The want lists are the accepted field sets of MongoDB 8.0.23's generic arguments and the find,
+	// aggregate, count, getMore, and write commands. The per-command
 	// field sets are derived from the command spine (catalogue.CommandMeta.FieldNames, via commandMetas);
-	// this test pins that single source to the authoritative IDL. genericArgs and the nested statement
+	// this test pins that single source to the authoritative MongoDB 8.0.23 surface. genericArgs and the nested statement
 	// field sets stay command-local value-validation (docs/design/surface.md §13.4), so they are checked
 	// against their own vars.
 	for _, tc := range []struct {

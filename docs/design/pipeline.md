@@ -1,17 +1,17 @@
 # pipeline — aggregation-stage AST (shape-sketch)
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3.3 and
-> [`expr.md`](expr.md)/[`query.md`](query.md). Grounded in the **mongo r8.0.23 source**
-> (`src/mongo/db/pipeline/`).
-> Behavioural claims cite `file:line`; the differential is the authority. Per the project directive,
+> [`expr.md`](expr.md)/[`query.md`](query.md). Grounded in the observable behavior of **MongoDB 8.0**'s
+> aggregation pipeline.
+> Behavioural claims are anchored to MongoDB 8.0; the differential is the authority. Per the project directive,
 > this defines the **whole** stage surface (every stage, accumulator, window-function, and the
 > optimizer); implementation is incremental against that complete definition.
 
 ## 1. What it is
 
 The aggregation pipeline: an ordered list of **stages** transforming a stream of documents
-(`{aggregate, pipeline:[{$match…},{$group…}], cursor:{}}`). mongo's home is
-`src/mongo/db/pipeline/` (`DocumentSource`, `Pipeline`). Dependency: `value ← expr ← query ←
+(`{aggregate, pipeline:[{$match…},{$group…}], cursor:{}}`). In MongoDB 8.0 this is the
+`DocumentSource`/`Pipeline` subsystem. Dependency: `value ← expr ← query ←
 pipeline` — `$match` holds a `query` AST, computed fields/accumulators hold `expr` ASTs, `$sort`/
 `$group` keys use `value.Compare`. Consumed by the `aggregate` command (and pipeline-form `update`).
 
@@ -21,10 +21,10 @@ operator-declaration facility, `expr.md` §7): **stages**, **accumulators** (`$g
 
 ## 2. Execution model — a lazy pull stream of `Document`s
 
-`Pipeline` is a `std::list<DocumentSource>` (`pipeline.h:114,116`), `stitch()`ed so each stage's
-source is its predecessor (`:480`). `Pipeline::getNext()` (`:406`) pulls the **tail** stage; each
+In MongoDB 8.0 a `Pipeline` is a list of `DocumentSource`s, `stitch()`ed so each stage's
+source is its predecessor. `Pipeline::getNext()` pulls the **tail** stage; each
 stage's `doGetNext()` pulls its child, transforms, and returns a `GetNextResult`
-(`document_source.h:225`) with one of three states (`:227`): **`kAdvanced`** (a document),
+with one of three states: **`kAdvanced`** (a document),
 **`kEOF`** (done), **`kPauseExecution`** (nothing yet, propagate without work). Pull, not push;
 lazy; one document in flight per stage except where a stage must buffer (`$sort`, `$group`).
 
@@ -35,20 +35,20 @@ tombstones at the cursor edge (already implemented in `value`).
 
 ## 3. Stage lifecycle — parse / optimize / constraints / getNext
 
-- **parse** — `REGISTER_DOCUMENT_SOURCE(key, liteParser, fullParser, allowedWithApiStrict)`
-  (`document_source.h:117`). Note **two** parsers: a **liteParser** (cheap — involved namespaces,
+- **parse** — each stage registers a `(key, liteParser, fullParser, allowedWithApiStrict)`
+  registration in MongoDB 8.0. Note **two** parsers: a **liteParser** (cheap — involved namespaces,
   allowedness, no full build, used for auth/validation/routing) and the **fullParser**. Parse =
   validation, as in `expr`/`query`. Computed fields run `expr.Optimize` at parse → **constant errors
   surface at parse-time** (the parity reason `{$project:{x:{$add:[1,"s"]}}}` errors on an empty
   collection).
-- **`constraints()` → `StageConstraints`** (`document_source.h:411`) — the placement/requirements
+- **`constraints()` → `StageConstraints`** — the placement/requirements
   contract: `PositionRequirement` (kFirst: `$documents`/`$collStats`/`$indexStats`/`$changeStream`;
   kLast: `$out`/`$merge`; kCustom), `DiskUseRequirement` (spilling — `$group`/`$sort`),
   `FacetRequirement` (legal inside `$facet`?), `HostType`/`Transaction`/`Lookup`/`Union`/
-  `ChangeStream` requirements. `Pipeline::validateCommon()` (`:531`) enforces placement (e.g. `$out`
+  `ChangeStream` requirements. MongoDB 8.0's `Pipeline::validateCommon()` enforces placement (e.g. `$out`
   not last → error). This is the *stage* analog of expr-arity / query-traversal metadata — same
   operator-declaration facility.
-- **`optimizeAt()`/`doOptimizeAt()`** (`document_source.h:634`) — per-stage optimizer hook (§6).
+- **`optimizeAt()`/`doOptimizeAt()`** — per-stage optimizer hook (§6).
 - **`getDependencies()`** — field-dependency analysis (projection pushdown, `$meta` validation).
 - **`doGetNext()`** — the execution hook (§2).
 
@@ -98,7 +98,7 @@ implement incrementally.
 
 ## 6. The optimizer — define fully; parity-critical vs result-preserving
 
-`Pipeline::optimizePipeline()` (`pipeline.h:359`) runs each stage's `optimizeAt` so a stage can
+MongoDB 8.0's `Pipeline::optimizePipeline()` runs each stage's `optimizeAt` so a stage can
 rewrite itself + neighbours. The rewrite catalog (define all): `$match` pushdown past
 reshape/`$project` when independent; `$sort`+`$limit` → bounded top-k; adjacent `$limit`/`$skip`
 coalescing and `$skip` swaps; `$match` pushdown into `$lookup`; redundant-stage elimination;
@@ -110,14 +110,14 @@ moncko yields identical **results** to optimized mongo — the reordering/coales
 is **constant-folding** (via `expr`/`query` `Optimize`, run at stage parse), which changes observable
 **error-timing** (a constant error surfaces over an empty collection). That is already covered by the
 node-level `Optimize` we defined — so result/error parity does **not** wait on the reordering
-optimizer. Verified against MongoDB: mongod does **not** coalesce consecutive `$addFields`/`$set` —
-`DocumentSourceSingleDocumentTransformation::doOptimizeAt` only swaps a following `$skip` — so moncko
+optimizer. Verified against MongoDB: MongoDB 8.0 does **not** coalesce consecutive `$addFields`/`$set` —
+its single-document-transformation optimize only swaps a following `$skip` — so moncko
 does not invent that coalescing.
 
 ## 7. Sub-pipelines
 
-`$lookup`/`$graphLookup`/`$unionWith`/`$facet` embed child `Pipeline`s (`Pipeline::parseFacetPipeline`
-`pipeline.h:160`), parsed/optimized/executed recursively. `$facet` runs N sub-pipelines over the same
+`$lookup`/`$graphLookup`/`$unionWith`/`$facet` embed child `Pipeline`s (in MongoDB 8.0, the
+facet/sub-pipeline parse path), parsed/optimized/executed recursively. `$facet` runs N sub-pipelines over the same
 input stream and merges to one document (with `FacetRequirement` limiting which stages may appear
 inside). `$lookup` correlates via `localField`/`foreignField` or a `let`+sub-pipeline; `$graphLookup`
 does recursive traversal. All reuse this layer recursively — no new model.
@@ -156,8 +156,8 @@ proves the duplication.
 3. First stage slice — `$match`/`$project`/`$sort`/`$limit`/`$skip`/`$count` is the natural seed
    (reuses query+expr+value); confirm.
 
-## References (mongo r8.0.23)
-- `src/mongo/db/pipeline/document_source.h` — `DocumentSource`, `GetNextResult`, registration, `StageConstraints`, `optimizeAt`.
-- `src/mongo/db/pipeline/pipeline.{h,cpp}` — `Pipeline`, `SourceContainer`, `optimizePipeline`, `stitch`, `validateCommon`.
-- `src/mongo/db/pipeline/document_source_*.{h,cpp}` — the individual stages.
-- `src/mongo/db/pipeline/accumulator*.{h,cpp}`, `window_function/` — accumulator & window-function registries.
+## References (MongoDB 8.0)
+- `DocumentSource` — `GetNextResult`, registration, `StageConstraints`, `optimizeAt`.
+- `Pipeline` — `SourceContainer`, `optimizePipeline`, `stitch`, `validateCommon`.
+- The individual aggregation stages.
+- Accumulator & window-function registries.

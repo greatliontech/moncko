@@ -10,7 +10,7 @@ subsystem, ~31 keywords; no hard blocker)
 
 ## mongod semantics (evidence)
 
-`src/mongo/db/matcher/schema/json_schema_parser.cpp` (~2000 lines) parses JSON Schema (Draft 4 + MongoDB
+MongoDB 8.0's JSON Schema parser parses JSON Schema (Draft 4 + MongoDB
 extensions: `bsonType`, `encrypt`) into a tree of `$_internalSchema*` match nodes. The keyword surface is large —
 ~31 keywords: `type`/`bsonType`, `properties`/`required`/`additionalProperties`/`patternProperties`,
 `enum`, `allOf`/`anyOf`/`oneOf`/`not`, `pattern`/`minLength`/`maxLength`, `minItems`/`maxItems`/`uniqueItems`/

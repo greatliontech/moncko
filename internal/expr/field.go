@@ -8,7 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// field.go — the document field-manipulation operators (expression.cpp). The 'field' argument names a
+// field.go — the document field-manipulation operators (MongoDB 8.0). The 'field' argument names a
 // field LITERALLY (a single field name, never a dotted path): $getField reads it, $setField sets/removes
 // it, $unsetField removes it. $getField's field may be a dynamic expression (checked to be a string at
 // runtime, 3041704); $setField/$unsetField require a constant-string field at parse (4161106-4161108).

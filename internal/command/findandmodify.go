@@ -49,7 +49,7 @@ func (d *Dispatcher) findAndModify(req *wire.Request) (bson.D, error) {
 		// findAndModify's arrayFilters option is loud-unimplemented above, so no array filters are passed;
 		// a $[<id>] in the update then correctly errors (no filter found) and $[] still works. The pipeline
 		// builder wires the array form ([{$set:…}]) through the same executor the update command uses
-		// (mongod routes both through update_driver → pipeline_executor.cpp), so a findAndModify pipeline
+		// (MongoDB 8.0 routes both through the same pipeline-update execution), so a findAndModify pipeline
 		// update applies identically — the single-document N=1 case of the update command's path.
 		db, _, _ := strings.Cut(ns, ".")
 		buildPipeline := func(spec bson.RawValue) (update.PipelineApplier, error) {

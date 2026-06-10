@@ -80,7 +80,7 @@ func (f *fieldPath) Eval(c *EvalCtx) (value.Value, error) {
 }
 
 // evalPathFrom resolves a dotted path against a value, with mongo's aggregation array semantics
-// (expression.cpp evaluatePath/evaluatePathArray): descending an array maps over its document
+// (MongoDB 8.0 path evaluation): descending an array maps over its document
 // elements and COLLECTS the non-missing results into a new array (distinct from the matcher's
 // traversal). A scalar/missing mid-path yields Missing.
 func evalPathFrom(v value.Value, path []string, i int) value.Value {

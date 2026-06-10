@@ -5,11 +5,11 @@ import (
 	"strconv"
 )
 
-// --- update oplog-diff duplicate-field detection (port of mongod's document_diff_calculator.cpp) ---
+// --- update oplog-diff duplicate-field detection (port of mongod's diff calculator, MongoDB 8.0) ---
 //
 // mongod represents a non-replacement update as a v2 oplog "delta" diff. While building that diff it
 // records each modified field name into a per-(sub)document map and rejects a second entry for the same
-// name with error 7693400 (document_diff_serialization.cpp DocumentSubDiffNode::addChild). So whether an
+// name with error 7693400 (MongoDB 8.0). So whether an
 // update that would write a duplicate field name is *accepted* depends entirely on the diff: a duplicate
 // is rejected only when the diff records the name twice at one document level, which in turn depends on
 //   (a) the lock-step pre/post alignment (binaryEqual-matched fields are skipped, so an *unchanged*

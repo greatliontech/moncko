@@ -63,8 +63,8 @@ func genElemMatchBody(t *rapid.T) bson.D {
 	return genElemValueBody(t)
 }
 
-// genAllArray draws a $all argument array, spanning the three faithful shapes (expression_parser.cpp:
-// 1508): the $elemMatch-keyed mode (every element {$elemMatch:…}); the value/regex mode (constants,
+// genAllArray draws a $all argument array, spanning the three faithful shapes (MongoDB 8.0):
+// the $elemMatch-keyed mode (every element {$elemMatch:…}); the value/regex mode (constants,
 // regex literals, bare {k:v} objects → equality); and two invalid shapes for error-code parity — a
 // $elemMatch element mixed with a non-$elemMatch one ("$all/$elemMatch has to be consistent"), and a
 // $-operator object element ("no $ expressions in $all").

@@ -8,7 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// unwindStage is a compiled $unwind stage (document_source_unwind.cpp + unwind_processor.cpp). It
+// unwindStage is a compiled $unwind stage. It
 // flattens an array field: each input document is replaced by one output document per array element,
 // with the field set to that element. A non-array, non-nullish value passes through unchanged; a
 // nullish (null/missing) value or an empty array yields no output document unless
@@ -125,7 +125,7 @@ func (u *unwindStage) unwind(doc *value.Document) []*value.Document {
 	}
 }
 
-// getNested resolves a dotted path by plain document descent (matching mongo's Document::getNestedField
+// getNested resolves a dotted path by plain document descent (matching mongod's nested-field lookup
 // — no implicit array traversal): a non-document mid-path or an absent field yields Missing.
 func getNested(d *value.Document, path []string) value.Value {
 	var cur value.Value = d

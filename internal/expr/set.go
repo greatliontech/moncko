@@ -9,7 +9,7 @@ import (
 )
 
 // Set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset), grounded in
-// expression.cpp r8.0.23. Set membership and dedup use the default value comparator — value.Compare /
+// MongoDB 8.0. Set membership and dedup use the default value comparator — value.Compare /
 // value.Equal, which is cross-type numeric (1 == 1.0 == NumberLong(1)) and the same order $sort uses.
 // $setUnion and $setIntersection return their result SORTED (mongod builds a std::set<Value> ordered by
 // that comparator); $setDifference preserves first-occurrence order from its left operand. All argument
@@ -310,8 +310,8 @@ func (e *setEqualsExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return value.Bool(true), nil
 }
 
-// Optimize validates every constant operand (a non-array constant is 5887502, expression.cpp:5211) and
-// records the first constant's index as the cached lhs (expression.cpp:5216).
+// Optimize validates every constant operand (a non-array constant is 5887502) and
+// records the first constant's index as the cached lhs (MongoDB 8.0).
 func (e *setEqualsExpr) Optimize() (Expr, error) {
 	if err := optimizeKids(e.args); err != nil {
 		return nil, err

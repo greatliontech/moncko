@@ -13,9 +13,9 @@ import (
 
 // distinct implements the distinct command: the distinct values of `key` across the documents matching
 // the optional query. It expands arrays along the key path (a leaf array contributes its elements, not
-// the array itself — dps::extractAllElementsAlongPath with expandArrayOnTrailingField), deduplicates by
+// the array itself, as MongoDB 8.0 does when expanding an array on the trailing field), deduplicates by
 // value equality (so the integer 1 and the double 1.0 collapse to one value), and returns the values in
-// canonical order — mongod collects into a BSONElementSet whose iteration order is the canonical BSON
+// canonical order — MongoDB 8.0 collects the distinct values in canonical BSON
 // sort order (value.Compare). An absent key path contributes nothing; an explicit null contributes null.
 // The matcher is parsed eagerly (parse is validation): a malformed query errors before any document is
 // examined. collation is result-relevant and not yet honored → loud-unimplemented; hint only selects a
@@ -52,7 +52,7 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 		}
 		distinctCollect(doc, path, &vals)
 	}
-	// Deduplicate by value equality (first-seen representation kept, as a BSONElementSet keeps the first
+	// Deduplicate by value equality (first-seen representation kept, as MongoDB 8.0 keeps the first
 	// insert among equal elements), then sort canonically to mirror the set's iteration order.
 	var uniq []value.Value
 	for _, v := range vals {
@@ -82,7 +82,7 @@ func (d *Dispatcher) distinct(req *wire.Request) (bson.D, error) {
 	}, nil
 }
 
-// distinctCollect mirrors mongod's dps::_extractAllElementsAlongPath (expandArrayOnTrailingField=true):
+// distinctCollect mirrors MongoDB 8.0's distinct path extraction (expanding an array on the trailing field):
 // it walks the dotted path, descending objects and mapping the remaining path over the elements of a
 // non-leaf array, and at the leaf appends the field value — expanding a leaf array into its elements
 // (one level) — while contributing nothing for an absent path. Numeric array-index path components are
@@ -117,7 +117,7 @@ func distinctCollect(node value.Value, path []string, out *[]value.Value) {
 		return
 	}
 	if arr, isArr := fv.(value.Array); isArr {
-		*out = append(*out, arr...) // expandArrayOnTrailingField: a leaf array contributes its elements
+		*out = append(*out, arr...) // trailing-field expansion: a leaf array contributes its elements
 	} else {
 		*out = append(*out, fv)
 	}

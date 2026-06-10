@@ -12,12 +12,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// windowExec is a compiled $setWindowFields stage (document_source_set_window_fields.cpp). mongod
+// windowExec is a compiled $setWindowFields stage. MongoDB 8.0
 // desugars the stage to {$set: partitionKey}, {$sort: {partitionKey, sortBy}}, {$_internalSetWindowFields},
 // {$unset: partitionKey}; moncko collapses that to a single in-memory pass: partition the input by the
 // partitionBy expression, sort each partition by sortBy, and for each document compute every output
 // field over its window, overlaying the results onto the document ($addFields of the computed
-// constants, AddFieldsProjectionExecutor). This is the faithful single-node collapse — moncko
+// constants). This is the faithful single-node collapse — moncko
 // materializes the whole stream like every other stage (pipeline.md §6: eager == mongod's lazy
 // pull-stream for results), and the one place evaluation order is observable (the compensated
 // floating-point running sum) replays mongod's exact window-executor add/remove sequence, so the sum
@@ -37,8 +37,8 @@ import (
 // documents-based AND numeric/time range-based windows. Every op is driven off the per-document window
 // index span (windowSpans), position-based for documents bounds and value-based for range bounds (a time
 // 'unit' range computes its boundaries with calendar dateAdd over a Date sortBy), so the slide
-// (window_function_exec_removable_{document,range}.cpp both reduce to one add-then-remove diff over the
-// span) and the recompute logic are shared. Decimal $sum/$avg use the same RemovableSum state shape as
+// (MongoDB 8.0's document- and range-based removable executors both reduce to one add-then-remove diff
+// over the span) and the recompute logic are shared. Decimal $sum/$avg use the same removable $sum state shape as
 // mongod: Decimal128 finite total + DoubleDoubleSummation non-decimal finite total + non-finite counts.
 type windowExec struct {
 	partitionBy   expr.Expr                               // nil if absent; a constant non-array yields a single partition
@@ -186,9 +186,9 @@ var validWindowOps = map[string]bool{
 }
 
 // implementedWindowOps maps the implemented window operators to their kind. $count is $sum of the
-// constant 1 (window_function_count.cpp), so it shares the removable-sum machinery and result-type
-// narrowing. $first/$last are window endpoints (window_function_exec_first_last.h) and $shift is a
-// positional access within the partition (window_function_shift.cpp).
+// constant 1, so it shares the removable-sum machinery and result-type
+// narrowing. $first/$last are window endpoints and $shift is a
+// positional access within the partition.
 var implementedWindowOps = map[string]windowOpKind{
 	"$sum": wopSum, "$avg": wopAvg, "$min": wopMin, "$max": wopMax, "$push": wopPush, "$count": wopCount,
 	"$first": wopFirst, "$last": wopLast, "$shift": wopShift,
@@ -203,7 +203,7 @@ var implementedWindowOps = map[string]windowOpKind{
 }
 
 // isRankOp reports whether a kind is a rank-style window function (no argument, single-element sortBy,
-// implicit [unbounded, current] window — accumulator_rank.cpp).
+// implicit [unbounded, current] window).
 func isRankOp(k windowOpKind) bool {
 	return k == wopRank || k == wopDenseRank || k == wopDocNumber
 }
@@ -213,8 +213,8 @@ func isStdDev(k windowOpKind) bool {
 	return k == wopStdDevPop || k == wopStdDevSamp
 }
 
-// parseSetWindowFields compiles a $setWindowFields stage. The spec is a strict IDL struct
-// (SetWindowFieldsSpec): an optional partitionBy expression, an optional sortBy object, and a required
+// parseSetWindowFields compiles a $setWindowFields stage. The spec is a strict
+// schema: an optional partitionBy expression, an optional sortBy object, and a required
 // output object of window-function statements. Parse is validation — a bad spec, an unknown window
 // operator, an invalid window bound, or a conflicting output path all error here.
 func parseSetWindowFields(spec bson.RawValue, vars *expr.Vars) (stageFn, error) {
@@ -235,8 +235,8 @@ func parseSetWindowFields(spec bson.RawValue, vars *expr.Vars) (stageFn, error) 
 				return nil, err
 			}
 			// A partitionBy that folds to a constant array is rejected at parse, as mongod does after
-			// optimize() (document_source_set_window_fields.cpp); a non-constant array is caught per
-			// document at runtime (partition_key_comparator.h). Both are TypeMismatch.
+			// optimization; a non-constant array is caught per
+			// document at runtime. Both are TypeMismatch.
 			if cv, isConst := expr.ConstValue(pb); isConst {
 				if _, isArr := cv.(value.Array); isArr {
 					return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "An expression used to partition cannot evaluate to value of type array")
@@ -305,15 +305,15 @@ func parseSetWindowFields(spec bson.RawValue, vars *expr.Vars) (stageFn, error) 
 
 // sortInfo summarizes the $setWindowFields sortBy for window-bound validation: whether a sortBy is
 // present, whether it is a single field, and whether that field is ascending (the range-based-window
-// requirements — window_bounds.cpp).
+// requirements).
 type sortInfo struct {
 	present   bool
 	single    bool
 	ascending bool
 }
 
-// parseWindowFunction parses one output statement {<field>: {<op>: <arg>[, window: {...}]}}
-// (WindowFunctionStatement::parse + window_function::Expression::parse). The operator is the first
+// parseWindowFunction parses one output statement {<field>: {<op>: <arg>[, window: {...}]}}.
+// The operator is the first
 // $-prefixed field; an unknown operator is 9, a recognized-but-unimplemented one is the loud 115, and
 // the remaining fields are the operator argument, an optional 'window' bound, or an unknown-argument (9).
 func parseWindowFunction(name string, rv bson.RawValue, si sortInfo, vars *expr.Vars) (windowOutput, error) {
@@ -404,8 +404,8 @@ func parseWindowFunction(name string, rv bson.RawValue, si sortInfo, vars *expr.
 	return checkedWindowOutput(windowOutput{op: kind, input: input, bounds: bounds})
 }
 
-// parseShift parses a $shift output statement {$shift: {output: <expr>, by: <int>, default?: <const>}}
-// (window_function_shift.cpp). $shift rejects a 'window' field, requires a sortBy, and its 'default'
+// parseShift parses a $shift output statement {$shift: {output: <expr>, by: <int>, default?: <const>}}.
+// $shift rejects a 'window' field, requires a sortBy, and its 'default'
 // must be a constant; it is a positional access (documents:[by, by]) rather than a windowed accumulator.
 func parseShift(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	haveFunc := false
@@ -439,8 +439,8 @@ func parseShift(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOu
 	return checkedWindowOutput(out)
 }
 
-// parseShiftArgs parses the {output, by, default?} body of $shift (window_function_shift.cpp
-// parseShiftArgs): 'output' is the required expression, 'by' a required integer offset, 'default' an
+// parseShiftArgs parses the {output, by, default?} body of $shift:
+// 'output' is the required expression, 'by' a required integer offset, 'default' an
 // optional constant (default null).
 func parseShiftArgs(sub bson.Raw, out *windowOutput, vars *expr.Vars) error {
 	elems, _ := sub.Elements()
@@ -492,8 +492,8 @@ func decodeOrMissing(rv bson.RawValue) value.Value {
 	return v
 }
 
-// parseRank parses a rank-style window function {<$rank|$denseRank|$documentNumber>: {}}
-// (ExpressionFromRankAccumulator::parse): it takes no other arguments (5371601), its value must be an
+// parseRank parses a rank-style window function {<$rank|$denseRank|$documentNumber>: {}}:
+// it takes no other arguments (5371601), its value must be an
 // empty object (5371603), and it requires a single-element sortBy (5371602). The window is implicitly
 // [unbounded, current] and the rank input is the sortBy value, so no input/bounds are stored.
 func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, si sortInfo) (windowOutput, error) {
@@ -510,12 +510,11 @@ func parseRank(kind windowOpKind, opName string, elems []bson.RawElement, si sor
 	return checkedWindowOutput(windowOutput{op: kind})
 }
 
-// parseLocf parses a $locf output statement {$locf: <expr>} (window_function_expression.h
-// ExpressionFromLeftUnboundedWindowFunction::parse, accumulator_locf.cpp). $locf is a non-removable
+// parseLocf parses a $locf output statement {$locf: <expr>}. $locf is a non-removable
 // left-unbounded [unbounded, current] window accumulator that carries forward the last non-nullish
 // input value: it rejects a 'window' field (FailedToParse), takes a single expression input, and
-// requires no sortBy (unlike the rank functions / $shift / $linearFill, the parse never calls
-// validateSortBy). The bounds are fixed [unbounded, current] regardless of input order.
+// requires no sortBy (unlike the rank functions / $shift / $linearFill, the parse never validates
+// a sortBy). The bounds are fixed [unbounded, current] regardless of input order.
 func parseLocf(elems []bson.RawElement, vars *expr.Vars) (windowOutput, error) {
 	var input expr.Expr
 	haveFunc := false
@@ -541,11 +540,11 @@ func parseLocf(elems []bson.RawElement, vars *expr.Vars) (windowOutput, error) {
 	return checkedWindowOutput(windowOutput{op: wopLocf, input: input, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}})
 }
 
-// parseLinearFill parses a $linearFill output statement {$linearFill: <expr>}
-// (window_function_expression.h ExpressionLinearFill::parse). Like $locf it rejects a 'window' field and
+// parseLinearFill parses a $linearFill output statement {$linearFill: <expr>}.
+// Like $locf it rejects a 'window' field and
 // takes a single expression input, but it additionally requires a single-element top-level sortBy
 // (605001) — it interpolates the fill value against that sortBy value. The window bounds are the default
-// [unbounded, unbounded]; the executor scans the whole partition (window_function_exec_linear_fill.cpp),
+// [unbounded, unbounded]; the executor scans the whole partition,
 // so they are immaterial and the op is computed directly (computeOutput) rather than over a span.
 func parseLinearFill(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	var input expr.Expr
@@ -575,8 +574,8 @@ func parseLinearFill(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (win
 	return checkedWindowOutput(windowOutput{op: wopLinearFill, input: input, bounds: defaultDocBounds()})
 }
 
-// parseExpMovingAvg parses a $expMovingAvg output statement {$expMovingAvg: {input, N|alpha}}
-// (window_function_expression.cpp ExpressionExpMovingAvg::parse). The output statement must have exactly
+// parseExpMovingAvg parses a $expMovingAvg output statement {$expMovingAvg: {input, N|alpha}}.
+// The output statement must have exactly
 // one field (the $expMovingAvg object — so a 'window' field is rejected: the bounds are always fixed
 // [unbounded, current]); the sub-object must have exactly two fields, 'input' and one of 'N'/'alpha'; and
 // an explicit sortBy is required (any). 'N' must be a positive integer (alpha = 2/(N+1)); 'alpha' must be
@@ -651,9 +650,8 @@ func parseExpMovingAvg(elems []bson.RawElement, si sortInfo, vars *expr.Vars) (w
 	return checkedWindowOutput(windowOutput{op: wopExpMovingAvg, input: input, alpha: alpha, bounds: docWindowBounds{lower: winBound{kind: bUnbounded}, upper: winBound{kind: bCurrent}}})
 }
 
-// parseUnitWindow parses a $integral or $derivative output statement {$op: {input, unit?}[, window]}
-// (window_function_expression.h ExpressionWithUnit / ExpressionIntegral::parse / ExpressionDerivative::parse).
-// Both require a single-element non-expression sortBy (validateSortBy); take an 'input' expression and an
+// parseUnitWindow parses a $integral or $derivative output statement {$op: {input, unit?}[, window]}.
+// Both require a single-element non-expression sortBy; take an 'input' expression and an
 // optional time 'unit' (week-or-smaller); and reject any other argument. $derivative additionally requires
 // explicit window bounds (its default [unbounded, unbounded] would be a surprising slope); $integral
 // defaults to [unbounded, unbounded]. The 'unit' scales a Date sortBy's millisecond differences into the
@@ -757,10 +755,10 @@ func parseWindowUnit(rv bson.RawValue) (int64, error) {
 }
 
 // parseWindowNAcc parses a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN window function
-// {<$op>: <spec>[, window: {...}]} (window_function_expression.h ExpressionN::parse). The <spec> is the
+// {<$op>: <spec>[, window: {...}]}. The <spec> is the
 // same {input, n} (N family) or {output, sortBy[, n]} (top/bottom) the $group accumulators parse, so the
-// $group parsers are reused — and because the window path skips $group's structural array-unary check
-// (accumulation_statement.cpp 40237), an array <spec> falls through to the object-expected codes
+// $group parsers are reused — and because the window path skips $group's structural array-unary check,
+// an array <spec> falls through to the object-expected codes
 // (5787900/5788001), exactly as mongod's window parse does.
 func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo, vars *expr.Vars) (windowOutput, error) {
 	ak := accKinds[opName]
@@ -798,10 +796,10 @@ func parseWindowNAcc(name, opName string, elems []bson.RawElement, si sortInfo, 
 }
 
 // parseWindowPercentile parses a $percentile {input, p, method} or $median {input, method} window
-// function (window_function_expression.cpp ExpressionQuantile::parse). The {input, p, method} body and
+// function. The {input, p, method} body and
 // its validation (only method "approximate"; non-empty 'p' of numbers in [0,1]) reuse the $group
-// accumulator parse (parsePercentileMedian) — the window and $group paths call the same accumulator IDL
-// parser, so the codes match (unlike the N family, whose validateN runs at a different tier). Unlike the
+// accumulator parse (parsePercentileMedian) — the window and $group paths call the same accumulator
+// parser, so the codes match (unlike the N family, whose N validation runs at a different tier). Unlike the
 // generic window parse, only the operator's OWN name is the function: a sibling function name is an
 // "unexpected argument" (FailedToParse), not "two functions". The window bound is optional ($percentile
 // and $median are removable — buildRemovable exists — so a bounded window is valid).
@@ -839,10 +837,9 @@ func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.
 	return checkedWindowOutput(windowOutput{op: kind, input: ga.arg, pcts: ga.pcts, bounds: bounds})
 }
 
-// validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes
-// (accumulator_multi.cpp AccumulatorN::validateN) — the same classic-engine validation
-// ExpressionFromAccumulatorN uses, shared via internal/accumulator. (The $group path collapses these to
-// the single SBE 7548606 and keeps validateAccN.)
+// validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes —
+// the same classic-engine validation the N-accumulator window functions use, shared via
+// internal/accumulator. (The $group path collapses these to the single SBE code 7548606.)
 func validateWindowN(v value.Value) (int, error) {
 	return accums.ValidateN(v)
 }
@@ -869,8 +866,8 @@ func (a groupAcc) makeWindowAcc(n int) accumulator {
 
 // windowNAcc computes a $minN/$maxN/$firstN/$lastN/$top/$bottom/$topN/$bottomN over each document's
 // window by building a fresh $group accumulator over the window's documents. 'n' is a constant evaluated
-// once against an empty document (window functions cannot reference the partition key — ExpressionN's
-// buildAccumulatorOnly), so its validation surfaces on the first non-empty partition exactly as mongod's.
+// once against an empty document (window functions cannot reference the partition key), so its
+// validation surfaces on the first non-empty partition exactly as mongod's.
 func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]int) ([]value.Value, error) {
 	ga := o.nacc
 	n := 1 // $top/$bottom take an implicit n=1
@@ -907,7 +904,7 @@ func (w *windowExec) windowNAcc(o windowOutput, part []*windowEntry, spans [][2]
 }
 
 // parseWindowBounds parses a window function's 'window' argument into document-based or range-based
-// bounds (window_bounds.cpp WindowBounds::parse). Range-based bounds are by sortBy value; the time form
+// bounds. Range-based bounds are by sortBy value; the time form
 // {range: [...], unit: ...} computes its boundaries with calendar dateAdd over a Date sortBy.
 func parseWindowBounds(rv bson.RawValue, si sortInfo, vars *expr.Vars) (docWindowBounds, error) {
 	argObj, ok := rv.DocumentOK()
@@ -968,10 +965,10 @@ func parseWindowBounds(rv bson.RawValue, si sortInfo, vars *expr.Vars) (docWindo
 	return bounds, nil
 }
 
-// parseRangeBounds parses range-based window bounds {range: [lo, hi][, unit]} (window_bounds.cpp
-// RangeBased). A numeric range (no unit) takes numeric (possibly fractional) offsets; the time form
+// parseRangeBounds parses range-based window bounds {range: [lo, hi][, unit]}.
+// A numeric range (no unit) takes numeric (possibly fractional) offsets; the time form
 // {range: [...], unit: ...} takes INTEGER offsets and a unit (any unit, including the calendar months/
-// years — parseTimeUnit, unlike $integral/$derivative's week-or-smaller restriction), and its boundaries
+// years, unlike $integral/$derivative's week-or-smaller restriction), and its boundaries
 // are computed with calendar dateAdd over a Date sortBy at runtime. Both require a single ascending sortBy
 // field (5339902/8947401).
 func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int, si sortInfo, vars *expr.Vars) (docWindowBounds, error) {
@@ -1026,7 +1023,7 @@ func parseRangeBounds(rangeRV, unitRV bson.RawValue, haveUnit bool, nFields int,
 }
 
 // parseRangeBoundInt parses one time-range bound: the string 'unbounded'/'current', or a constant INTEGER
-// offset (window_bounds.cpp parseBound + parseInt — with a unit, fractional offsets are rejected).
+// offset (with a unit, fractional offsets are rejected).
 func parseRangeBoundInt(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
 		switch rv.StringValue() {
@@ -1053,8 +1050,8 @@ func parseRangeBoundInt(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	return winBound{kind: bNum, v: value.Int32(n)}, nil
 }
 
-// parseRangeBound parses one range bound: the string 'unbounded'/'current', or a constant number
-// (window_bounds.cpp parseBound + the range parseNumber). Unlike documents bounds, a range bound need
+// parseRangeBound parses one range bound: the string 'unbounded'/'current', or a constant number.
+// Unlike documents bounds, a range bound need
 // not be an integer.
 func parseRangeBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
@@ -1081,8 +1078,7 @@ func parseRangeBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	return winBound{kind: bNum, v: cv}, nil
 }
 
-// checkRangeBoundsForward enforces lower <= upper for range bounds by value, normalizing 'current' to 0
-// (window_bounds.cpp checkBoundsForward).
+// checkRangeBoundsForward enforces lower <= upper for range bounds by value, normalizing 'current' to 0.
 func checkRangeBoundsForward(lower, upper winBound) error {
 	lv, lok := rangeBoundValue(lower)
 	uv, uok := rangeBoundValue(upper)
@@ -1104,7 +1100,7 @@ func rangeBoundValue(b winBound) (value.Value, bool) {
 	}
 }
 
-// unpackBoundPair requires a 2-element array (window_bounds.cpp unpack).
+// unpackBoundPair requires a 2-element array.
 func unpackBoundPair(rv bson.RawValue) (bson.RawValue, bson.RawValue, error) {
 	arr, ok := rv.ArrayOK()
 	if !ok {
@@ -1118,7 +1114,7 @@ func unpackBoundPair(rv bson.RawValue) (bson.RawValue, bson.RawValue, error) {
 }
 
 // parseDocBound parses one document-based bound: the string 'unbounded'/'current', or a constant
-// integer expression (window_bounds.cpp parseBound + the document-based parseInt).
+// integer expression.
 func parseDocBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	if rv.Type == bson.TypeString {
 		switch rv.StringValue() {
@@ -1145,8 +1141,8 @@ func parseDocBound(rv bson.RawValue, vars *expr.Vars) (winBound, error) {
 	return winBound{kind: bInt, n: int(n)}, nil
 }
 
-// checkBoundsForward enforces lower <= upper once 'current' is normalized to 0 (window_bounds.cpp
-// checkBoundsForward); unbounded ends impose no constraint.
+// checkBoundsForward enforces lower <= upper once 'current' is normalized to 0;
+// unbounded ends impose no constraint.
 func checkBoundsForward(lower, upper winBound) error {
 	lo, loNum := boundOffset(lower)
 	hi, hiNum := boundOffset(upper)
@@ -1192,7 +1188,7 @@ func (w *windowExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 				return nil, mongoerr.New(mongoerr.CodeTypeMismatch, "An expression used to partition cannot evaluate to value of type array")
 			}
 			if value.IsMissing(kv) {
-				kv = value.Null{} // a missing partition key coerces to null (partition_key_comparator.h)
+				kv = value.Null{} // a missing partition key coerces to null
 			}
 			e.key = kv
 		}
@@ -1277,7 +1273,7 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 	in := make([]value.Value, m)
 	if o.op == wopCount {
 		for j := range in {
-			in[j] = value.Int32(1) // $count is $sum of the constant 1 (window_function_count.cpp)
+			in[j] = value.Int32(1) // $count is $sum of the constant 1
 		}
 	} else {
 		for j, e := range part {
@@ -1344,7 +1340,7 @@ func (w *windowExec) computeOutput(o windowOutput, part []*windowEntry) ([]value
 // an empty window). For documents bounds the interval is position-based (windowSpan); for range bounds
 // it is value-based over the sorted partition's sortBy values: the window holds the documents whose
 // sortBy value lies in [vⱼ+lower, vⱼ+upper] (inclusive), which — since the partition is sorted ascending
-// by that value — is a contiguous index interval (window_function_exec_removable_range.cpp + getEndpoints).
+// by that value — is a contiguous index interval.
 func (w *windowExec) windowSpans(bounds docWindowBounds, part []*windowEntry) ([][2]int, error) {
 	m := len(part)
 	spans := make([][2]int, m)
@@ -1421,7 +1417,7 @@ func rangeSpan(j int, sv []value.Value, bounds docWindowBounds) ([2]int, error) 
 
 // rangeTarget returns the boundary value for a range bound relative to the current sortBy value: the
 // value itself for 'current', value + offset for a numeric bound, or dateAdd(value, unit, offset) for a
-// time bound (calendar arithmetic over a Date sortBy, in UTC — partition_iterator.cpp).
+// time bound (calendar arithmetic over a Date sortBy, in UTC).
 func rangeTarget(sortVal value.Value, b winBound, unit string) (value.Value, error) {
 	if b.kind == bCurrent {
 		return sortVal, nil
@@ -1438,10 +1434,10 @@ func rangeTarget(sortVal value.Value, b winBound, unit string) (value.Value, err
 	return value.AddNumeric([]value.Value{sortVal, b.v}), nil // bNum
 }
 
-// windowRank computes $rank/$denseRank/$documentNumber over a sorted partition (accumulator_rank.cpp).
+// windowRank computes $rank/$denseRank/$documentNumber over a sorted partition.
 // $documentNumber is the 1-based position; $rank and $denseRank assign equal ranks to documents whose
-// sortBy value ties (ValueComparator equality, nullish values tying with each other), $rank leaving a
-// gap after a tie group and $denseRank not. The result is createIntOrLong of the rank.
+// sortBy value ties (value-based equality, nullish values tying with each other), $rank leaving a
+// gap after a tie group and $denseRank not. The result is an int-or-long of the rank.
 func (w *windowExec) windowRank(op windowOpKind, part []*windowEntry) ([]value.Value, error) {
 	m := len(part)
 	r := make([]value.Value, m)
@@ -1479,8 +1475,8 @@ func (w *windowExec) windowRank(op windowOpKind, part []*windowEntry) ([]value.V
 	return r, nil
 }
 
-// rankSameValue reports whether two sortBy values are the "same" for ranking (accumulator_rank.cpp
-// legacyIsSameValue): two nullish values tie, otherwise canonical value equality decides. (Array sortBy
+// rankSameValue reports whether two sortBy values are the "same" for ranking:
+// two nullish values tie, otherwise canonical value equality decides. (Array sortBy
 // keys, which mongod compares via the generated sort key, are not produced by the rank corpus.)
 func rankSameValue(a, b value.Value) bool {
 	if nullish(a) && nullish(b) {
@@ -1490,7 +1486,7 @@ func rankSameValue(a, b value.Value) bool {
 }
 
 // windowEndpoint computes $first (last=false) or $last (last=true): the input evaluated at the first or
-// last document of each window (window_function_exec_first_last.h). A missing input or an empty window
+// last document of each window. A missing input or an empty window
 // yields the default — null for $first/$last (an explicit null/undefined at the endpoint is kept).
 func windowEndpoint(in []value.Value, spans [][2]int, last bool) []value.Value {
 	m := len(in)
@@ -1515,7 +1511,7 @@ func windowEndpoint(in []value.Value, spans [][2]int, last bool) []value.Value {
 }
 
 // windowShift computes $shift: the output evaluated at the document 'by' positions away in the sorted
-// partition (window_function_shift.cpp — a documents:[by, by] endpoint window). Out of the partition, or
+// partition (a documents:[by, by] endpoint window). Out of the partition, or
 // a missing output at the shifted document, yields the constant default.
 func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 	m := len(in)
@@ -1531,7 +1527,7 @@ func windowShift(in []value.Value, by int, def value.Value) []value.Value {
 	return r
 }
 
-// windowExpMovingAvg computes $expMovingAvg (accumulator_exp_moving_avg.cpp): the exponential moving
+// windowExpMovingAvg computes $expMovingAvg: the exponential moving
 // average over the [unbounded, current] window, i.e. the recurrence applied incrementally over the numeric
 // inputs in partition (sorted) order — result₀ = x₀, resultⱼ = xⱼ·alpha + resultⱼ₋₁·(1-alpha) — with
 // non-numeric inputs skipped and a document whose prefix has no numeric value yielding null. Mongod carries
@@ -1588,7 +1584,7 @@ func isNaNValue(v value.Value) bool {
 	return ok && math.IsNaN(float64(d))
 }
 
-// windowDerivative computes $derivative (window_function_exec_derivative.cpp): the slope between the
+// windowDerivative computes $derivative: the slope between the
 // window's two ENDPOINTS — (input(right)-input(left)) / (sortBy(right)-sortBy(left)) — optionally scaled
 // by unitMillis to re-express a 1/millisecond rate in 1/unit. An empty window, or a single-document /
 // zero-run window (divide by zero), yields null. With a 'unit' both endpoints' sortBy must be Date
@@ -1642,13 +1638,13 @@ func (w *windowExec) windowDerivative(o windowOutput, part []*windowEntry, in []
 	return r, nil
 }
 
-// windowIntegral computes $integral (window_function_integral.cpp): the trapezoidal-rule integral of the
+// windowIntegral computes $integral: the trapezoidal-rule integral of the
 // input against the sortBy value over the window — Σ (xᵢ₊₁-xᵢ)·(yᵢ+yᵢ₊₁)/2 — optionally divided by
 // unitMillis when the sortBy is a Date. Every document's pair is validated: the input must be numeric and
 // the sortBy numeric-or-date (5423900), with 'unit' a Date (5423901) and without 'unit' numeric (5423902);
 // a NaN in any pair makes the whole result NaN. An empty window is null; a single-document window has no
-// trapezoid, so the running sum is empty — RemovableSum's empty getValue is NumberInt 0 without a 'unit'
-// (a bare AccumulatorSum) and Double 0.0 with one (the divide coerces). A multi-document window is the
+// trapezoid, so the running sum is empty — an empty removable $sum reads NumberInt 0 without a 'unit'
+// (a bare $sum) and Double 0.0 with one (the divide coerces). A multi-document window is the
 // running integral read off the removable slide (slideIntegral) — a DoubleDoubleSummation replayed by the
 // exact add/remove sequence mongod's executor uses, so the result is BYTE-IDENTICAL (the trapezoid values
 // are commutative-equal to mongod's Value arithmetic, and the compensated summation state matches).
@@ -1694,7 +1690,7 @@ func (w *windowExec) windowIntegral(o windowOutput, part []*windowEntry, in []va
 			if o.unitMillis != 0 {
 				r[j] = value.Double(0) // divide(NumberInt 0, unitMillis) → Double 0.0
 			} else {
-				r[j] = value.Int32(0) // RemovableSum empty getValue → NumberInt 0
+				r[j] = value.Int32(0) // empty removable $sum → NumberInt 0
 			}
 			continue
 		}
@@ -1710,8 +1706,8 @@ func (w *windowExec) windowIntegral(o windowOutput, part []*windowEntry, in []va
 // integralPoint is a (sortBy, input) pair converted to float64 (a Date sortBy is its epoch milliseconds).
 type integralPoint struct{ x, y float64 }
 
-// integralTrapezoid is the trapezoidal area between two adjacent points (window_function_integral.cpp
-// integralOfTwoPointsByTrapezoidalRule): (x₂-x₁)·(y₁+y₂)/2, or 0 if any coordinate is NaN. The factor
+// integralTrapezoid is the trapezoidal area between two adjacent points:
+// (x₂-x₁)·(y₁+y₂)/2, or 0 if any coordinate is NaN. The factor
 // order matches mongod's ((y₂+y₁)·(x₂-x₁))/2 up to IEEE-commutative add/multiply, so it is bit-identical.
 func integralTrapezoid(p1, p2 integralPoint) float64 {
 	if math.IsNaN(p1.x) || math.IsNaN(p1.y) || math.IsNaN(p2.x) || math.IsNaN(p2.y) {
@@ -1720,7 +1716,7 @@ func integralTrapezoid(p1, p2 integralPoint) float64 {
 	return (p2.x - p1.x) * (p1.y + p2.y) / 2.0
 }
 
-// removableIntegral is the running $integral state — a faithful port of WindowFunctionIntegral: a
+// removableIntegral is the running $integral state — a faithful port of MongoDB 8.0's removable $integral: a
 // DoubleDoubleSummation of the per-adjacent-pair trapezoids plus the window's points in order. add()
 // contributes the trapezoid joining the new point to the previous last; remove() subtracts the trapezoid
 // joining the departing first point to the new first — mongod's exact add/remove sequence, so the
@@ -1783,13 +1779,13 @@ func slideIntegral(pts []integralPoint, spans [][2]int) []float64 {
 
 // windowPercentile computes $percentile (median=false → an array, one value per requested p) or $median
 // (median=true → a single value, p=[0.5]) over each document's window by recomputing the exact
-// nearest-rank percentile over the window's numeric values (window_function_percentile.h: the executor
-// stores the window's doubles in a sorted flat_multiset and returns the value at computeTrueRank(n, p),
+// nearest-rank percentile over the window's numeric values (MongoDB 8.0's executor
+// stores the window's doubles in a sorted multiset and returns the value at the true rank for (n, p),
 // the same exact selection $group's percentileAcc performs — no centroid compaction at window sizes). The
-// removable and non-removable executors share this getValue, so both window forms are supported and the
+// removable and non-removable executors share this selection, so both window forms are supported and the
 // result is byte-identical (the selected input value coerced to double). An empty window yields N nulls
 // ($percentile) or null ($median); non-numeric inputs are ignored. The corpus is finite-numeric so the
-// flat_multiset/Go sort orders agree (a NaN's multiset position is not contractual).
+// sorted-multiset/Go sort orders agree (a NaN's multiset position is not contractual).
 func windowPercentile(in []value.Value, spans [][2]int, pcts []float64, median bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
@@ -1806,11 +1802,11 @@ func windowPercentile(in []value.Value, spans [][2]int, pcts []float64, median b
 
 // windowAddToSet computes $addToSet over each document's window: the distinct non-missing input values
 // (dedup by the canonical value order — Int32(1), Int64(1), Double(1.0) are one element; null/undefined
-// are kept). mongod returns the set in a non-contractual order (the non-removable AccumulatorAddToSet
-// iterates a hash set; the removable WindowFunctionAddToSet iterates a ValueComparator multiset), so the
+// are kept). mongod returns the set in a non-contractual order (the non-removable executor
+// iterates a hash set; the removable executor iterates a value-ordered multiset), so the
 // differential compares it order-insensitively (groupSetCmp). $group's addToSetAcc (skip-missing) is
 // reused: the non-removable executor skips a missing input explicitly, and although the removable
-// executor's add() has no missing filter (unlike $push/$min/$max — window_function_add_to_set.h), a
+// executor's add has no missing filter (unlike $push/$min/$max), a
 // missing Value cannot be encoded as a BSON array element and so is dropped on serialization — making
 // skip-missing observationally faithful for both, as TestDiffWindowAddToSet confirms over bounded
 // windows with missing inputs. An empty window is the default empty array.
@@ -1828,7 +1824,7 @@ func windowAddToSet(in []value.Value, spans [][2]int) []value.Value {
 	return r
 }
 
-// windowLocf computes $locf (accumulator_locf.cpp AccumulatorLocf): the last non-nullish input value
+// windowLocf computes $locf: the last non-nullish input value
 // seen up to and including each document, defaulting to null before the first non-nullish one. The
 // window is fixed [unbounded, current], so each span is [0, j] and the result is the forward carry of
 // the last non-nullish input within it; a null/missing/undefined input does not update the carry (it
@@ -1850,13 +1846,13 @@ func windowLocf(in []value.Value, spans [][2]int) []value.Value {
 	return r
 }
 
-// windowLinearFill computes $linearFill (window_function_exec_linear_fill.cpp): for each document whose
+// windowLinearFill computes $linearFill: for each document whose
 // fill value is nullish, it linearly interpolates against the sortBy value between the nearest preceding
 // known point (X1, Y1) and the nearest following known point (X2, Y2) in partition (sorted) order —
 // y = Y1 + (X - X1)·((Y2 - Y1)/(X2 - X1)). A nullish fill with no preceding known point (leading) or no
 // following known point (trailing) is null; a known point is returned as its exact fill value. The sortBy
 // value X may be numeric or a date (date differences are milliseconds, so the ratio is unit-independent).
-// Validation mirrors getNext's per-document checks in iteration order: the fill must be numeric or nullish
+// Validation mirrors MongoDB 8.0's per-document checks in iteration order: the fill must be numeric or nullish
 // and the sortBy numeric or a date (both TypeMismatch), no two documents in a partition may share a sortBy
 // value (6050106), and the sortBy type may not switch between numeric and date within a partition
 // (TypeMismatch). The differential corpus keeps interpolation in the exactly representable double regime;
@@ -1881,9 +1877,9 @@ func (w *windowExec) windowLinearFill(o windowOutput, part []*windowEntry) ([]va
 	havePrev := false
 	for j := 0; j < m; j++ {
 		fv, sv := fill[j], sortv[j]
-		// getNext's per-document checks, in mongod's order: fill type, sortBy type, no-repeat, no-conflict.
+		// MongoDB 8.0's per-document checks, in mongod's order: fill type, sortBy type, no-repeat, no-conflict.
 		// (A non-numeric fill consumed by a downstream interpolation surfaces the same TypeMismatch via
-		// ExpressionSubtract, so reporting it here at the offending document is code-faithful.)
+		// the interpolation subtraction, so reporting it here at the offending document is code-faithful.)
 		if !value.IsNumeric(fv) && !nullish(fv) {
 			return nil, mongoerr.Newf(mongoerr.CodeTypeMismatch, "Value to be filled must be numeric or nullish, but found %s", valTypeName(fv))
 		}
@@ -2005,9 +2001,9 @@ func windowSpan(j, m int, b docWindowBounds) (int, int) {
 // windowMinMax recomputes $min/$max over each document's window. The window content alone determines
 // the result, so a fresh recompute is byte-exact for the value itself. The tie-break among value-EQUAL
 // but byte-DIFFERENT inputs (e.g. Int32(5) vs Int64(5)) is the one subtlety, and it is engine/executor
-// dependent — the bounded-window removable executor keeps a std::multiset ($min = begin = first
-// inserted, $max = rbegin = last inserted), while the left-unbounded non-removable executor uses the
-// classic AccumulatorMinMax (replace only on a strict improvement = keep first for both). The chunk-1
+// dependent — the bounded-window removable executor keeps a sorted multiset ($min = first
+// inserted, $max = last inserted), while the left-unbounded non-removable executor
+// replaces only on a strict improvement (= keep first for both). The chunk-1
 // differential corpus deliberately avoids cross-type numeric ties (genWindowScalar's only finite
 // numeric type is int32), so this implementation's tie rule (min keep-first, max keep-last) is not yet
 // differentially pinned for that case — it is immaterial whenever value-equality implies byte-equality.
@@ -2047,7 +2043,7 @@ func windowMinMax(in []value.Value, spans [][2]int, isMax bool) []value.Value {
 }
 
 // windowPush recomputes $push over each document's window: the non-missing input values in window
-// order (window_function_push.h — a FIFO that drops only Missing; null/undefined are kept). An empty
+// order (a FIFO that drops only Missing; null/undefined are kept). An empty
 // window is [].
 func windowPush(in []value.Value, spans [][2]int) []value.Value {
 	m := len(in)
@@ -2067,7 +2063,7 @@ func windowPush(in []value.Value, spans [][2]int) []value.Value {
 
 // windowStdDev computes $stdDevPop (samp=false) / $stdDevSamp (samp=true) over each LEFT-UNBOUNDED
 // document window by recomputing Welford's running variance over the window's numeric values. This is the
-// non-removable executor (AccumulatorStdDev::getValue): a population std-dev needs ≥1 value, a sample
+// non-removable executor: a population std-dev needs ≥1 value, a sample
 // std-dev ≥2 (else null), and the result is always Double(sqrt(m2/adjusted)) — a single-element
 // population window is Double(0.0). The incremental accumulation order matches mongod's (pure adds in
 // partition order), so the differential compares the result exactly. (Bounded/removable windows use
@@ -2105,10 +2101,10 @@ func windowStdDev(in []value.Value, spans [][2]int, samp bool) []value.Value {
 }
 
 // removableStdDev is the removable (bounded-window) $stdDev state — a faithful port of
-// WindowFunctionStdDev (window_function_stddev.h): two DoubleDoubleSummations (_sum and _m2) slid by an
+// MongoDB 8.0's removable $stdDev: two DoubleDoubleSummations (a running sum and m2) slid by an
 // incremental add/remove update, plus a value count and a non-finite count. Unlike the non-removable
 // Welford recompute (windowStdDev), the floating error of the m2 slide decides the degenerate-zero result
-// TYPE (NumberInt 0 vs a Double), so the exact slide is replayed; getValue mutates (resets _m2) in the
+// TYPE (NumberInt 0 vs a Double), so the exact slide is replayed; reading the result mutates (resets m2) in the
 // degenerate case — a side effect that persists into the next window's slide.
 type removableStdDev struct {
 	sum       value.DoubleDoubleSum
@@ -2121,7 +2117,7 @@ type removableStdDev struct {
 func (s *removableStdDev) add(v value.Value)    { s.update(v, 1) }
 func (s *removableStdDev) remove(v value.Value) { s.update(v, -1) }
 
-// update applies value v with quantity q (+1 add, -1 remove), mirroring WindowFunctionStdDev::update: a
+// update applies value v with quantity q (+1 add, -1 remove), mirroring MongoDB 8.0's removable $stdDev update: a
 // non-numeric is ignored; a non-finite double is diverted to the non-finite count; the first value seeds
 // _sum type-exactly (mongod's _sum->process(value) — AddLong keeps a large int64 exact, while later adds
 // are pre-coerced doubles); removing the last value resets everything; otherwise the incremental sum/m2
@@ -2155,10 +2151,10 @@ func (s *removableStdDev) update(v value.Value, q int) {
 	s.m2.AddDouble(x * x * float64(q) / float64(s.count*(s.count-int64(q))))
 }
 
-// getValue reads the running std-dev (WindowFunctionStdDev::getValue): a non-finite value in the window
+// getValue reads the running std-dev: a non-finite value in the window
 // yields null, a sample std-dev needs ≥2 values, and a negative m2 (floating error) or a single-element
-// population std-dev is the degenerate zero — NumberInt 0, resetting _m2 (mongod's in-getValue side
-// effect). Otherwise it is Double(sqrt(m2/adjusted)).
+// population std-dev is the degenerate zero — NumberInt 0, resetting m2 (mongod's side
+// effect when the result is read). Otherwise it is Double(sqrt(m2/adjusted)).
 func (s *removableStdDev) getValue() value.Value {
 	if s.nonfinite > 0 {
 		return value.Null{}
@@ -2220,10 +2216,10 @@ func slideRemovableStdDev(in []value.Value, spans [][2]int, samp bool) []value.V
 }
 
 // windowCovariance computes $covariancePop (samp=false) / $covarianceSamp (samp=true) over each
-// document's window by replaying mongod's online single-pass covariance (window_function_covariance.cpp)
+// document's window by replaying MongoDB 8.0's online single-pass covariance
 // over the removable add/remove slide — NOT a fresh two-pass recompute, so the result is BYTE-IDENTICAL.
-// Its input is a 2-element array [x, y]; a document counts only when both elements are numeric
-// (validateValue), otherwise it is skipped. covariance's getValue is shared by the removable and
+// Its input is a 2-element array [x, y]; a document counts only when both elements are numeric,
+// otherwise it is skipped. The covariance result is shared by the removable and
 // non-removable executors (always a Double; a single-pair population covariance is Double(0.0)), so both
 // window forms are supported with no executor-dependent type. The conformance generator feeds finite
 // numeric pairs; non-finite pair handling is not part of the pinned covariance corpus.
@@ -2264,8 +2260,8 @@ func windowCovariance(in []value.Value, spans [][2]int, samp bool) []value.Value
 	return r
 }
 
-// removableCovariance is the running $covariance state — a faithful port of WindowFunctionCovariance: two
-// removable means (_meanX/_meanY, each a RemovableSum + count, reusing moncko's removableSum) and a
+// removableCovariance is the running $covariance state — a faithful port of MongoDB 8.0's removable $covariance: two
+// removable means (meanX/meanY, each a removable $sum + count, reusing moncko's removableSum) and a
 // DoubleDoubleSummation cXY of the online cross-product increments. The deltas are taken at mongod's exact
 // points (deltaX before adding x / after removing x; deltaY after adding y / before removing y), so the
 // compensated cXY sum is byte-identical. The corpus is finite numerics, so the non-finite branch is
@@ -2325,7 +2321,7 @@ func (s *removableCovariance) remove(v value.Value) {
 	s.meanY.remove(yVal)
 }
 
-// getValue reads the running covariance (WindowFunctionCovariance::getValue): a single-pair population
+// getValue reads the running covariance: a single-pair population
 // covariance is Double(0.0), a sample covariance needs ≥2 pairs (else null), otherwise it is the running
 // cXY divided by the adjusted count — always a Double.
 func (s *removableCovariance) getValue() value.Value {
@@ -2346,21 +2342,21 @@ func (s *removableCovariance) getValue() value.Value {
 // replaying mongod's window executors exactly. As the current document advances, both window endpoints
 // (the index spans, monotonically non-decreasing) shift right; mongod's executors add the documents that
 // entered on the right and then remove the documents that left on the left, in index order — both the
-// document executor (window_function_exec_removable_document.cpp) and the range executor
-// (window_function_exec_removable_range.cpp diffEndpoints) reduce to this same add-then-remove diff over
+// document executor and the range executor
+// (via its endpoint diff) reduce to this same add-then-remove diff over
 // the spans. A left-unbounded window (span lower fixed at 0) never removes — the non-removable executor.
 // Replaying the exact add/remove sequence makes the compensated DoubleDoubleSummation byte-identical to
 // mongod's; a fresh recompute per window would diverge in the low bits for a sliding floating-point sum.
 //
-// removable selects the result-type narrowing: the non-removable AccumulatorSum::getValue does NOT apply
-// the extra long→int / double→int narrowing that the removable RemovableSum::getValue does, so a window
+// removable selects the result-type narrowing: the non-removable $sum result does NOT apply
+// the extra long→int / double→int narrowing that the removable $sum result does, so a window
 // $sum over a long input is NumberLong for an unbounded window but NumberInt (when it fits) for a bounded
 // one. $avg coerces to double either way, so the flag is immaterial for it.
 func slideRemovableSum(in []value.Value, spans [][2]int, removable, avg bool) []value.Value {
 	m := len(in)
 	r := make([]value.Value, m)
 	acc := &removableSum{}
-	var fifo []value.Value // the window's input values in add order (mirrors the executor's _values)
+	var fifo []value.Value // the window's input values in add order (mirrors the executor's value buffer)
 	prevA, prevB := 0, -1  // the previous window span; prevA > prevB encodes empty
 	for j := 0; j < m; j++ {
 		a, b := spans[j][0], spans[j][1]
@@ -2397,10 +2393,10 @@ func slideRemovableSum(in []value.Value, spans [][2]int, removable, avg bool) []
 	return r
 }
 
-// removableSum is a removable $sum state — a faithful port of mongod's RemovableSum
-// (window_function_sum.{h,cpp}): a DoubleDoubleSummation for finite int/long/double inputs, a Decimal128
+// removableSum is a removable $sum state — a faithful port of MongoDB 8.0's removable $sum:
+// a DoubleDoubleSummation for finite int/long/double inputs, a Decimal128
 // total for finite decimal inputs, and separate counts for NaN/±Inf plus observed double/decimal inputs,
-// so add()/remove() can slide and the result type narrows exactly as mongod's getValue does.
+// so add()/remove() can slide and the result type narrows exactly as mongod's result-reader does.
 type removableSum struct {
 	dd           value.DoubleDoubleSum
 	decTotal     value.Decimal
@@ -2417,8 +2413,8 @@ type removableSum struct {
 func (s *removableSum) add(v value.Value)    { s.update(v, 1) }
 func (s *removableSum) remove(v value.Value) { s.update(v, -1) }
 
-// update applies value v with quantity q (+1 add, -1 remove), mirroring RemovableSum::update and its
-// accountForIntegral/Double helpers (the INT_MIN/LLONG_MIN negation is split to avoid overflow).
+// update applies value v with quantity q (+1 add, -1 remove), mirroring MongoDB 8.0's removable $sum update and its
+// per-type accounting (the INT_MIN/LLONG_MIN negation is split to avoid overflow).
 func (s *removableSum) update(v value.Value, q int) {
 	if !value.IsNumeric(v) {
 		return
@@ -2484,7 +2480,7 @@ func (s *removableSum) update(v value.Value, q int) {
 }
 
 // minLongAsDouble / maxLongAsDouble bracket the int64 range as doubles: -2^63 is exact, +2^63 is the
-// first double above LLONG_MAX (window_function_sum.cpp narrowing bounds / summation.h).
+// first double above the int64 maximum (MongoDB 8.0's $sum narrowing bounds).
 const (
 	minLongAsDouble = -9223372036854775808.0
 	maxLongAsDouble = 9223372036854775808.0
@@ -2493,8 +2489,8 @@ const (
 // sumValue reads the running total. NaN/±Inf counts decide first, then the finite total is read from
 // the Decimal128+DoubleDouble state if any finite decimal has widened the accumulator state, otherwise
 // from the DoubleDoubleSummation typed by the widest non-decimal input. When removable is set (the
-// bounded-window executor's RemovableSum::getValue) it additionally narrows double/decimal→integral when
-// no real double or decimal remains; the non-removable executor's AccumulatorSum does NOT, so an
+// bounded-window executor's result) it additionally narrows double/decimal→integral when
+// no real double or decimal remains; the non-removable executor's result does NOT, so an
 // unbounded-window long sum stays NumberLong.
 func (s *removableSum) sumValue(removable bool) value.Value {
 	if s.nan > 0 {
@@ -2567,8 +2563,8 @@ func (s *removableSum) sumValue(removable bool) value.Value {
 }
 
 // avgValue is the window $avg result: null for an empty window, else the sum coerced to double and
-// divided by the numeric count (a NaN/±Inf sum is returned as-is). The non-removable (AccumulatorAvg)
-// and removable (WindowFunctionAvg) executors agree once coerced to double, so the removable flag —
+// divided by the numeric count (a NaN/±Inf sum is returned as-is). The non-removable
+// and removable executors agree once coerced to double, so the removable flag —
 // passed only to sumValue — does not change the result.
 func (s *removableSum) avgValue(removable bool) value.Value {
 	if s.count == 0 {
@@ -2576,10 +2572,10 @@ func (s *removableSum) avgValue(removable bool) value.Value {
 	}
 	sum := s.sumValue(removable)
 	// The NON-removable executor (a left-unbounded window) divides the non-decimal DoubleDoubleSummation's
-	// getDouble (= _sum) by the count — mongod's AccumulatorAvg::getValue — NOT the getLong-narrowed integer
-	// that the removable WindowFunctionAvg path (RemovableSum::getValue) produces. They differ when the
+	// double value (the running sum) by the count — NOT the long-narrowed integer
+	// that the removable $avg path produces. They differ when the
 	// compensation addend would round the integer across a boundary (e.g. a left-unbounded $avg of
-	// {int64Max, int64Min}: _sum=0/_addend=-1, so getLong → -1 but getDouble → 0, giving 0/2 = 0 not -0.5).
+	// {int64Max, int64Min}: sum=0/addend=-1, so the long form → -1 but the double form → 0, giving 0/2 = 0 not -0.5).
 	if !removable {
 		switch sum.(type) {
 		case value.Int32, value.Int64:

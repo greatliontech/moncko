@@ -20,8 +20,8 @@ var fieldPathAllowedDollarPrefixed = map[string]bool{
 	"$searchSortValues": true, "$searchScore": true,
 }
 
-// parseOut compiles $out (document_source_out.cpp): it replaces the entire target collection with the
-// pipeline output. The spec is a collection-name string or a {db, coll} object (a strict IDL: a missing
+// parseOut compiles $out: it replaces the entire target collection with the
+// pipeline output. The spec is a collection-name string or a {db, coll} object (a strict schema: a missing
 // required field is 40414, an unknown field 40415, a non-string db/coll TypeMismatch); any other type
 // is 16990. Faithful to mongod's write-to-temp-then-atomic-rename: moncko inserts the output into a
 // temporary collection (so a duplicate _id surfaces as a write error with the TARGET left untouched),
@@ -50,8 +50,8 @@ func parseOut(pc *pipeCtx, spec bson.RawValue) (stageFn, error) {
 }
 
 // parseWriteTarget parses a $out spec / $merge 'into' value into a (db, coll) pair. The string form
-// uses the aggregation's database; the {db, coll} object form (a strict IDL for $out) requires both
-// fields. stage selects the $out vs $merge error shape ($out: 16990 / IDL 40414/40415; $merge 'into':
+// uses the aggregation's database; the {db, coll} object form (a strict schema for $out) requires both
+// fields. stage selects the $out vs $merge error shape ($out: 16990 / 40414/40415; $merge 'into':
 // 51178 / 5786800 / 5786801).
 func parseWriteTarget(aggDB, stage string, spec bson.RawValue) (db, coll string, err error) {
 	switch spec.Type {
@@ -89,7 +89,7 @@ func parseWriteTarget(aggDB, stage string, spec bson.RawValue) (db, coll string,
 			}
 			return db, coll, nil
 		}
-		// $out: strict IDL — both db and coll are required.
+		// $out: strict schema — both db and coll are required.
 		if !haveDB {
 			return "", "", mongoerr.New(mongoerr.CodeIDLFailedToParse, "BSON field '$out.db' is missing but a required field")
 		}
@@ -105,7 +105,7 @@ func parseWriteTarget(aggDB, stage string, spec bson.RawValue) (db, coll string,
 	}
 }
 
-// parseMerge compiles $merge (document_source_merge.cpp): per output document it finds the target
+// parseMerge compiles $merge: per output document it finds the target
 // document(s) matching the 'on' field(s) and applies 'whenMatched' (replace / keepExisting / merge /
 // fail), or 'whenNotMatched' (insert / discard / fail) when none match. The spec is a string (shorthand
 // for {into}) or an object {into, on?, whenMatched?, whenNotMatched?, let?}.

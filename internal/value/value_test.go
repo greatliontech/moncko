@@ -50,7 +50,7 @@ func TestIsMissing(t *testing.T) {
 	}
 }
 
-// TestCanonicalRank pins MongoDB's canonical sort order (bsontypes.h r8.0.23): same-rank groups
+// TestCanonicalRank pins MongoDB's canonical sort order (MongoDB 8.0): same-rank groups
 // (numbers; String/Symbol) and the strict ordering of the rest, MinKey lowest, MaxKey highest.
 func TestCanonicalRank(t *testing.T) {
 	// numeric types share a rank; String and Symbol share a rank.

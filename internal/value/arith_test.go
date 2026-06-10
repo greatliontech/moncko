@@ -8,7 +8,7 @@ import (
 // These pin the result TYPE of int/long/double arithmetic (int32-when-it-fits, overflow->double,
 // widening), which the expression differential cannot observe until $project lands — so the unit test
 // is the authoritative type check here. Values mirror mongod's AddState/MultiplyState/Subtract/
-// Divide/Mod (expression.cpp).
+// Divide/Mod (MongoDB 8.0).
 
 func TestAddNumeric(t *testing.T) {
 	cases := []struct {

@@ -19,8 +19,8 @@ func parseExprOp(op string, rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	return parse(rv, pc)
 }
 
-// arityErr is mongo's fixed-arity failure (expression.h:647, code 16020). The message (incl. mongod's
-// "arguments" even for one) matches the source; parity pins the code.
+// arityErr is mongo's fixed-arity failure (MongoDB 8.0, code 16020). The message (incl. mongod's
+// "arguments" even for one) matches mongod; parity pins the code.
 func arityErr(name string, want, got int) error {
 	return mongoerr.Newf(mongoerr.CodeExprArity,
 		"Expression %s takes exactly %d arguments. %d were passed in.", name, want, got)
@@ -377,7 +377,7 @@ func (n *ifNullExpr) Optimize() (Expr, error) {
 	return n, nil
 }
 
-// isNullish is mongo's Value::nullish (value.h:193): null, missing, or undefined.
+// isNullish is mongo's Value::nullish (MongoDB 8.0): null, missing, or undefined.
 func isNullish(v value.Value) bool {
 	switch v.(type) {
 	case value.Null, value.Missing, value.Undefined:
@@ -501,7 +501,7 @@ func (s *switchExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 	return s.def.Eval(ctx)
 }
 
-// Optimize mirrors ExpressionSwitch::optimize (expression.cpp): a const-false case drops its branch;
+// Optimize mirrors mongod's $switch optimization (MongoDB 8.0): a const-false case drops its branch;
 // a const-true case makes its 'then' the default and drops it and every later branch; if no branches
 // remain it collapses to the default, or errors 40069 when there is none.
 func (s *switchExpr) Optimize() (Expr, error) {
@@ -613,7 +613,7 @@ func parseLet(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 	return &letExpr{bindings: bindings, body: body}, nil
 }
 
-// validateVarName is mongo's variableValidation::validateNameForUserWrite (variable_validation.cpp):
+// validateVarName is mongo's user-write variable-name validation (MongoDB 8.0):
 // non-empty; first byte lowercase-ascii or non-ascii; the rest [A-Za-z0-9_] or non-ascii; "CURRENT"
 // is allowed. Violations are FailedToParse (9).
 func validateVarName(name string) error {

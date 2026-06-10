@@ -14,7 +14,7 @@
 
 Coverage:
 
-- `TestDecimalAccumulatorTotals` pins MongoDB's `accumulator_test.cpp` examples for pure decimal,
+- `TestDecimalAccumulatorTotals` pins MongoDB 8.0's accumulator examples for pure decimal,
   decimal+int/long, and finite decimal+double sums/averages.
 - `TestDiffGroupDecimalAccumulators` checks the same examples against the live oracle.
 - `TestDiffGroupRapid` has a group-only finite decimal mode, while keeping the original non-decimal

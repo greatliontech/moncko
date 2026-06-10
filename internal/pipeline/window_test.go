@@ -9,14 +9,14 @@ import (
 
 // TestWindowAvgNonRemovableGetDouble pins the window $avg's two mongod-faithful extraction paths over a sum
 // whose DoubleDoubleSummation compensation addend rounds the integer across a boundary: {int64Max, int64Min}
-// gives _sum=0 / _addend=-1, so getLong rounds 0+(-1) → -1 but getDouble → 0.
+// gives sum=0 / addend=-1, so the long extraction rounds 0+(-1) → -1 but the double extraction → 0.
 //
-//   - A left-unbounded (NON-removable) window uses mongod's AccumulatorAvg, which divides getDouble (= _sum,
+//   - A left-unbounded (NON-removable) window's $avg divides the double extraction (the running sum,
 //     dropping the addend) by the count → 0/2 = 0.0.
-//   - A bounded (removable) window uses mongod's WindowFunctionAvg, which coerces RemovableSum::getValue (the
-//     getLong-narrowed integer) to double → -1, then / count → -0.5.
+//   - A bounded (removable) window's $avg coerces the removable $sum result (the
+//     long-narrowed integer) to double → -1, then / count → -0.5.
 //
-// Regression for the window-range flake (moncko previously routed both through getLong, returning -0.5 for the
+// Regression for the window-range flake (moncko previously routed both through the long extraction, returning -0.5 for the
 // non-removable case where mongod returns 0.0).
 func TestWindowAvgNonRemovableGetDouble(t *testing.T) {
 	in := []value.Value{value.Int64(math.MaxInt64), value.Int64(math.MinInt64)}

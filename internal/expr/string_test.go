@@ -8,7 +8,7 @@ import (
 )
 
 // TestCoerceToStringDate pins coerceToString's Date lift: an in-range-year Date coerces to the UTC ISO string
-// (kIsoFormatStringZ "%Y-%m-%dT%H:%M:%S.%LZ" — the identical render $convert/$toString(Date) use, value.cpp
+// ("%Y-%m-%dT%H:%M:%S.%LZ" — the identical render $convert/$toString(Date) use, mongod's
 // Value::coerceToString). This is the single chokepoint $substrBytes/$substr/$substrCP/$toLower/$toUpper/
 // $strcasecmp all coerce through, so pinning it here gives the six operators teeth without an oracle.
 func TestCoerceToStringDate(t *testing.T) {

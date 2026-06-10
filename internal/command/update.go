@@ -179,8 +179,8 @@ func (d *Dispatcher) applyUpdate(ns string, st updateStmt) (store.UpdateResult, 
 }
 
 // positionalField resolves the array index a positional $ in upd refers to, by re-running the filter m
-// over the matched document and reading the recorded match offset (mongo re-matches with
-// requestElemMatchKey in update_stage.cpp). It returns "" for a non-positional update or when the match
+// over the matched document and reading the recorded match offset (MongoDB 8.0 re-matches with
+// requestElemMatchKey). It returns "" for a non-positional update or when the match
 // did not bind to an array element — Apply turns the latter into the positional-no-match error.
 func positionalField(upd update.Update, m query.MatchExpr, doc *value.Document) (string, error) {
 	if !upd.IsPositional() {

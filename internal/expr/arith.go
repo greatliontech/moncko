@@ -8,7 +8,7 @@ import (
 
 // Arithmetic expressions ($add/$subtract/$multiply/$divide/$mod) over the numeric types (int/long/
 // double/decimal), delegating the promotion/overflow/decimal rules to the value layer (value.AddNumeric
-// et al., matching mongod's expression.cpp). Null/missing operands short-circuit to null and non-numeric
+// et al., matching MongoDB 8.0). Null/missing operands short-circuit to null and non-numeric
 // operands raise the same error codes mongod does; the per-operand check ORDER mirrors mongod so the
 // null-vs-error outcome agrees. $add and $subtract additionally support Date arithmetic (date±ms,
 // Date−Date), computed in integer milliseconds (value.NumberToMs) as mongod does.

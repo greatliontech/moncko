@@ -5,8 +5,8 @@
 // Behaviour is mongo's (target 8.0.23), verified by the differential — never re-derived from prose.
 package value
 
-// Type is a BSON type tag. Its integer values are MongoDB's BSON type bytes (8.0.23
-// src/mongo/bson/bsontypes.h) so they match the wire/codec encoding and the $type numeric code.
+// Type is a BSON type tag. Its integer values are MongoDB's BSON type bytes (MongoDB 8.0)
+// so they match the wire/codec encoding and the $type numeric code.
 // Cross-type ordering does NOT use these bytes — it uses the canonical sort rank (CanonicalRank),
 // which groups the numeric types and String/Symbol and pins MinKey/MaxKey at the extremes.
 type Type int8
@@ -40,7 +40,7 @@ const (
 )
 
 // CanonicalRank returns where t falls in MongoDB's canonical sort order (a faithful port of
-// canonicalizeBSONType, bsontypes.h r8.0.23): types with the SAME rank compare by value — the four
+// canonicalizeBSONType, MongoDB 8.0): types with the SAME rank compare by value — the four
 // numeric types share rank 10, String and Symbol share rank 15. MinKey/MaxKey keep their type byte
 // as the rank, so they bound the order. It panics on an invalid type (mongo msgasserts
 // InvalidBSONType); the engine never holds a Value of an invalid type.

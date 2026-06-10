@@ -93,7 +93,7 @@ var commandErrorFixtures = []commandErrorFixture{
 			bE("key", bD(bE("a", int32(1)))), bE("name", "a_deep_pfe"),
 			bE("partialFilterExpression", deepAndFilter(6, bD(bE("a", int32(1))))))}))
 	}, evidence: []surfaceRef{{surface.FamilyIndexOption, "createIndexes.indexes[].partialFilterExpression", "unsupported expression"}}},
-	// The _id index pattern cannot carry a partialFilterExpression (index_catalog_impl.cpp:1052); the
+	// The _id index pattern cannot carry a partialFilterExpression (MongoDB 8.0); the
 	// filter itself is valid, isolating the _id-specific rejection. Gate is on the key, not the name.
 	{name: "createIndexes partialFilterExpression on _id", setup: commandErrorSetupSeed, cmd: func(coll string) bson.D {
 		return bD(bE("createIndexes", coll), bE("indexes", bson.A{bD(

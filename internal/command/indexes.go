@@ -9,7 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// createIndexes creates one or more secondary indexes on a collection (create_indexes_cmd.cpp). moncko
+// createIndexes creates one or more secondary indexes on a collection (MongoDB 8.0). moncko
 // answers every query by scanning, so a secondary index never changes results — it is metadata, and
 // the parity surface is the create/list/drop replies and the listIndexes spec documents. The reply is
 // {numIndexesBefore, numIndexesAfter, createdCollectionAutomatically, note?, ok}; both counts include
@@ -54,8 +54,8 @@ func (d *Dispatcher) createIndexes(req *wire.Request) (bson.D, error) {
 }
 
 // parseIndexSpec validates one index specification {key, name, v?, unique?, partialFilterExpression?}
-// and normalizes it into a store.IndexSpec. key and name are required (FailedToParse, mirroring
-// index_key_validate.cpp); unique is accepted because the store enforces it; partialFilterExpression
+// and normalizes it into a store.IndexSpec. key and name are required (FailedToParse, as in
+// MongoDB 8.0); unique is accepted because the store enforces it; partialFilterExpression
 // is accepted and compiled into the store's membership predicate (compilePartialFilter); any option
 // beyond those is loud-unimplemented rather than silently accepted.
 func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
@@ -93,7 +93,7 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 				v = int32(n)
 			}
 		case "unique":
-			unique = trueValue(e.Value()) // index_key_validate.cpp: unique is the element's trueValue
+			unique = trueValue(e.Value()) // MongoDB 8.0: unique is the element's trueValue
 		case "partialFilterExpression":
 			pfe, ok := e.Value().DocumentOK()
 			if !ok {
@@ -120,10 +120,10 @@ func parseIndexSpec(rv bson.RawValue) (store.IndexSpec, error) {
 	var partial func(bson.Raw) (bool, error)
 	if havePartial {
 		// The _id index cannot carry a partialFilterExpression. The oracle rejects this with
-		// InvalidIndexSpecificationOption (197) from IDL-level option validation, which runs BEFORE the
+		// InvalidIndexSpecificationOption (197) from MongoDB 8.0's option validation, which runs BEFORE the
 		// filter-operator/depth check — verified by differential: an _id index with an INVALID partial
 		// filter ($ne) still reports 197, not the 67 a bad filter alone yields. So the _id gate precedes
-		// compilePartialFilter and the code is the probed 197, not the source's later CannotCreateIndex.
+		// compilePartialFilter and the code is the probed 197, not the later CannotCreateIndex.
 		if idIndexKeyPattern(keyDoc) {
 			return store.IndexSpec{}, mongoerr.New(mongoerr.CodeInvalidIndexSpecificationOption, "_id index cannot have a partialFilterExpression")
 		}
@@ -174,9 +174,9 @@ func compilePartialFilter(filter bson.Raw) (func(bson.Raw) (bool, error), error)
 	}, nil
 }
 
-// idIndexKeyPattern mirrors mongo's IndexDescriptor::isIdIndexPattern (index_descriptor.h:315): a
-// single-field key on "_id" whose numeric value is 1 or -1. Such a key IS the _id index, which mongo
-// forbids from carrying a partialFilterExpression (index_catalog_impl.cpp:1052). The gate is on the
+// idIndexKeyPattern mirrors MongoDB 8.0's _id-index-pattern test: a
+// single-field key on "_id" whose numeric value is 1 or -1. Such a key IS the _id index, which MongoDB
+// 8.0 forbids from carrying a partialFilterExpression. The gate is on the
 // key pattern, not the index name — so {key:{_id:1}, name:"anything", partialFilterExpression:…} is
 // rejected. (This is a wider notion than store.isIDKey, which matches only {_id:1} for its no-op
 // short-circuit; the _id index pattern also includes the descending {_id:-1} form.)
@@ -212,7 +212,7 @@ func textIndexKey(key bson.Raw) bool {
 	return false
 }
 
-// trueValue mirrors BSONElement::trueValue for the bool/numeric option values: false / numeric zero /
+// trueValue mirrors MongoDB 8.0's truthiness coercion for the bool/numeric option values: false / numeric zero /
 // null / missing are false, everything else true.
 func trueValue(rv bson.RawValue) bool {
 	switch rv.Type {
@@ -248,7 +248,7 @@ func (d *Dispatcher) listIndexes(req *wire.Request) (bson.D, error) {
 }
 
 // dropIndexes drops indexes by name, by "*" (all secondary indexes), by key pattern, or by an array of
-// names (drop_indexes.cpp). The reply is {nIndexesWas, ok}. _id_ cannot be dropped; an unknown
+// names (MongoDB 8.0). The reply is {nIndexesWas, ok}. _id_ cannot be dropped; an unknown
 // name/key is IndexNotFound.
 func (d *Dispatcher) dropIndexes(req *wire.Request) (bson.D, error) {
 	ns := nsOf(req.Body, "dropIndexes")

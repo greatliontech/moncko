@@ -33,7 +33,7 @@ const (
 	modCurrentDate
 )
 
-// pullMode selects how $pull matches each array element (pull_node.cpp init).
+// pullMode selects how $pull matches each array element, following MongoDB 8.0.
 type pullMode int
 
 const (
@@ -127,7 +127,7 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 	// (their first-position / declared-filter validation is in parseOperators, which has the filter
 	// set); the first-match $ resolves at apply time to the query's matched array index. $rename rejects
 	// every dynamic form ("may not be dynamic") in its own case, so the $ validation here is for the
-	// other operators: at most one $, never in the first position (update_object_node.cpp).
+	// other operators: at most one $, never in the first position (MongoDB 8.0).
 	if op != "$rename" {
 		if err := validateDollarPositional(p); err != nil {
 			return modifier{}, err
@@ -153,13 +153,13 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		if derr != nil {
 			return modifier{}, derr
 		}
-		if pathIsDynamic(p) { // rename_node.cpp init: a positional/array-filter source is rejected
+		if pathIsDynamic(p) { // MongoDB 8.0: a positional/array-filter source is rejected for $rename
 			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "The source field for $rename may not be dynamic: %s", path)
 		}
 		if pathIsDynamic(dp) {
 			return modifier{}, mongoerr.Newf(mongoerr.CodeBadValue, "The destination field for $rename may not be dynamic: %s", dest)
 		}
-		if dest == path { // rename_node.cpp init: source and target must differ
+		if dest == path { // MongoDB 8.0: $rename source and target must differ
 			return modifier{}, mongoerr.New(mongoerr.CodeBadValue,
 				"The source and target field for $rename must differ: "+path)
 		}
@@ -170,7 +170,7 @@ func parseModifier(op, path string, arg bson.RawValue) (modifier, error) {
 		return modifier{kind: modRename, path: p, destPath: dp}, nil
 	case "$inc", "$mul":
 		v := decode(arg)
-		if !value.IsNumeric(v) { // arithmetic_node.cpp init: a non-numeric argument is rejected at parse
+		if !value.IsNumeric(v) { // MongoDB 8.0: a non-numeric $inc/$mul argument is rejected at parse
 			return modifier{}, mongoerr.Newf(mongoerr.CodeTypeMismatch,
 				"Cannot %s with non-numeric argument: {%s: %s}", op[1:], path, arg.String())
 		}
@@ -219,7 +219,7 @@ func decode(rv bson.RawValue) value.Value {
 	return v
 }
 
-// parsePush compiles $push (push_node.cpp init): when the argument is an object containing a $each
+// parsePush compiles $push, following MongoDB 8.0: when the argument is an object containing a $each
 // clause (anywhere), the element list comes from $each and the optional $slice/$sort/$position clauses
 // modify the result — any other clause is BadValue; otherwise the whole argument is a single element.
 func parsePush(p []string, arg bson.RawValue) (modifier, error) {
@@ -279,7 +279,7 @@ func parsePush(p []string, arg bson.RawValue) (modifier, error) {
 }
 
 // parsePushSort compiles a $push $sort clause: 1/-1 sorts the whole element by value; an object
-// {field: 1/-1, …} sorts embedded fields. Any other form is BadValue (push_node.cpp).
+// {field: 1/-1, …} sorts embedded fields. Any other form is BadValue in MongoDB 8.0.
 func parsePushSort(rv bson.RawValue) ([]pushSortKey, error) {
 	if obj, ok := rv.DocumentOK(); ok {
 		elems, err := bson.Raw(obj).Elements()
@@ -308,7 +308,7 @@ func parsePushSort(rv bson.RawValue) ([]pushSortKey, error) {
 		"The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields")
 }
 
-// parseAddToSet compiles $addToSet (addtoset_node.cpp init): when the argument is an object whose
+// parseAddToSet compiles $addToSet, following MongoDB 8.0: when the argument is an object whose
 // FIRST field is $each, the element list comes from $each (an array, else TypeMismatch) and no other
 // field may follow it (BadValue); otherwise the whole argument is a single element.
 func parseAddToSet(p []string, arg bson.RawValue) (modifier, error) {
@@ -375,7 +375,7 @@ func containsValue(arr value.Array, v value.Value) bool {
 }
 
 // applyMod applies one modifier. It first resolves a first-match positional $ to the concrete index
-// the query matched (matchedField, mongo's elemMatchKey) — an empty matchedField means the query had
+// the query matched (matchedField, MongoDB 8.0's elemMatchKey) — an empty matchedField means the query had
 // no array match, which is the "positional operator did not find the match" error. It then recurses
 // through any all-positional/array-filter ($[] / $[<id>]) segments to fan the operator out, else
 // applies directly at the (now $-free) path.
@@ -402,8 +402,8 @@ func positionalDollar(p []string) int {
 	return -1
 }
 
-// validateDollarPositional enforces mongod's first-match positional rules on an update path
-// (update_object_node.cpp): at most one $ element, and never in the first position. Both are BadValue.
+// validateDollarPositional enforces MongoDB 8.0's first-match positional rules on an update path:
+// at most one $ element, and never in the first position. Both are BadValue.
 func validateDollarPositional(p []string) error {
 	count, first := 0, -1
 	for i, s := range p {
@@ -424,7 +424,7 @@ func validateDollarPositional(p []string) error {
 }
 
 // applyModRec walks path left to right; at the first positional placeholder it resolves the array it
-// addresses (which must already exist and be an array, else BadValue — update_array_node.cpp), then
+// addresses (which must already exist and be an array, else BadValue in MongoDB 8.0), then
 // recurses into each element IN ORDER, applying the operator depth-first. For $[] every element is
 // updated; for a named $[<id>] only elements its array filter matches (the element is bound to the
 // identifier and tested, as in $pull). Depth-first, element-by-element application (rather than
@@ -521,7 +521,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		if st == pathAbsent {
 			return false, nil // $rename of a (viably) missing field is a no-op
 		}
-		// rename_node.cpp: renaming through an array is prohibited (the renamed element may itself be an
+		// MongoDB 8.0: renaming through an array is prohibited (the renamed element may itself be an
 		// array, but no ancestor of either endpoint may be). Checked only once the source exists, so a
 		// missing source stays a no-op even when its path would traverse an array.
 		if traversesArray(doc, path) {
@@ -540,7 +540,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		unsetPath(doc, path)
 		return true, nil
 	case modInc:
-		// arithmetic_node.cpp: $inc on a missing field sets it to the increment; on an existing numeric
+		// MongoDB 8.0: $inc on a missing field sets it to the increment; on an existing numeric
 		// field it adds (commutatively); a non-numeric field is a TypeMismatch. nModified follows the
 		// SafeNum identity comparison (a decimal NaN over NaN is still a modification).
 		cur, found := getPath(doc, path)
@@ -557,10 +557,10 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		if _, err := setPath(doc, path, res); err != nil {
 			return false, err
 		}
-		return !value.Identical(res, cur), nil // SafeNum::isIdentical: NaN-over-NaN is a modification
+		return !value.Identical(res, cur), nil // SafeNum identity comparison: NaN-over-NaN is a modification
 	case modMul:
-		// $mul on a missing field sets it to (factor × 0), typed by the multiplication (arithmetic_node.cpp
-		// setValueForNewElement); on an existing numeric field it multiplies; a non-numeric field errors.
+		// MongoDB 8.0: $mul on a missing field sets it to (factor × 0), typed by the multiplication;
+		// on an existing numeric field it multiplies; a non-numeric field errors.
 		cur, found := getPath(doc, path)
 		if !found {
 			created, _ := value.SafeMul(m.arg, value.Int32(0)) // factor × 0, typed by the multiplication
@@ -587,7 +587,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 			}
 			base = arr
 		}
-		// push_node.cpp performPush: insert the $each values at $position, then $sort the whole array,
+		// MongoDB 8.0 $push: insert the $each values at $position, then $sort the whole array,
 		// then $slice it. nModified follows the operator's structural effect, NOT a byte comparison
 		// (verified against mongo:8.0.23): a non-empty $each is a modification (even when $slice trims it
 		// straight back), a $sort over a non-empty array is a modification (even with no reorder), and a
@@ -682,8 +682,8 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 		}
 		return setPath(doc, path, kept)
 	case modBit:
-		// bit_node.cpp: a new (missing) field starts from int32(0); an existing field must be integral,
-		// else BadValue. nModified follows SafeNum::isIdentical (a no-op bit op leaves the value unchanged).
+		// MongoDB 8.0: a new (missing) $bit field starts from int32(0); an existing field must be integral,
+		// else BadValue. nModified follows the SafeNum identity comparison (a no-op bit op leaves the value unchanged).
 		cur, found := getPath(doc, path)
 		if !found {
 			return setPath(doc, path, applyBitOps(value.Int32(0), m.bitOps))
@@ -740,7 +740,7 @@ func applyModAtPath(doc *value.Document, m modifier, path []string, isInsert boo
 	return false, nil
 }
 
-// parseCurrentDate compiles one $currentDate field spec (current_date_node.cpp init): a boolean (any
+// parseCurrentDate compiles one $currentDate field spec, following MongoDB 8.0: a boolean (any
 // value) selects a Date; {$type: "date"|"timestamp"} selects the type explicitly; anything else is a
 // BadValue.
 func parseCurrentDate(p []string, arg bson.RawValue) (modifier, error) {
@@ -772,7 +772,7 @@ func parseCurrentDate(p []string, arg bson.RawValue) (modifier, error) {
 }
 
 // parseBit compiles a $bit modifier {field: {and|or|xor: <int/long>}}; all malformed forms are
-// BadValue (bit_node.cpp init).
+// BadValue in MongoDB 8.0.
 func parseBit(p []string, arg bson.RawValue) (modifier, error) {
 	obj, ok := arg.DocumentOK()
 	if !ok {
@@ -799,7 +799,7 @@ func parseBit(p []string, arg bson.RawValue) (modifier, error) {
 	return modifier{kind: modBit, path: p, bitOps: ops}, nil
 }
 
-// parsePull compiles a $pull modifier, selecting the match mode (pull_node.cpp init): a scalar/array
+// parsePull compiles a $pull modifier, selecting the match mode per MongoDB 8.0: a scalar/array
 // spec is value-equality; an object whose first field is a query operator (or a regex) is a predicate
 // applied to each element; any other object is a query matched against the element as a document.
 func parsePull(p []string, arg bson.RawValue) (modifier, error) {
@@ -905,8 +905,8 @@ func bitLong(v value.Value) int64 {
 	return 0
 }
 
-// pushInsert returns base with vals inserted contiguously at the $push $position (push_node.cpp
-// insertElementsWithPosition): nil or a position past the end appends; a positive position p inserts
+// pushInsert returns base with vals inserted contiguously at the $push $position, following MongoDB
+// 8.0: nil or a position past the end appends; a positive position p inserts
 // at index p; a negative position counts from the end (-1 inserts before the last element); a position
 // at or beyond the start (≤ -len) inserts at the front. An empty vals list leaves base unchanged.
 func pushInsert(base value.Array, vals []value.Value, pos *int64) value.Array {
@@ -969,7 +969,7 @@ func elemField(e value.Value, path []string) value.Value {
 	return cur
 }
 
-// pushSlice trims arr to abs(n) elements (push_node.cpp): a non-negative n keeps the first abs(n), a
+// pushSlice trims arr to abs(n) elements per MongoDB 8.0 $slice: a non-negative n keeps the first abs(n), a
 // negative n keeps the last abs(n); n == 0 empties the array. An array already within the limit is
 // returned unchanged.
 func pushSlice(arr value.Array, n int64) value.Array {
@@ -990,7 +990,7 @@ func pushSlice(arr value.Array, n int64) value.Array {
 func lastSeg(path []string) string { return path[len(path)-1] }
 
 // isPathPrefix reports whether a is a component-wise prefix of b (a ≤ b in length, and a's segments
-// match b's leading segments) — mongod's FieldRef::isPrefixOf, used to reject $rename whose source
+// match b's leading segments) — the component-wise prefix test MongoDB 8.0 uses to reject $rename whose source
 // and target lie on the same path. Component-wise (not string-wise): "a" is a prefix of "a.0" but
 // not of "ab".
 func isPathPrefix(a, b []string) bool {
@@ -1005,12 +1005,12 @@ func isPathPrefix(a, b []string) bool {
 	return true
 }
 
-// maxArrayPadding is mongod's pathsupport::kMaxPaddingAllowed: an update may backfill an array with at
+// maxArrayPadding is MongoDB 8.0's array-padding limit: an update may backfill an array with at
 // most this many null elements to reach a target index, else CannotBackfillArray.
 const maxArrayPadding = 1500000
 
-// resolveArrayIndex parses a path segment as a non-negative array index, mirroring mongod's
-// str::parseUnsignedBase10Integer: the first byte must be an ASCII digit and the whole segment must
+// resolveArrayIndex parses a path segment as a non-negative array index, mirroring MongoDB 8.0's
+// unsigned-base-10 parse: the first byte must be an ASCII digit and the whole segment must
 // parse as an unsigned 32-bit integer. A segment that is not such an index (e.g. "x", "-1", "1a",
 // "") is not an array index — against an array it is a non-viable path; against a document it is a
 // literal field name.
@@ -1026,7 +1026,7 @@ func resolveArrayIndex(seg string) (int, bool) {
 }
 
 // pathStatus classifies the result of resolving an update path against a document, mirroring the
-// viable/non-viable distinction mongod's pathsupport::findLongestPrefix draws.
+// viable/non-viable distinction MongoDB 8.0 draws when finding the longest existing path prefix.
 type pathStatus int
 
 const (
@@ -1075,13 +1075,13 @@ func getPath(doc *value.Document, path []string) (value.Value, bool) {
 
 // nonViablePathErr is the PathNotViable error a non-creating operator ($pop/$pull/$pullAll and the
 // $rename source) raises when its path is blocked by a scalar or indexes an array with a non-numeric
-// segment (modifier_node.cpp checkViability). The message text is non-contractual.
+// segment (MongoDB 8.0 path-viability check). The message text is non-contractual.
 func nonViablePathErr(path []string) error {
 	return mongoerr.Newf(mongoerr.CodePathNotViable,
 		"cannot use the path '%s' to traverse the document", strings.Join(path, "."))
 }
 
-// --- positional ($[]) placeholders (field_checker.cpp) ---
+// --- positional ($[]) placeholders ---
 
 // pathIsDynamic reports whether any segment is a positional placeholder — the first-match $, the
 // all-positional $[], or a named array filter $[<id>] — which $rename forbids on either endpoint.
@@ -1094,8 +1094,8 @@ func pathIsDynamic(p []string) bool {
 	return false
 }
 
-// setPath writes v at the dotted path, creating intermediate documents and padding arrays as mongod's
-// pathsupport::setElementAtPath does. The root *Document is mutated in place; nested arrays are
+// setPath writes v at the dotted path, creating intermediate documents and padding arrays as MongoDB
+// 8.0 does. The root *Document is mutated in place; nested arrays are
 // rebuilt and written back into their parent.
 func setPath(doc *value.Document, path []string, v value.Value) (bool, error) {
 	if _, err := setValueAt(doc, path, v); err != nil {
@@ -1107,7 +1107,7 @@ func setPath(doc *value.Document, path []string, v value.Value) (bool, error) {
 // setValueAt sets v at path within container (a *Document or Array), returning the possibly-replaced
 // container so an Array parent can write back the new slice. Numeric segments index into arrays that
 // already exist; freshly created levels are always documents (so a numeric segment under a new level
-// becomes a field name), matching pathsupport::createPathAt.
+// becomes a field name), matching MongoDB 8.0.
 func setValueAt(container value.Value, path []string, v value.Value) (value.Value, error) {
 	seg := path[0]
 	last := len(path) == 1
@@ -1168,7 +1168,7 @@ func setValueAt(container value.Value, path []string, v value.Value) (value.Valu
 }
 
 // buildChain wraps v in a chain of fresh documents for the (all-new) path — every level is a document,
-// so a numeric segment here is a literal field name (createPathAt creates objects, never arrays).
+// so a numeric segment here is a literal field name (MongoDB 8.0 creates objects, never arrays).
 func buildChain(path []string, v value.Value) value.Value {
 	cur := v
 	for i := len(path) - 1; i >= 0; i-- {
@@ -1180,7 +1180,7 @@ func buildChain(path []string, v value.Value) value.Value {
 }
 
 // padAndAppend grows arr with null elements up to idx, then sets v at idx (returning a new slice).
-// Backfilling more than maxArrayPadding elements is CannotBackfillArray (maybePadTo).
+// Backfilling more than maxArrayPadding elements is CannotBackfillArray.
 func padAndAppend(arr value.Array, idx int, v value.Value) (value.Array, error) {
 	if idx-len(arr) > maxArrayPadding {
 		return nil, mongoerr.Newf(mongoerr.CodeCannotBackfillArray,
@@ -1195,7 +1195,7 @@ func padAndAppend(arr value.Array, idx int, v value.Value) (value.Array, error) 
 }
 
 // unsetPath removes the leaf at the dotted path, returning whether the document changed. On a document
-// the field is removed; on an array element it is set to null (unset_node.cpp's special case — the
+// the field is removed; on an array element it is set to null (MongoDB 8.0's special case — the
 // array is not shortened, and the element existing makes it a normal modification). A path that does
 // not resolve to an existing leaf is a no-op.
 func unsetPath(doc *value.Document, path []string) bool {
@@ -1226,7 +1226,7 @@ func unsetPath(doc *value.Document, path []string) bool {
 // traversesArray reports whether resolving path[:len-1] descends through an array — i.e. whether any
 // ancestor container of the leaf is an array. The leaf value itself may be an array; only traversal
 // *through* an array is what $rename prohibits. A path whose parent chain is not fully present returns
-// false (no existing array was traversed; createPathAt would build documents).
+// false (no existing array was traversed; MongoDB 8.0 would build documents).
 func traversesArray(doc *value.Document, path []string) bool {
 	var cur value.Value = doc
 	for i := 0; i < len(path)-1; i++ {

@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Array expressions, grounded in expression.cpp r8.0.23: the accessors ($size/$arrayElemAt/$first/$last),
+// Array expressions, grounded in MongoDB 8.0: the accessors ($size/$arrayElemAt/$first/$last),
 // membership/concat ($concatArrays/$in/$anyElementTrue/$allElementsTrue), and the manipulation/search
 // ops ($reverseArray/$slice/$indexOfArray). These are the EXPRESSION forms — distinct from the $size
 // query operator and the $first/$last $group accumulators (separate nodes). Null/missing propagation and
@@ -74,7 +74,7 @@ func (e *arrayElemAtExpr) Eval(ctx *EvalCtx) (value.Value, error) {
 
 func (e *arrayElemAtExpr) Optimize() (Expr, error) { return optFold(e, e.args) }
 
-// arrayElemAt is mongod's shared accessor (expression.cpp arrayElemAt): a null/missing array OR index
+// arrayElemAt is mongod's shared accessor (MongoDB 8.0): a null/missing array OR index
 // yields null; a non-array array argument is 28689, a non-numeric index 28690, an index not exactly
 // representable as a 32-bit integer 28691; a negative index counts from the end; any out-of-range
 // index (positive too-large or negative-too-large) yields missing.

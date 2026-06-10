@@ -65,12 +65,12 @@ func TestAlwaysBooleanPredicates(t *testing.T) {
 // TestSampleRatePredicate pins the $sampleRate parse contract: the boundaries are deterministic (p==0
 // matches no document, p==1 every document), 0<p<1 parses as a probabilistic predicate, and out-of-range
 // / NaN / non-numeric arguments are BadValue at parse time. It is top-level only — inside a field operator
-// sub-document it is an unknown operator (BadValue), matching mongod's kUserSubDocument rejection code. The
+// sub-document it is an unknown operator (BadValue), matching MongoDB 8.0's sub-document rejection. The
 // probabilistic selection itself is non-deterministic, so it is verified against the oracle by the
 // EvidenceSampleRate contract differential (TestDiffSampleRateRapid / TestDiffSampleRateNotFolded).
 //
 // The sub-document rejection is BadValue on both backends (moncko: unknown path operator via parseSub;
-// mongod: unknown operator at a field sub-document, or the kUserSubDocument guard inside $elemMatch).
+// mongod: unknown operator at a field sub-document, or a rejected sub-document operator inside $elemMatch).
 func TestSampleRatePredicate(t *testing.T) {
 	doc := bson.D{{Key: "a", Value: int32(1)}}
 	if matchRawFilter(t, bson.D{{Key: "$sampleRate", Value: 0.0}}, doc) {

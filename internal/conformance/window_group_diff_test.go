@@ -212,7 +212,7 @@ func groupDecimalDoc(id int, n value.Value) bson.Raw {
 }
 
 // TestDiffGroupDecimalAccumulators pins the Decimal128 branch of AccumulatorSum/AccumulatorAvg using
-// MongoDB's own accumulator_test.cpp examples: pure decimal, decimal+int/long, and finite decimal+double.
+// MongoDB 8.0's own accumulator-test examples: pure decimal, decimal+int/long, and finite decimal+double.
 // Double-derived NaN payload/cohort behavior (explicit double NaN or ±Inf cancellation) remains under the
 // double→decimal byte boundary tracked in decimal-update-bytes.md, so these cases avoid NaN-producing
 // non-decimal totals.
@@ -512,7 +512,7 @@ func windowDecimalDoc(id int, n value.Value) bson.Raw {
 }
 
 // TestDiffWindowDecimalSumAvg pins Decimal128 $setWindowFields $sum/$avg over both non-removable
-// left-unbounded and removable bounded windows. Cases mirror window_function_sum/avg tests: finite
+// left-unbounded and removable bounded windows. Cases mirror MongoDB 8.0 $sum/$avg window tests: finite
 // decimal totals, Decimal128 NaN/±Inf, one-sided double ±Inf with a decimal in the window (which returns
 // Decimal128 infinities), and type narrowing after decimals leave a removable window. Double-derived NaN
 // payload bytes remain under the decimal-update-bytes deferral.
@@ -1457,7 +1457,7 @@ func genWindowAddToSetDoc(t *rapid.T, id, s int) bson.Raw {
 // value via groupSetProbe — mongod's $addToSet order is non-contractual). A unique sortBy key makes
 // the windows deterministic; a trailing $sort on _id orders the output. The corpus deliberately includes
 // missing inputs over bounded windows: the differential confirms whether the removable executor's
-// no-missing-filter (window_function_add_to_set.h) is observable in the serialized result.
+// no-missing-filter (MongoDB 8.0 $addToSet window function) is observable in the serialized result.
 func TestDiffWindowAddToSet(t *testing.T) {
 	b := dialBackends(t)
 	coll := freshColl()
@@ -2556,7 +2556,7 @@ func TestDiffGroupTopBottomRapid(t *testing.T) {
 }
 
 // --- $stdDevPop/$stdDevSamp differential. mongod accumulates via Welford's online algorithm
-// (accumulator_std_dev.cpp / sbe aggStdDevImpl — identical operations, same order), which moncko
+// (MongoDB 8.0, classic and SBE — identical operations, same order), which moncko
 // replicates operation-for-operation, so m2 and sqrt(m2/adjusted) are BYTE-IDENTICAL (the result is
 // compared exactly, bsoncompare.Logical() — empirically the SBE path does not block-parallelize the
 // Welford here, so there is no ULP divergence). $stdDevPop of an empty group and $stdDevSamp of <2 values

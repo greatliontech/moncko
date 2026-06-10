@@ -5,9 +5,9 @@ $geoNear / sortKey / recordId) and the remaining SBE-vs-classic unavailable-meta
 
 ## What $meta is
 
-`{$meta: "<type>"}` (ExpressionMeta, expression.cpp) reads a per-document metadata field that pipeline
+`{$meta: "<type>"}` reads a per-document metadata field that pipeline
 stages or query execution attach to a document — it has no operand of its own, only a string naming one
-of 16 metadata types (document_metadata_fields.cpp `kMetaNameToMetaType`). Each evaluates
+of 16 metadata types defined by MongoDB 8.0. Each evaluates
 `root.metadata().get<type>()`, returning the value if the metadata is present or **missing** if not.
 
 ## Implemented matchable subset

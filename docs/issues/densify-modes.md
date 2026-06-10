@@ -4,11 +4,11 @@ Lands: when decimal densify arithmetic can match mongod's Intel-BID rounding (ri
 
 ## Context
 
-`internal/command/densify.go` implements `$densify` (document_source_densify.cpp) as a faithful materialized
-port of mongod's `$_internalDensify` streaming state machine (`stage` sorts the input by the desugar's sort
-pattern, walks it maintaining a per-partition last-value table, runs `checkFirstDocAgainstRangeStart` /
-`handleNeedGen` per document, then `handleSourceExhausted`). Because the table-advancement — not an explicit
-coincidence check — is what suppresses a generated point at an on-step real, the port reproduces mongod's
+`internal/command/densify.go` implements `$densify` as a faithful materialized
+port of MongoDB 8.0's `$densify` streaming state machine (`stage` sorts the input by the desugar's sort
+pattern, walks it maintaining a per-partition last-value table, checks the first document against the range
+start and generates points per document, then handles source exhaustion). Because the table-advancement — not an explicit
+coincidence check — is what suppresses a generated point at an on-step real, the port reproduces MongoDB 8.0's
 data-dependent anchor chain and its quirks (e.g. the partitioned-`full` duplicate) byte-for-byte.
 
 **Done** (differentially verified by `TestDiffDensify` against mongo:8.0.23 at rapid @2000): every bounds mode
@@ -21,8 +21,8 @@ Location and IDL error code (5733401/6586400/5733403/5733402/5733409/5733406/587
 ## Deferred (loud-fail CommandNotSupported 115)
 
 - **NumberDecimal grids** — a decimal step, decimal explicit bounds, or a decimal `partition`/`full` grid
-  anchor. The grid increment is `value.AddNumeric` (ericlagergren), which is a ULP off mongod's Intel-BID
-  `ExpressionAdd` for decimal128 (the same gap tracked in `decimal-math-ops.md`), so a decimal grid would
+  anchor. The grid increment is `value.AddNumeric` (ericlagergren), which is a ULP off MongoDB 8.0's Intel-BID
+  decimal128 `$add` (the same gap tracked in `decimal-math-ops.md`), so a decimal grid would
   diverge. A decimal value merely passing THROUGH an integer/double grid (explicit bounds) is fine — it is
   not a grid anchor. Lands when the decimal arithmetic backend matches Intel-BID rounding (decimal-math-ops.md).
 
