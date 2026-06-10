@@ -484,6 +484,18 @@ func regionFamilies() []regionFamilySpec {
 				{label: "any type", atom: "$toHashedIndexKey", region: "any type", ops: []string{"$toHashedIndexKey"}},
 			},
 		},
+		{
+			// $sum/$avg/$min/$max/$stdDevPop/$stdDevSamp as aggregation expressions (ExpressionFromAccumulator):
+			// the kernel skips non-numeric/nullish input and returns a number or null, NEVER an error — a single
+			// byteExact "any value" total region. The multi-argument / arg-shape space is a regions-⊥-agreement
+			// run (TestDiffAccumExprAgreement). The coverage gen is genAnyTypeOperand (the Domain is every kind).
+			name:     "accumExpr",
+			parts:    catalogue.AccumExprPartitions(),
+			coverage: genAnyTypeOperand,
+			runs: []regionRunMeta{
+				{label: "any value", atom: "$sum", region: "any value", ops: accumExprOps},
+			},
+		},
 	}
 }
 

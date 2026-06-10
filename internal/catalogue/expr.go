@@ -154,6 +154,10 @@ func exprDecls() []surface.AtomDecl {
 	}
 	decls = append(decls, exprAtom("$rand", surface.Row(surface.EvidenceExprRand, surface.Atom{Name: "$rand"}, "argument")))
 
+	for _, name := range accumExprAtoms {
+		decls = append(decls, exprAtom(name, AccumExprPartitions()[name].Rows(surface.Atom{Name: name})...))
+	}
+
 	for _, name := range unimplementedExprNames {
 		op := "$" + name
 		decls = append(decls, exprAtom(op, unimplementedGuarantees(op)...))
@@ -348,6 +352,37 @@ func TypeOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(typeOpAtoms))
 	for _, n := range typeOpAtoms {
 		m[n] = typeOpPartition()
+	}
+	return m
+}
+
+// accumExprAtoms are the accumulators mongod also exposes as aggregation expressions (ExpressionFromAccumulator,
+// expression.h): $sum/$avg/$min/$max/$stdDevPop/$stdDevSamp. The expression form folds the shared internal/
+// accumulator kernel over the elements of a single array operand, a single scalar operand, or the argument list
+// (the $group form's process/getValue, reused). The $firstN/$lastN/$minN/$maxN (no kernel) and $median/
+// $percentile (t-digest) accumulators remain loud-unimplemented as expressions.
+var accumExprAtoms = []string{"$sum", "$avg", "$min", "$max", "$stdDevPop", "$stdDevSamp"}
+
+// accumExprPartition is the input-space partition for an accumulator expression — a single byteExact "any value"
+// total region (the genuinely-total single-region shape, like $type/$getField). Derisked from internal/expr/
+// accumulator_expr.go + internal/accumulator: the kernel SKIPS non-numeric/nullish input (never errors) and
+// getValue returns a number or null, so for ANY operand the expression yields a byteExact-comparable success (a
+// number, or null when there is no numeric datum), NEVER an error and with NO distinct null-propagation outcome —
+// null folds into success (the regex precedent). $min/$max return the operand value verbatim (byteExact, not a
+// server-reconstructed document). The multi-argument / arg-shape space is a regions-⊥-agreement run
+// (TestDiffAccumExprAgreement).
+func accumExprPartition() surface.Partition {
+	return surface.Partition{Regions: []surface.Region{
+		exprParityRegion("any value", anyTypeKinds, surface.CompareByteExact),
+	}}
+}
+
+// AccumExprPartitions maps each accumulator-expression atom to its single total partition — the spine source
+// exprDecls derives rows from and internal/mongotest reads to drive TestDiffRegions (docs/design/surface.md §3.1).
+func AccumExprPartitions() map[string]surface.Partition {
+	m := make(map[string]surface.Partition, len(accumExprAtoms))
+	for _, n := range accumExprAtoms {
+		m[n] = accumExprPartition()
 	}
 	return m
 }
@@ -1262,15 +1297,14 @@ func exprRowsWithArity(atom string, rows []surface.Guarantee) []surface.Guarante
 
 func unimplementedGuarantees(name string) []surface.Guarantee {
 	switch name {
-	case "$sum":
-		return []surface.Guarantee{failLoudAt(name, "accumulator expression spelling", surface.PlacementParseTime, "")}
 	case "$function":
 		return []surface.Guarantee{failLoudAt(name, "javascript runtime", surface.PlacementParseTime, "")}
-	case "$avg", "$min", "$max", "$stdDevPop", "$stdDevSamp", "$median", "$percentile",
-		"$firstN", "$lastN", "$maxN", "$minN":
-		// Accumulators mongod also accepts as aggregation expressions; moncko recognizes the name but binds
-		// no expression parser, so it loud-fails (Unimplemented) while the oracle computes a value — the
-		// EvidenceFailLoud oracle-OK/moncko-unsupported contract (docs/design/surface.md §3.1, §6).
+	case "$median", "$percentile", "$firstN", "$lastN", "$maxN", "$minN":
+		// Accumulators mongod also accepts as aggregation expressions but moncko does not yet implement: the N
+		// operators ($firstN/$lastN/$maxN/$minN) have no kernel, and $median/$percentile use a t-digest. moncko
+		// recognizes the name but binds no expression parser, so it loud-fails (Unimplemented) while the oracle
+		// computes a value — the EvidenceFailLoud oracle-OK/moncko-unsupported contract (surface.md §3.1, §6).
+		// ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp ARE bound — see accumExprAtoms / AccumExprPartitions.)
 		return []surface.Guarantee{failLoudAt(name, "accumulator expression spelling", surface.PlacementParseTime, "")}
 	case "$dateFromString":
 		return []surface.Guarantee{failLoudAt(name, "free-form string parse", surface.PlacementParseTime, "docs/issues/datefromstring.md")}
@@ -1301,18 +1335,12 @@ var unimplementedExprNames = []string{
 	"_internalJsEmit",
 	"_internalKeyStringValue",
 	"_internalSortKey",
-	"avg",
 	"dateFromString",
 	"firstN",
 	"function",
 	"lastN",
-	"max",
 	"maxN",
 	"median",
-	"min",
 	"minN",
 	"percentile",
-	"stdDevPop",
-	"stdDevSamp",
-	"sum",
 }

@@ -20,15 +20,25 @@ type Accumulator interface {
 	Result() value.Value
 }
 
-// Sum / Avg / Min / Max / StdDevPop / StdDevSamp construct the six accumulators mongod also exposes as
+// Sum / Avg / Min / Max / StdDevPop / StdDevSamp construct the accumulators mongod also exposes as
 // aggregation expressions. The math is identical to the $group form — the expression form is only a
-// different way of feeding values in.
+// different way of feeding values in — EXCEPT min/max tie-breaking: $group runs mongod's SBE engine,
+// which keeps the LAST of several value-equal inputs (Min/Max), while ExpressionFromAccumulator runs the
+// classic engine, which keeps the FIRST (MinExpr/MaxExpr). The choice is invisible unless value-equal
+// inputs differ in bytes (0.0 vs -0.0, a Decimal128 cohort, or a cross-type Int32(5)/Double(5.0) tie).
 func Sum() Accumulator        { return &sumAcc{} }
 func Avg() Accumulator        { return &avgAcc{} }
 func Min() Accumulator        { return &minMaxAcc{sense: 1} }
 func Max() Accumulator        { return &minMaxAcc{sense: -1} }
 func StdDevPop() Accumulator  { return &stdDevAcc{} }
 func StdDevSamp() Accumulator { return &stdDevAcc{samp: true} }
+
+// MinExpr / MaxExpr are the classic-engine min/max for ExpressionFromAccumulator: on a value-tie they keep
+// the FIRST input (mongod's AccumulatorMinMax::processInternal updates only when cmp > 0), so a left-to-
+// right fold returns the same value-equal input mongod's classic engine does — byteExact, not the SBE
+// $group form's keep-last.
+func MinExpr() Accumulator { return &minMaxAcc{sense: 1, keepFirst: true} }
+func MaxExpr() Accumulator { return &minMaxAcc{sense: -1, keepFirst: true} }
 
 // sumAcc sums the numeric inputs (non-numeric ignored); an empty sum is Int32(0). The non-decimal total
 // uses mongo's DoubleDoubleSummation (value.SumNonDecimalDD) so int/long/double sums are byte-exact with
@@ -79,24 +89,30 @@ func (a *avgAcc) Result() value.Value {
 	return value.Double(dd.GetDouble() / float64(a.count))
 }
 
-// minMaxAcc keeps the canonical min (sense=1) or max (sense=-1) of the non-nullish inputs; an empty
-// group (no non-nullish value) is null. Among value-EQUAL inputs of different numeric type (e.g.
-// Int32(0) and Double(0.0), which value.Compare ranks equal), the LAST one seen is kept — mongod's
-// observed accumulator behaviour: a tie replaces the running value (verified differentially; the
-// distinction is invisible for same-type ties and is otherwise non-contractual).
+// minMaxAcc keeps the canonical min (sense=1) or max (sense=-1) of the non-nullish inputs; an empty group
+// (no non-nullish value) is null. Among value-EQUAL inputs that differ in bytes (0.0 vs -0.0, a Decimal128
+// cohort, or a cross-type Int32(0)/Double(0.0) tie), which one is kept depends on the engine: keepFirst=false
+// keeps the LAST (mongod's SBE $group accumulator, verified differentially) and keepFirst=true keeps the FIRST
+// (mongod's classic ExpressionFromAccumulator, accumulator_min_max.cpp processInternal swaps only on cmp > 0).
 type minMaxAcc struct {
-	sense int
-	best  value.Value
-	have  bool
+	sense     int
+	keepFirst bool // expression form (classic engine) keeps the FIRST tie-winner; $group (SBE) keeps the LAST
+	best      value.Value
+	have      bool
 }
 
 func (a *minMaxAcc) Add(v value.Value) error {
 	if nullish(v) {
 		return nil
 	}
-	if !a.have || value.Compare(a.best, v)*a.sense >= 0 {
+	if !a.have {
+		a.best, a.have = v, true
+		return nil
+	}
+	// c > 0: v is strictly better (smaller for min, larger for max) — always swap. c == 0: a value-tie —
+	// keep-last swaps to v, keep-first leaves the earlier input in place.
+	if c := value.Compare(a.best, v) * a.sense; c > 0 || (c == 0 && !a.keepFirst) {
 		a.best = v
-		a.have = true
 	}
 	return nil
 }
@@ -110,10 +126,12 @@ func (a *minMaxAcc) Result() value.Value {
 // stdDevAcc computes the population (StdDevPop) or sample (StdDevSamp) standard deviation of the numeric
 // inputs (non-numeric ignored), via Welford's online algorithm exactly as mongod does
 // (accumulator_std_dev.cpp / sbe/vm/arith.cpp aggStdDevImpl — the two engines do the identical
-// operations in the same order). Inputs are evaluated as float64 (numToFloat). The result is
-// sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an empty group (pop) or
-// fewer than two values (samp) is null. Because the accumulation operations and order match mongod, the
-// differential compares the result exactly.
+// operations in the same order). Each numeric input is taken as a float64 via value.CoerceToDouble —
+// mongod's input.coerceToDouble(), so a Decimal128 input contributes its correctly-rounded double value
+// (CoerceToDouble routes a decimal through big.Rat → nearest float64, matching Intel bid128_to_binary64),
+// not 0. The result is sqrt(m2/adjustedCount), with adjustedCount = count (pop) or count-1 (samp); an
+// empty group (pop) or fewer than two values (samp) is null. Because the accumulation operations and
+// order match mongod, the differential compares the result exactly.
 type stdDevAcc struct {
 	samp  bool
 	count int64
@@ -125,7 +143,7 @@ func (a *stdDevAcc) Add(v value.Value) error {
 	if !value.IsNumeric(v) {
 		return nil // non-numeric values do not affect the standard deviation
 	}
-	val := numToFloat(v)
+	val := value.CoerceToDouble(v)
 	a.count++
 	delta := val - a.mean
 	a.mean += delta / float64(a.count)
@@ -153,22 +171,6 @@ func anyDecimal(nums []value.Value) bool {
 		}
 	}
 	return false
-}
-
-// numToFloat reads an int/long/double as a float64 (any other type, including a decimal, is 0) — the
-// stddev kernel's input conversion. (group.go keeps its own copy for the percentile/N-accumulator paths,
-// matching the existing per-package duplication of this trivial helper.)
-func numToFloat(v value.Value) float64 {
-	switch x := v.(type) {
-	case value.Int32:
-		return float64(x)
-	case value.Int64:
-		return float64(x)
-	case value.Double:
-		return float64(x)
-	default:
-		return 0
-	}
 }
 
 // nullish reports whether a value is null/missing/undefined — the values min/max skip. (Duplicated as in

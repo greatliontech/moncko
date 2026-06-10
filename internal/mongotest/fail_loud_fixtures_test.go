@@ -185,9 +185,6 @@ var failLoudOperatorStageFixtures = []failLoudCommandFixture{
 	{name: "query-geoWithin", cmd: func(coll string) bson.D {
 		return bD(bE("find", coll), bE("filter", bD(bE("loc", bD(bE("$geoWithin", bD(bE("$center", bson.A{bson.A{float64(0), float64(0)}, float64(10)}))))))))
 	}, evidence: []surfaceRef{{surface.FamilyQueryPath, "$geoWithin", "geo query"}}},
-	{name: "expression-accumulator-sum", cmd: func(coll string) bson.D {
-		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", bD(bE("$sum", bson.A{int32(1), int32(2)}))))))}), bE("cursor", bD()))
-	}, evidence: []surfaceRef{{surface.FamilyExpr, "$sum", "accumulator expression spelling"}}},
 	{name: "expression-function", cmd: func(coll string) bson.D {
 		fn := bD(bE("body", bson.JavaScript("function() { return 1; }")), bE("args", bson.A{}), bE("lang", "js"))
 		return bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("_id", int32(0)), bE("x", bD(bE("$function", fn))))))}), bE("cursor", bD()))
@@ -205,12 +202,9 @@ func failLoudExprCmd(expr bson.D) func(string) bson.D {
 // failLoudUnimplementedExprFixtures attribute the recognized-but-unimplemented expr operators that mongod
 // ALSO accepts as aggregation expressions (so the oracle computes a value while moncko loud-fails) — the
 // EvidenceFailLoud oracle-OK/moncko-unsupported contract. Constant args keep the oracle on the success path.
+// ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp ARE implemented as expressions — see the accumExpr region runs;
+// only the N operators and $median/$percentile remain loud here.)
 var failLoudUnimplementedExprFixtures = []failLoudCommandFixture{
-	{name: "expr-avg", cmd: failLoudExprCmd(bD(bE("$avg", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$avg", "accumulator expression spelling"}}},
-	{name: "expr-min", cmd: failLoudExprCmd(bD(bE("$min", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$min", "accumulator expression spelling"}}},
-	{name: "expr-max", cmd: failLoudExprCmd(bD(bE("$max", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$max", "accumulator expression spelling"}}},
-	{name: "expr-stdDevPop", cmd: failLoudExprCmd(bD(bE("$stdDevPop", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$stdDevPop", "accumulator expression spelling"}}},
-	{name: "expr-stdDevSamp", cmd: failLoudExprCmd(bD(bE("$stdDevSamp", bson.A{int32(1), int32(2), int32(3)}))), evidence: []surfaceRef{{surface.FamilyExpr, "$stdDevSamp", "accumulator expression spelling"}}},
 	{name: "expr-median", cmd: failLoudExprCmd(bD(bE("$median", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$median", "accumulator expression spelling"}}},
 	{name: "expr-percentile", cmd: failLoudExprCmd(bD(bE("$percentile", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("p", bson.A{0.5}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$percentile", "accumulator expression spelling"}}},
 	{name: "expr-firstN", cmd: failLoudExprCmd(bD(bE("$firstN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$firstN", "accumulator expression spelling"}}},

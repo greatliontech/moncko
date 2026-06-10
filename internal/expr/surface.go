@@ -4,6 +4,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/greatliontech/moncko/internal/accumulator"
 	"github.com/greatliontech/moncko/internal/catalogue"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/surface"
@@ -46,6 +47,14 @@ func exprParsers() map[string]exprParser {
 		"$literal": func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseLiteral(rv) },
 		"$const":   func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseLiteral(rv) },
 		"$meta":    func(rv bson.RawValue, _ *parseCtx) (Expr, error) { return parseMeta(rv) },
+		// Accumulators mongod also exposes as aggregation expressions (ExpressionFromAccumulator) — reusing the
+		// shared internal/accumulator kernels the $group stage drives.
+		"$sum":        parseAccumExpr(accumulator.Sum),
+		"$avg":        parseAccumExpr(accumulator.Avg),
+		"$min":        parseAccumExpr(accumulator.MinExpr),
+		"$max":        parseAccumExpr(accumulator.MaxExpr),
+		"$stdDevPop":  parseAccumExpr(accumulator.StdDevPop),
+		"$stdDevSamp": parseAccumExpr(accumulator.StdDevSamp),
 		"$add": func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 			return parseVariadicArith(rv, pc, func(a []Expr) Expr { return &addExpr{args: a} })
 		},
