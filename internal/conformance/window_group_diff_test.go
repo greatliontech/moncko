@@ -22,7 +22,12 @@ func genGroupDoc(t *rapid.T, id int, decimalMode bool) bson.Raw {
 	d := value.NewDocument()
 	d.Set("_id", value.Int32(int32(id)))
 	d.Set("g", value.Int32(int32(rapid.IntRange(0, 3).Draw(t, "g"))))
-	if rapid.IntRange(0, 3).Draw(t, "npresent") != 0 { // ~1/4 missing
+	switch rapid.IntRange(0, 4).Draw(t, "npresent") { // ~1/5 missing, ~1/5 explicit null, else numeric
+	case 0:
+		// n missing — when the group keys on $n, a missing key coerces to {_id: null}
+	case 1:
+		d.Set("n", value.Null{}) // explicit null — must share the {_id: null} group with missing n
+	default:
 		d.Set("n", genGroupSumInput(t, decimalMode))
 	}
 	if rapid.IntRange(0, 9).Draw(t, "vpresent") != 0 {
@@ -153,9 +158,15 @@ func genGroupSpec(t *rapid.T) any {
 		}).Draw(t, "gbad")
 	}
 	spec := bson.D{}
-	switch rapid.IntRange(0, 2).Draw(t, "idkind") {
+	switch rapid.IntRange(0, 4).Draw(t, "idkind") {
 	case 1:
 		spec = append(spec, bE("_id", nil)) // single group
+	case 2:
+		spec = append(spec, bE("_id", "$n")) // key a sometimes-missing/null field: missing coerces to {_id: null}
+	case 3:
+		// a compound key with a sometimes-missing sub-field — a missing sub-field is OMITTED from the
+		// _id sub-document (object-expression semantics), distinct from the top-level missing-key→null rule.
+		spec = append(spec, bE("_id", bD(bE("a", "$g"), bE("b", "$n"))))
 	default:
 		spec = append(spec, bE("_id", "$g"))
 	}

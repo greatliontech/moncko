@@ -575,6 +575,10 @@ func (g *groupExec) stage(docs []bson.Raw) ([]bson.Raw, error) {
 		if err != nil {
 			return nil, err
 		}
+		if value.IsMissing(key) {
+			key = value.Null{} // a $group _id is null, never absent: a missing group key coerces to null
+			// (MongoDB 8.0), so missing-key documents share the single {_id: null} group with explicit nulls.
+		}
 		var gr *group
 		for _, e := range groups {
 			if value.Compare(e.key, key) == 0 {
