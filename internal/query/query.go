@@ -62,6 +62,25 @@ func parseInScopeMode(filter bson.Raw, vars *expr.Vars, sbeExpr bool) (MatchExpr
 
 func matchAll() MatchExpr { return &logical{kind: kindAnd} }
 
+// constMatch is a constant predicate node — mongod's AlwaysTrue/AlwaysFalseMatchExpression. $alwaysTrue
+// (result true) matches every document, $alwaysFalse (result false) none. Bound by alwaysBoolParser.
+type constMatch struct{ result bool }
+
+func (c *constMatch) Matches(*value.Document, *posRecorder) (bool, error) { return c.result, nil }
+func (c *constMatch) isMatchExpr()                                        {}
+
+// isIntegerOne reports whether rv is a numeric value exactly equal to the integer 1 — the sole accepted
+// argument to $alwaysTrue/$alwaysFalse (mongod parseAlwaysBoolean: parseIntegerElementToLong, then reject
+// != 1). A numeric equal to 1 is necessarily integral and in range, so a cross-type value compare is the
+// faithful collapse: NaN, 1.5, 2, an out-of-range double, and any non-numeric all reject.
+func isIntegerOne(rv bson.RawValue) bool {
+	v, err := decodeVal(rv)
+	if err != nil || !v.Type().IsNumeric() {
+		return false
+	}
+	return value.Compare(v, value.Int32(1)) == 0
+}
+
 func leaf(path string) pathLeaf {
 	return pathLeaf{path: strings.Split(path, "."), leafTraverse: true}
 }

@@ -1,7 +1,7 @@
 # $sampleRate not implemented (probabilistic match predicate)
 
-Lands: when $sampleRate is bound (desugaring to $alwaysFalse / $alwaysTrue / $expr+$rand) — rides
-constant-match-predicates.md
+Lands: when $sampleRate is bound (desugaring to $alwaysFalse / $alwaysTrue / $expr+$rand) — rides the
+landed $alwaysTrue/$alwaysFalse constant predicates (internal/query, alwaysBoolParser)
 
 ## The gap
 
@@ -18,8 +18,8 @@ constant-match-predicates.md
 
 ## Why unblocked (but non-deterministic)
 
-No hard blocker. The boundary cases (`0.0`/`1.0`) are deterministic constant predicates (rides
-constant-match-predicates.md). The `0 < p < 1` case is per-document RNG — moncko already models `$rand`'s
+No hard blocker. The boundary cases (`0.0`/`1.0`) are deterministic constant predicates (the landed
+$alwaysTrue/$alwaysFalse in internal/query). The `0 < p < 1` case is per-document RNG — moncko already models `$rand`'s
 non-determinism with a dedicated evidence runner (NOT a value compare; see how `$rand` is handled in
 `internal/expr` / the rand evidence in `internal/mongotest`), so the differential approach already exists.
 

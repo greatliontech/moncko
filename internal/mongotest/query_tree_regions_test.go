@@ -25,8 +25,9 @@ var genFilterOps = []string{
 	"$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$exists", "$type", "$size", "$mod",
 	"$all", "$elemMatch", "$not", "$regex", "$options",
 	"$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear",
-	// pathless (genFilter logical clauses + $expr; $comment via genTopFilter)
-	"$and", "$or", "$nor", "$expr", "$comment",
+	// pathless (genFilter logical clauses + $expr + $alwaysTrue/$alwaysFalse via genAlwaysBool;
+	// $comment via genTopFilter)
+	"$and", "$or", "$nor", "$expr", "$comment", "$alwaysTrue", "$alwaysFalse",
 }
 
 func addQueryTreeRegionEvidence(m map[string][]string) {

@@ -83,5 +83,21 @@ func pathlessOpParsers() map[string]pathlessParser {
 			}
 			return &exprMatch{e: e, vars: vars, sbeExpr: sbeExpr}, nil
 		},
+		"$alwaysTrue":  alwaysBoolParser("$alwaysTrue", true),
+		"$alwaysFalse": alwaysBoolParser("$alwaysFalse", false),
+	}
+}
+
+// alwaysBoolParser binds $alwaysTrue/$alwaysFalse — constant predicates ($alwaysTrue matches every
+// document, $alwaysFalse none; mongod's AlwaysTrue/AlwaysFalseMatchExpression). The argument must be a
+// numeric equal to 1, else FailedToParse (isIntegerOne). mongod's parseAlwaysBoolean carries no
+// kUserSubDocument restriction, so binding it here makes it valid wherever a pathless operator is
+// dispatched (top level and inside $and/$or/$nor), matching mongod.
+func alwaysBoolParser(name string, result bool) pathlessParser {
+	return func(rv bson.RawValue, _ *expr.Vars, _ bool) (MatchExpr, error) {
+		if !isIntegerOne(rv) {
+			return nil, mongoerr.Newf(mongoerr.CodeFailedToParse, "%s must be an integer value of 1", name)
+		}
+		return &constMatch{result: result}, nil
 	}
 }

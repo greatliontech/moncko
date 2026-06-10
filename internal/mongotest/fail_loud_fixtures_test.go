@@ -277,8 +277,6 @@ var failLoudQuerySeedFixtures = []failLoudCommandFixture{
 	flQueryPath("$_internalSchemaObjectMatch", "f", "internal operator", bD()),
 	flQueryPath("$_internalSchemaType", "f", "internal operator", int32(2)),
 	flQueryPath("$_internalSchemaUniqueItems", "f", "internal operator", true),
-	flQueryPathless("$alwaysFalse", "constant predicate", int32(1)),
-	flQueryPathless("$alwaysTrue", "constant predicate", int32(1)),
 	flQueryPathless("$sampleRate", "sample rate", 0.5),
 	flQueryPathless("$db", "dbref operator", "x"),
 	flQueryPathless("$id", "dbref operator", int32(1)),

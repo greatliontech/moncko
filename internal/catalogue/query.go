@@ -51,9 +51,9 @@ var queryPathTreeAtoms = []string{
 }
 
 // queryPathlessTreeAtoms are the implemented top-level operators ({$op: …}) — the logical combinators
-// ($and/$or/$nor), the metadata no-op ($comment → matchAll), and the expression bridge ($expr) — likewise
-// matcher-tree-covered.
-var queryPathlessTreeAtoms = []string{"$and", "$or", "$nor", "$comment", "$expr"}
+// ($and/$or/$nor), the metadata no-op ($comment → matchAll), the expression bridge ($expr), and the
+// constant predicates ($alwaysTrue/$alwaysFalse) — likewise matcher-tree-covered.
+var queryPathlessTreeAtoms = []string{"$and", "$or", "$nor", "$comment", "$expr", "$alwaysTrue", "$alwaysFalse"}
 
 // QueryPathTreeAtoms / QueryPathlessTreeAtoms are the spine source of the matcher-tree-covered query
 // operators, read by mongotest to bind their evidence to the matcher-tree differential and to pin
@@ -104,7 +104,7 @@ var pathOpDecls = func() []surface.AtomDecl {
 }()
 
 var pathlessOpDecls = func() []surface.AtomDecl {
-	decls := make([]surface.AtomDecl, 0, len(queryPathlessTreeAtoms)+17)
+	decls := make([]surface.AtomDecl, 0, len(queryPathlessTreeAtoms)+15)
 	// Implemented (internal/query binds a parser) → matcher-tree row.
 	for _, name := range queryPathlessTreeAtoms {
 		decls = append(decls, queryAtom(name, queryTreeRow(name)))
@@ -114,8 +114,6 @@ var pathlessOpDecls = func() []surface.AtomDecl {
 	// mongod rejects (code 10065), carries bothReject. $text needs a text index the fixture creates
 	// oracle-side; the rest run by collection scan.
 	return append(decls,
-		queryAtom("$alwaysFalse", failLoud("$alwaysFalse", "constant predicate")),
-		queryAtom("$alwaysTrue", failLoud("$alwaysTrue", "constant predicate")),
 		queryAtom("$sampleRate", failLoud("$sampleRate", "sample rate")),
 		queryAtom("$where", failLoud("$where", "javascript runtime")),
 		queryAtom("$text", failLoud("$text", "text search")),

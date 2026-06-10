@@ -193,8 +193,30 @@ func genFieldPredicate(t *rapid.T) any {
 	}
 }
 
+// genAlwaysBool draws a constant predicate {$alwaysTrue|$alwaysFalse: arg}: mostly the sole valid
+// argument 1 ($alwaysTrue matches all, $alwaysFalse none), occasionally an invalid argument (0, 2, a
+// non-integral double, a non-numeric) so the differential checks the FailedToParse error-code parity by
+// agreement too. Emitted at any depth, so its acceptance nested inside $and/$or/$nor is exercised.
+func genAlwaysBool(t *rapid.T) bson.D {
+	op := rapid.SampledFrom([]string{"$alwaysTrue", "$alwaysFalse"}).Draw(t, "alwaysop")
+	var arg any
+	switch rapid.IntRange(0, 6).Draw(t, "alwaysarg") {
+	case 0:
+		arg = int32(0) // valid integer, != 1 → FailedToParse
+	case 1:
+		arg = int32(2)
+	case 2:
+		arg = 1.5 // non-integral double → FailedToParse
+	case 3:
+		arg = "x" // non-numeric → FailedToParse
+	default:
+		arg = int32(1) // the sole valid argument
+	}
+	return bD(bE(op, arg))
+}
+
 // genFilter generates a match filter over the corpus fields (a/b/c/a.x), spanning logical operators,
-// $expr, and the field predicates. vars depth bounds the nesting.
+// $expr, the constant predicates, and the field predicates. vars depth bounds the nesting.
 func genFilter(t *rapid.T, depth int) bson.D {
 	if depth > 0 && rapid.IntRange(0, 3).Draw(t, "logical") == 0 {
 		op := rapid.SampledFrom([]string{"$and", "$or", "$nor"}).Draw(t, "logop")
@@ -205,6 +227,9 @@ func genFilter(t *rapid.T, depth int) bson.D {
 	}
 	if rapid.IntRange(0, 6).Draw(t, "exprclause") == 0 {
 		return bD(bE("$expr", genExpr(t, 2, nil)))
+	}
+	if rapid.IntRange(0, 7).Draw(t, "alwaysbool") == 0 {
+		return genAlwaysBool(t)
 	}
 	field := rapid.SampledFrom([]string{"a", "b", "c", "a.x"}).Draw(t, "field")
 	return bD(bE(field, genFieldPredicate(t)))
