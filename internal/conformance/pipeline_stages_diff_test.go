@@ -197,13 +197,21 @@ func TestDiffFacetRapid(t *testing.T) {
 // from/as, only-one-of-local/foreign, unknown arg, non-string from). ---
 
 func genLookupKeyField(t *rapid.T, d bson.D, field, tag string) bson.D {
-	switch rapid.IntRange(0, 4).Draw(t, "lk"+tag) {
+	switch rapid.IntRange(0, 7).Draw(t, "lk"+tag) {
 	case 0:
 		// field absent (missing → joins on null)
 	case 1:
 		d = append(d, bE(field, nil)) // null
 	case 2:
 		d = append(d, bE(field, bson.A{int32(rapid.IntRange(0, 4).Draw(t, "lka"+tag)), int32(rapid.IntRange(0, 4).Draw(t, "lkb"+tag))}))
+	case 3:
+		d = append(d, bE(field, rapid.SampledFrom([]string{"0", "1", "2", "3", "4"}).Draw(t, "lks"+tag))) // digit string a regex could pattern-match
+	case 4:
+		d = append(d, bE(field, bson.Regex{Pattern: "^[0-4]$", Options: ""})) // single regex — a join must match it by equality (regex==regex), not pattern
+	case 5:
+		// array with a regex + an int: the multi-value join must match the regex by EQUALITY, never
+		// pattern-match a string foreign value ($or-of-$eq, not $in).
+		d = append(d, bE(field, bson.A{bson.Regex{Pattern: "^[0-4]$", Options: ""}, int32(rapid.IntRange(0, 4).Draw(t, "lkr"+tag))}))
 	default:
 		d = append(d, bE(field, int32(rapid.IntRange(0, 4).Draw(t, "lkv"+tag))))
 	}

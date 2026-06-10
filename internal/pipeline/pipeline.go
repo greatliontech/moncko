@@ -1294,18 +1294,28 @@ func visitLookupPath(v value.Value, path []string, out *[]value.Value) {
 	}
 }
 
-// lookupJoinMatcher builds the per-input-document equi-join matcher mongod constructs in
-// createMatchStageJoinObj: {foreignField: {$eq: v}} for a single local value, else {foreignField:
-// {$in: [v, …]}} (the $in array semantics give the "matches any element" behaviour for arrays).
+// lookupJoinMatcher builds the per-input-document equi-join matcher MongoDB 8.0 constructs: a single
+// local value → {foreignField: {$eq: v}}; multiple → an $or of equalities, {$or: [{foreignField:{$eq:v}}…]}
+// (MongoDB's buildEqualityOrQuery), NOT {$in: [...]}. The distinction is load-bearing for a regex local
+// value: $eq matches a foreign value only by equality (a regex matches another regex), whereas $in would
+// pattern-match it against strings. The caller guarantees len(local) >= 1 (a missing localField → [null]).
 func lookupJoinMatcher(foreignField string, local []value.Value) (query.MatchExpr, error) {
-	inner := value.NewDocument()
-	if len(local) == 1 {
-		inner.Set("$eq", local[0])
-	} else {
-		inner.Set("$in", value.Array(local))
-	}
 	q := value.NewDocument()
-	q.Set(foreignField, inner)
+	if len(local) == 1 {
+		inner := value.NewDocument()
+		inner.Set("$eq", local[0])
+		q.Set(foreignField, inner)
+	} else {
+		clauses := make(value.Array, 0, len(local))
+		for _, v := range local {
+			eq := value.NewDocument()
+			eq.Set("$eq", v)
+			clause := value.NewDocument()
+			clause.Set(foreignField, eq)
+			clauses = append(clauses, clause)
+		}
+		q.Set("$or", clauses)
+	}
 	raw, err := q.ToRaw()
 	if err != nil {
 		return nil, mongoerr.Internal("encode lookup join: " + err.Error())
