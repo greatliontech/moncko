@@ -1,0 +1,17 @@
+moncko
+Copyright 2026 Nikolas Sepos
+
+Licensed under the Apache License, Version 2.0 (the "License"); see the LICENSE
+file. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.
+
+---
+
+moncko is an independent implementation of the MongoDB 8.0 wire protocol and
+query/aggregation semantics. It is not affiliated with, endorsed by, or sponsored
+by MongoDB, Inc. "MongoDB" is a registered trademark of MongoDB, Inc.; it is used
+here only descriptively, to identify the protocol and behavior moncko emulates.
+
+moncko was developed by observing the externally visible behavior of a stock
+MongoDB server (the published wire protocol, command/operator surface, error
+codes, and observable error output), verified by symmetric differential testing
+against an unmodified `mongo:8.0.23` instance. It bundles no MongoDB source code.
