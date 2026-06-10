@@ -2,9 +2,7 @@
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §4. Grounded
 > in the **mongo r8.0.23 source** (`src/mongo/rpc/`, `src/mongo/db/commands/`, `src/mongo/db/query/`) and
-> the **mongo Go driver** (`mongo-driver/v2`), cross-checked against the POC pitfall-log (its
-> `wire-codec.md` / `connection-handshake.md` / `commands-cursors.md` are driver-verified
-> corner-maps, **re-verified not ported** per D6). The differential is the final authority.
+> the **mongo Go driver** (`mongo-driver/v2`). The differential is the final authority.
 >
 > **Definition completeness:** this sketch defines the **whole** surface (every command, the full
 > cursor/batching algorithm, the full store write-path) — implementation is incremental against that
@@ -20,8 +18,7 @@ The seam that makes the engine drivable by a MongoDB driver (architecture §4):
 **The linchpin:** `wire`'s transport is a `ContextDialer` returning one end of a `net.Pipe`, served
 per-connection by a goroutine — **no real socket**. So the Cut C differential is two `*mongo.Client`s
 over the *identical* driver: one dials real `mongo:8.0.23` (TCP), one dials moncko's pipe. The symmetric
-two-client differential is the natural shape once this lands (it dissolves the turn-1 foreclosure
-worry).
+two-client differential is the natural shape once this lands.
 
 ## 2. The contract — full parity with a `mongo:8.0.23` **standalone**
 
@@ -95,9 +92,9 @@ Every command-document field is classified so no field is ever silently dropped.
 **outcome contract** of five buckets, realized **intrinsically** — each command parses and validates
 its own arguments (architecture §3: parsing is validation), so an unknown field surfaces `40415`
 because the command's own parser rejects it. It is **not** a separate up-front classification
-registry: that bolted-on "second walker" is exactly the POC coupling §3 dissolves. Generic-field
-skipping (bucket 1) is the one cross-command concern and may live in a small shared helper;
-everything else is owned by the command, where its arguments are read. The five buckets:
+registry: that would duplicate command parsing and can drift. Generic-field skipping (bucket 1) is the
+one cross-command concern and may live in a small shared helper; everything else is owned by the
+command, where its arguments are read. The five buckets:
 1. **generic** (driver bookkeeping: `$db`, `lsid`, `$clusterTime`, `readConcern`, `writeConcern`,
    `maxTimeMS`, `comment`, `apiVersion`…) → accepted (oracle does too);
 2. **honored** (the args the command acts on);
@@ -213,4 +210,3 @@ per-field **structural compare-mode** asserts shape (type/constraints), flagged 
 - `src/mongo/db/commands.h` — `Command`, `CommandRegistry`, `findCommand`.
 - `src/mongo/db/query/cursor_response.h` — cursor reply shape.
 - `mongo-driver/v2` — `options.ContextDialer`, handshake/`NewServerDescription` field expectations.
-- POC corner-maps (old repo, re-verify not port): `docs/specs/{wire-codec,connection-handshake,commands-cursors}.md`, `internal/{wire,server,store}`.

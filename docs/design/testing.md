@@ -2,9 +2,8 @@
 
 > **Status: sketch, for discussion → first build.** The capstone of the design phase and the plan for
 > **Cut C**. Companion to [`architecture.md`](architecture.md) §5 and the layer sketches. Grounded in
-> the **mongo Go driver** (`mongo-driver/v2`), `pgregory.net/rapid`, testcontainers, and the POC's
-> conformance pitfall-log (re-derived not ported). Defines the **whole** harness; implementation is
-> incremental against it.
+> the **mongo Go driver** (`mongo-driver/v2`), `pgregory.net/rapid`, and testcontainers. Defines the
+> **whole** harness; implementation is incremental against it.
 
 ## 1. What it is
 
@@ -13,7 +12,7 @@ running the same operations against real `mongo:8.0.23` and against moncko and c
 *verification* context — it asserts the spec set, it does not define behaviour (the differential *is*
 the spec, architecture §1).
 
-**The payoff of the design detour:** every surface the harness must drive is now mapped, and the
+Every surface the harness must drive is mapped, and the
 drivable boundary (`wire-command-store.md`) makes the harness the **symmetric two-client
 differential** — two `*mongo.Client`s over the *identical* driver, one dialing real mongo, one dialing
 moncko's in-process `net.Pipe`. No value-layer-only collapse, no foreclosure.
@@ -41,8 +40,7 @@ Two `*mongo.Client`:
   end of moncko's `net.Pipe` (served in-process). No socket.
 - **oracle** — real `mongo:8.0.23`, **testcontainers pinned by image digest** (enforces architecture §0's
   pinned-oracle invariant — a floating tag silently moves the spec), with a `MONCKO_MONGO_URI`
-  **override** for an already-running server (fast local iteration). *(This resolves the turn-1 oracle
-  fork: testcontainers-digest-pinned by default, env-URI override.)*
+  **override** for an already-running server (fast local iteration).
 
 ## 4. The differential primitive
 
@@ -71,7 +69,7 @@ test). That doc is authoritative for the core's shape; this section is the contr
 
 ## 5. The compare oracle — the contract-relevant projection (trust-critical)
 
-The POC's hardest lesson, adopted: **compare exactly the contract-relevant projection — no more, no
+The compare oracle must **compare exactly the contract-relevant projection — no more, no
 less.** *No more*: byte-exact everywhere is wrong — server `_id`s, timestamps, error text, the reply
 envelope, and even server-*constructed* field order never match and **are not contractual**, so
 byte-comparing them manufactures false divergences. *No less*: loose/unordered/numeric-fuzzy
@@ -138,8 +136,8 @@ generators slot in as their layers build:
 backends as a model, comparing after each step — how we earn trust over **stateful** surfaces (cursors,
 multi-op writes, write-result counts) that single-shot cases miss. **Symmetric reset** between cases:
 the same wire primitive on both backends (`drop` once moncko has it) — never a Go-API side door on one
-side (the POC's `conformance-reset-symmetric-drop` hazard); mind container resource limits (repeated
-`drop` churns WiredTiger — fall back to `deleteMany` or fewer cases if the container chokes).
+side; mind container resource limits (repeated `drop` churns WiredTiger — fall back to `deleteMany` or
+fewer cases if the container chokes).
 
 ## 8. Live vs recorded, and the build-tag gate
 
@@ -202,5 +200,3 @@ timestamp/error-text/server-field-order), no less (no loosening that hides a rea
 - `mongo-driver/v2` — `options.Client().SetDialer`/`ContextDialer`, `CommandError`/`WriteError` (code extraction).
 - `pgregory.net/rapid` — property generators + state machines (shrinking).
 - testcontainers-go — `mongo:8.0.23` pinned by digest.
-- POC pitfall-log (old repo, re-derive not port): conformance spec (contract-relevant projection,
-  conformance-vs-lib-choice methodology) and conformance-reset symmetric-drop note (symmetric reset).

@@ -2,7 +2,7 @@
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3. This is
 > architectural discovery grounded in the **mongo r8.0.23 source** (`~/repos/github.com/mongodb/mongo`,
-> release ref `r8.0.23`) and cross-checked against the POC pitfall-log — **not** a port of either. Every
+> release ref `r8.0.23`). Every
 > behavioural claim cites a source location (`file:line`); the differential is the final authority.
 > Open design questions are marked **OPEN** and resolved when `expr` is built, not here.
 
@@ -28,12 +28,9 @@ own responsibility:
   constant subtrees fold to a `Constant`, surfacing constant *errors* at this point (§6).
 - **`evaluate(const Document& root, Variables*)`** (`expression.h:270`) — produces a `value.Value`.
 
-`Parse → Optimize` is full parse-time validation; `Eval` reuses the parsed tree. The POC's two-walker
-design (its `internal/expr/expr.go` eval-walker **plus** a separate `validate.go`) collapses: the
-ParseFn is the validator. The old POC's parse-time query-validation note records this as the deepest
-expr lesson — it validated *lazily, per-document*, so a malformed expression over an empty/zero-match
-collection wrongly returned empty instead of erroring; it then had to retrofit `expr.Validate` as a
-second pass. Our design makes that retrofit structurally impossible.
+`Parse → Optimize` is full parse-time validation; `Eval` reuses the parsed tree. The ParseFn is the
+validator: malformed expressions are rejected before any document is seen, including over an empty or
+zero-match collection. There is no separate validation pass to drift from evaluation.
 
 ## 3. Node taxonomy
 
@@ -111,7 +108,7 @@ consecutive constants per associativity/commutativity. Per-operator overrides ad
 short-circuit + dead-branch elimination, `$cond`/`$switch` live-branch folding, and
 `ExpressionFieldPath::optimize` folding `$$REMOVE` → constant Missing (`expression.cpp:2580`).
 
-**Folding boundary** (POC `parse-time-query-validation.md` #2 + source): fold through constants and
+**Folding boundary:** fold through constants and
 *query-constant* system variables (`$$NOW`), **never** through a field path or a non-constant
 variable. mongo additionally *suppresses* the system-var fold when the SBE plan cache is on
 (`expression.cpp:2585`) — **moncko has no plan cache, so this suppression does not apply**; we fold
@@ -152,11 +149,10 @@ detail decided with code in front of us.
    short-circuit, Cond branch-fold, FieldPath `$$REMOVE`→Missing); a free function would re-centralize
    that in a type switch, defeating "the node owns its lifecycle."
 2. **Both `Eval` and `Optimize` are exported methods; the interface is sealed by an unexported
-   `isExpr()` marker** (cf. `value.Value.isValue()`). An earlier draft hid the hooks (`optimize()`
-   unexported) behind exported free-function proxies — but a pure proxy is ceremony: sealing needs one
-   unexported method *either way*, so spend it on the established marker idiom and expose behaviour as
-   plain methods. Promote `Optimize` to a free-function driver only if it ever stops being a pure
-   pass-through (a fixpoint loop, an optimization config, error-context wrapping); mongo's expression
+   `isExpr()` marker** (cf. `value.Value.isValue()`). Sealing needs one unexported method, and the
+   established marker idiom lets behaviour remain plain methods. Promote `Optimize` to a free-function
+   driver only if it ever stops being a pure pass-through (a fixpoint loop, an optimization config,
+   error-context wrapping); mongo's expression
    optimize is single-pass per node today, so there is nothing to orchestrate.
 
 ```go
@@ -212,4 +208,3 @@ ledger + generator hook (§4).
 - `src/mongo/db/pipeline/expression.h` — base class, registration macros, arity templates.
 - `src/mongo/db/pipeline/expression.cpp` — dispatch, parse-time validation, optimize, field paths.
 - `src/mongo/db/pipeline/variables.{h,cpp}` — `Variables`, `VariablesParseState`, system var Ids.
-- POC pitfall-log (old repo): parse-time-query-validation and named-error-codes notes.

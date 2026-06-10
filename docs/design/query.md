@@ -2,7 +2,7 @@
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3.3 and
 > [`expr.md`](expr.md). Grounded in the **mongo r8.0.23 source** (`src/mongo/db/matcher/`) and
-> cross-checked against the POC pitfall-log — **not** a port. Behavioural claims cite `file:line`; the
+> verified by the differential. Behavioural claims cite `file:line`; the
 > differential is the final authority. This layer reuses `expr.md`'s lifecycle and interface
 > decisions — this doc records what is **different** in the matcher.
 
@@ -22,11 +22,9 @@ this document match?* (`bool`), not *what value does this compute?*. And array t
 ## 2. Lifecycle — same three-op shape, matcher verbs
 
 - **parse = validation** (`MatchExpressionParser`), same principle as `expr.md` §2: structure, arity,
-  and unknown-operator are rejected at parse, before any document is examined. The old POC's
-  parse-time query-validation note is *the* query lesson — it validated lazily, per-document, so a
-  malformed filter over an empty/zero-match collection wrongly returned empty instead of erroring. Our
-  parse=validation eliminates that, uniformly across find/update/delete/`$match` (one validate-at-parse
-  layer, not a find-only retrofit).
+  and unknown-operator are rejected at parse, before any document is examined. A malformed filter over
+  an empty or zero-match collection still errors before matching starts. This applies uniformly across
+  find/update/delete/`$match`.
 - **`Optimize()`** — per-node fold (and-flatten, single-child collapse, etc.). mongo uses a *static*
   `MatchExpression::optimize(unique_ptr)` driver (`expression.h:318`); that static form is a C++
   **ownership** artifact (the parent owns the child `unique_ptr`, and optimize may replace a node
@@ -57,7 +55,7 @@ natural shape of mongo's parser, and the scope-ledger / generator hook for `quer
 ### Parse-time error codes (→ `mongoerr`)
 `BadValue` (2) — unknown top-level operator (`:419`), illegal comparison operand (e.g. `{a:{$gt:/re/}}`,
 `parseComparison` `:282`); `FailedToParse` (9); `5729100` — field path too long (`:428`). Context-
-specific regex codes (`$regex` 51091 vs `$in` 2) per the POC's `regex-error-code-parity.md`.
+specific regex codes (`$regex` 51091 vs `$in` 2) are verified against MongoDB.
 
 ## 4. Node taxonomy (mongo's `MatchCategory`, `expression.h:414`)
 
@@ -158,4 +156,3 @@ extract a declarative spec only when several real operators prove it.)*
 - `src/mongo/db/matcher/expression_array.h` — `$elemMatch` (object/value), `$size`.
 - `src/mongo/db/matcher/path.h` — `ElementPath`, leaf/non-leaf array-traversal behaviors.
 - `src/mongo/db/matcher/expression_expr.h` — `$expr` → `expr` AST bridge.
-- POC pitfall-log (old repo): parse-time-query-validation and regex-error-code-parity notes.

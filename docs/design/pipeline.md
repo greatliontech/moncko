@@ -2,7 +2,7 @@
 
 > **Status: sketch, for discussion.** Companion to [`architecture.md`](architecture.md) §3.3 and
 > [`expr.md`](expr.md)/[`query.md`](query.md). Grounded in the **mongo r8.0.23 source**
-> (`src/mongo/db/pipeline/`) and cross-checked against the POC pitfall-log — **not** a port.
+> (`src/mongo/db/pipeline/`).
 > Behavioural claims cite `file:line`; the differential is the authority. Per the project directive,
 > this defines the **whole** stage surface (every stage, accumulator, window-function, and the
 > optimizer); implementation is incremental against that complete definition.
@@ -30,8 +30,7 @@ lazy; one document in flight per stage except where a stage must buffer (`$sort`
 
 **Why `Document`, not `bson.Raw` (the tombstone reason).** Stages pass `value.Document`s, which carry
 **tombstones** — a field set to Missing keeps its ordered slot, omitted only at serialization. This is
-the fidelity `bson.Raw` structurally cannot give and closes the POC's `agg-missing-field-tombstone`
-issue: `{$set:{a:"$$REMOVE"}}` then re-adding `a` later reserves the original position. `ToRaw` drops
+the fidelity `bson.Raw` structurally cannot give: `{$set:{a:"$$REMOVE"}}` then re-adding `a` later reserves the original position. `ToRaw` drops
 tombstones at the cursor edge (already implemented in `value`).
 
 ## 3. Stage lifecycle — parse / optimize / constraints / getNext
@@ -111,9 +110,9 @@ moncko yields identical **results** to optimized mongo — the reordering/coales
 is **constant-folding** (via `expr`/`query` `Optimize`, run at stage parse), which changes observable
 **error-timing** (a constant error surfaces over an empty collection). That is already covered by the
 node-level `Optimize` we defined — so result/error parity does **not** wait on the reordering
-optimizer. (POC note, verified: mongod does **not** coalesce consecutive `$addFields`/`$set` —
-`DocumentSourceSingleDocumentTransformation::doOptimizeAt` only swaps a following `$skip` — so don't
-invent that coalescing.)
+optimizer. Verified against MongoDB: mongod does **not** coalesce consecutive `$addFields`/`$set` —
+`DocumentSourceSingleDocumentTransformation::doOptimizeAt` only swaps a following `$skip` — so moncko
+does not invent that coalescing.
 
 ## 7. Sub-pipelines
 
@@ -162,5 +161,3 @@ proves the duplication.
 - `src/mongo/db/pipeline/pipeline.{h,cpp}` — `Pipeline`, `SourceContainer`, `optimizePipeline`, `stitch`, `validateCommon`.
 - `src/mongo/db/pipeline/document_source_*.{h,cpp}` — the individual stages.
 - `src/mongo/db/pipeline/accumulator*.{h,cpp}`, `window_function/` — accumulator & window-function registries.
-- POC pitfall-log (old repo): agg-missing-field-tombstone and parse-time-query-validation notes (#3
-  coalescing misdiagnosis).

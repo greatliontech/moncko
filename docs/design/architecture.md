@@ -1,14 +1,13 @@
 # moncko — architecture & design
 
-> Ground-up rebuild. Target: **MongoDB 8.0.23** — the `r8.0.23` source ref, verified against
+> Target: **MongoDB 8.0.23** — the `r8.0.23` source ref, verified against
 > **`mongo:8.0.23`** (server, pinned by digest). 8.0 is the current LTS line (what most deployments run)
 > and runs on any supported kernel; the 8.3 rapid release was dropped (it churns quarterly and its
-> kernel guard won't run on newer dev hosts). This is the design we align on before building; the
-> six decisions [D1]–[D6] are **resolved** (§8) and folded into the relevant sections.
+> kernel guard won't run on newer dev hosts). This document defines the architecture, build order,
+> and resolved decisions for the implementation.
 
-The previous tree (now a POC in the old repo) taught us the behaviour and the failure modes. This
-is the redesign those lessons point to. Three problems drove it; each section below answers one,
-plus the foundation (value model) and the plan.
+The design is organized around the product trust model, spec ownership, value model, AST architecture,
+package graph, testing strategy, scope ledger, and build order.
 
 ---
 
@@ -39,13 +38,12 @@ The single unforgivable state is **silent wrong result**. Trust is exactly the a
 
 ---
 
-## 1. Spec ownership (problem 1) — we don't own behaviour, mongo does
+## 1. Spec ownership — we don't own behaviour, mongo does
 
-The POC's deepest mistake was making **prose the authority** ("code conforms to spec"), then
-spending the whole effort correcting that prose against mongo via probing. The prose was a lossy
-copy of the real spec with extra maintenance cost and false authority.
+MongoDB is the behavioural authority. Prose in this repo is not an independent behavioural spec; it
+describes scope, verification, and moncko-specific contracts.
 
-**Inversion:**
+**Ownership:**
 - The **executable contract is the differential test** against real `mongo:8.0.23`. It can't drift,
   it's always current, it's the source of truth for *what mongo does*.
 - **Our docs own only what mongo doesn't define for us:**
@@ -60,8 +58,8 @@ copy of the real spec with extra maintenance cost and false authority.
   own a contract, because the divergence is *our* decision (e.g. "RE2, so these PCRE constructs
   loud-fail"). Everywhere else, the test is the doc.
 
-Net: the POC's `docs/specs/*` behavioural re-derivations do **not** carry over. What carries over is
-a scope ledger, a "how we verify" doc, and reference pointers.
+Net: authoritative docs carry the scope ledger, moncko-specific contracts, conformance strategy, and
+reference pointers. Behavioural parity is pinned by executable differentials.
 
 ---
 
@@ -72,7 +70,7 @@ Everything sits on this; it's the long pole and the densest fidelity surface. Gr
 
 ### 2.1 Two representations, one boundary
 
-A faithful mock must respect a hard constraint the POC half-ignored: **stored documents round-trip
+A faithful mock must respect a hard constraint: **stored documents round-trip
 byte-for-byte.** Insert bytes == find bytes (mongo preserves stored BSON; multiple BSON encodings of
 "the same" value exist, so decode→re-encode is *not* guaranteed identical). Therefore:
 
@@ -80,7 +78,7 @@ byte-for-byte.** Insert bytes == find bytes (mongo preserves stored BSON; multip
   passthrough read.
 - **Computed values are a Go-native `Value`** — produced by expression/projection/stage evaluation,
   encoded to BSON only at the edge (cursor batch). Eval over `Value`s is idiomatic; eval over raw
-  bytes was a source of POC pain.
+  bytes would blur computed semantics with stored-byte preservation.
 
 The boundary: **decode-on-demand**. Matching and evaluation decode the raw bytes they touch into
 `Value`s; they never round-trip the *whole* stored doc unless a stage actually rewrites it. A
@@ -143,22 +141,18 @@ final cursor batch encodes them.
 
 ### 2.4 Comparison, ordering, codec
 
-- **Re-derive** the canonical total order on `Value` in the new model, verified by the differential
-  ([D6] — the POC is not a spec to port from). But the *corners the POC found* — BinData-subtype-2
-  length, Symbol≡String by content, Undefined≡`[]`, the within-type orderings (Timestamp, Regex,
-  DBPointer-by-pointer, CodeWScope), precise integer cross-type compare — are a **checklist of cases
-  to test**, because those are mongo's behaviour we already paid to discover. Port behaviour-as-tests,
-  not code.
+- The canonical total order on `Value` is derived from MongoDB source and verified by the
+  differential. Coverage includes BinData-subtype-2 length, Symbol≡String by content,
+  Undefined≡`[]`, the within-type orderings (Timestamp, Regex, DBPointer-by-pointer, CodeWScope),
+  and precise integer cross-type compare.
 - A BSON `Value`↔bytes codec lives here (decode-on-demand, encode-at-edge), byte-faithful for the
   encodings mongo emits.
 
 ---
 
-## 3. The AST (problem 2) — parse once; validation *is* parsing
+## 3. The AST — parse once; validation *is* parsing
 
-The POC was switch-based tree-walkers over `bson.Raw`, a **second** parallel walker for validation,
-and registries bolted on as the missing single-source-of-truth. The idiomatic-Go move that dissolves
-all of it:
+Operators parse into typed nodes that own validation, optimization, and evaluation:
 
 **Make a malformed operator unrepresentable. Parse once into typed nodes; if it parses, it's
 structurally legal.**
@@ -182,15 +176,14 @@ type Expr interface {
 // Eval and Optimize are per-node METHODS (mongo's virtual evaluate/optimize): each operator owns its
 // evaluation and its rewrites (And/Or short-circuit, Cond branch-fold, $$REMOVE→Missing). The default
 // Optimize (on the shared base) folds iff all children are constant, surfacing constant type errors at
-// "parse" time — the POC's expr.Validate behaviour, now intrinsic to the node, not a second walk.
+// "parse" time. Parse-time validation is intrinsic to the node, not a second walk.
 // Optimize is single-pass: the caller optimizes the root and takes the result. (Promote it to a free-
 // function driver only if it ever earns one — a fixpoint loop or config; a pure proxy is just
 // ceremony.) Constant-ness is a *Constant type assertion (mongo's dynamic_cast<ExpressionConstant*>),
 // so isConst() is not on the interface.
 ```
 
-`Parse → Optimize` *is* full parse-time validation; `Eval` reuses the parsed tree. **The eval/validate
-duplication that prompted the "ExprMap.Optimize?" question disappears structurally** — arity lives in
+`Parse → Optimize` *is* full parse-time validation; `Eval` reuses the parsed tree. Arity lives in
 exactly one place (the node's ParseFn), used by parse, and the same node evals.
 
 ### 3.2 Registries → parser dispatch tables
@@ -229,7 +222,7 @@ top-level `moncko` (the `Server`/`Client` surface a consumer imports).
 ```
 moncko (public: Server, Client, options)  ← the only exported package
    │
-internal/wire (OP_MSG framing, transport) ← re-derived; POC is a pitfall-log, not code to port ([D6])
+internal/wire (OP_MSG framing, transport)
    │
 internal/command (find/aggregate/update…) ← translates wire ⇆ engine; owns command-level shape/codes
    │
@@ -243,16 +236,14 @@ internal/bsoncompare (hermetic compare oracle: closed compare Spec + DocsEqual/S
 internal/mongotest (differential harness + typed differential core + rapid generators, §5) — test-only; imports bsoncompare
 ```
 
-Acyclic, same spirit as the POC's clean graph but with the value model and AST as real layers
-instead of switch-walkers. `command` is the only place that knows wire shapes; the engine is pure
+The package graph is acyclic. `command` is the only place that knows wire shapes; the engine is pure
 `Value`/`Document`.
 
 ---
 
-## 5. Testing architecture (problem 3) — co-designed, property-first
+## 5. Testing architecture — co-designed, property-first
 
-The POC's harness was scaffolding: hand-rolled `rand` generators per surface, ad-hoc helpers. The
-redesign treats testing as a first-class part of the architecture, built *with* it.
+Testing is a first-class part of the architecture, built with the engine rather than added after it.
 
 ### 5.1 The differential is the primitive
 
@@ -263,10 +254,9 @@ moncko-vs-`mongo:8.0.23` is the oracle for *all* parity claims.
 
 ### 5.2 Property-based with `pgregory.net/rapid`
 
-(`pgregory.net/rapid` is the import path for flyingmutant/rapid.) The win over hand-rolled `rand`
-isn't less code — it's **shrinking**: a failure yields a *minimal* repro, not a 4-stage random
-pipeline. That changes the speed of finding *and* fixing divergences. It replaces the POC's
-`stress_*` generators wholesale.
+(`pgregory.net/rapid` is the import path for flyingmutant/rapid.) The win is **shrinking**: a
+failure yields a *minimal* repro, not a large random pipeline. That changes the speed of finding *and*
+fixing divergences.
 
 ### 5.3 Generators co-designed with the AST
 
@@ -291,8 +281,8 @@ for the fast inner loop / CI. Trust from live; speed from the corpus.
 
 **Every testcontainer / live-differential test is behind a build tag** (e.g. `//go:build
 conformance`). `go test ./...` runs the fast unit + property + recorded-corpus suite with **no
-Docker, no skips**; the tag turns on the live oracle. This replaces the POC's "loudly skip if Docker
-is absent" hack — the gate is explicit and the default suite is hermetic.
+Docker, no skips**; the tag turns on the live oracle. The gate is explicit and the default suite is
+hermetic.
 
 ---
 
@@ -304,9 +294,8 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
   (every parity row has a test). Its ownership model — the ledger as a first-class **definition spine**
   (`internal/catalogue`), with implementation (`Exec`) and test evidence as *attachments* — is designed
   in [`surface.md`](surface.md).
-- **One error catalogue** (`mongoerr`): mongo's codes named once (the `named-error-codes` debt, paid
-  by construction this time), context-aware where mongo is (the `regex-error-code-parity` lesson —
-  the codec returns a typed compile failure, callers map it to 51091/51111/2). No bare literals
+- **One error catalogue** (`mongoerr`): mongo's codes named once, context-aware where mongo is (for
+  example, the codec returns a typed regex compile failure and callers map it to 51091/51111/2). No bare literals
   scattered across packages.
 - **Full parity is the default and the target.** We follow the source, so verified-parity is the
   goal for the whole source-defined surface; opted-partial and unimplemented are *named, loud*
@@ -333,30 +322,21 @@ is absent" hack — the gate is explicit and the default suite is hermetic.
 
 ## 7. Build order & cutover
 
-**Design holistically (this doc), build incrementally behind the differential**, in the *new* repo
-(no parallel-suite limbo in the old one):
+**Design holistically (this doc), build incrementally behind the differential**:
 
 1. `value` (Value, Document, Type, compare, codec) + its differential (ordering/round-trip vs mongo).
 2. `wire` + `command` + `store` minimal — the vertical slice that lets the differential harness drive
    moncko at all (insert + find-passthrough).
-3. `expr` AST (parse/optimize/eval) + differential — the deep core; the POC proved this is where the
+3. `expr` AST (parse/optimize/eval) + differential — the deep core where much of the semantic
    subtlety lives.
 4. `query` AST + differential.
 5. `pipeline` AST (incl. the `Document` tombstone semantics — closes agg-missing-field-tombstone) +
    differential.
 6. `command` breadth (aggregate/update/delete/cursors), `fault`, the scope ledger + meta-test.
 
-**Cutover:** when the scoped surface is verified-parity, **delete the old repo, rename
-`moncko-ng` → `moncko`** ([D5] confirmed — the new repo already uses module path
-`github.com/greatliontech/moncko`, so the rename is a directory swap, no import churn). Fresh
-history; the POC's value was the knowledge, now re-earned through differential tests.
-
-**[D6] — the POC anchors nothing.** It is a record of *what went wrong* and the corners we found, not
-a spec and not a code source. Port **as little as possible**: nothing carries verbatim by default —
-not even `wire` or the comparator. We re-derive each layer from mongo (`r8.0.23`) + the differential,
-and consult the POC only as a pitfall-log (e.g. legacy-`hello`/`moreToCome` for `wire`, the §2.4
-ordering corners as a test checklist). If a piece turns out identical, fine — but we arrive there by
-re-deriving, not by importing.
+**Release criterion:** the scoped surface is verified-parity or explicitly loud-failed by the ledger.
+Each layer is derived from MongoDB `r8.0.23` source and verified against `mongo:8.0.23` by the
+differential.
 
 ---
 
@@ -369,6 +349,6 @@ re-deriving, not by importing.
   conformance`; default `go test ./...` is hermetic (no Docker). §5.5.
 - **[D4] ✅ scoped mini-framework allowed** — abstraction yes, generality no; build the operator-
   declaration facility as far as the repo needs. §3.4 / §5.3.
-- **[D5] ✅ module path `github.com/greatliontech/moncko`** in the new repo. §7.
-- **[D6] ✅ POC anchors nothing** — re-derive everything; the POC is a pitfall-log, not a spec or a
-  code source. §7.
+- **[D5] ✅ module path `github.com/greatliontech/moncko`**. §7.
+- **[D6] ✅ MongoDB source + differential anchor behaviour** — derive behaviour from `r8.0.23` and
+  executable parity tests, not from prose or non-authoritative implementation code. §7.

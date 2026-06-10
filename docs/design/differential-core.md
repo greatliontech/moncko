@@ -1,41 +1,35 @@
 # differential-core — the typed differential core (`internal/bsoncompare` + `internal/mongotest`)
 
-> **Status: spec (authoritative). Implemented (chunks 1–6).** The concrete, typed realization of
+> **Status: spec (authoritative). Implemented.** The concrete, typed realization of
 > [`testing.md`](testing.md) §4 (the differential primitive), §5 (the compare oracle), and §7
 > (model-based/stateful) — unifying every differential in `internal/mongotest` under one shape. Grounded
-> in an inventory of every differential in the suite (the recovered shape classes are §6). Code conforms
+> in an inventory of every differential in the suite (the suite shape classes are §6). Code conforms
 > to this doc; this doc is a faithful collapse of `testing.md`, not a competing contract.
 >
-> This design was reached through two abandoned attempts (§10 records them so they are not re-attempted).
-> The short version: the comparison relation is **already** closed data (`compareSpec` is a closed enum),
-> so I1 needs no seal and no source scan; the only thing worth extracting into its own package is the
-> **pure, hermetic compare oracle**; and the carried-state case (cursors) is settled up front so the core
-> shape does not foreclose it.
+> The comparison relation is **closed data** (`compareSpec` is a closed enum), the extracted package is
+> the **pure, hermetic compare oracle**, and the carried-state case (cursors) is represented up front so
+> the core shape does not foreclose it.
 
 ## 1. What this closes
 
-`testing.md` §4 specified *one* differential primitive — "seed both, run Op on both, compare per Compare."
-The suite grew ~56 differential family-shapes, and three (`$convert`, `$toHashedIndexKey`, `$rand`) became
-**bespoke drivers** because the region driver (`TestDiffRegions`) hardcoded a single shape (one `$project`,
-independent corpus + spec). An inventory of all ~56 family-shapes showed the truth: **~84% of all
-differentials are one algebra** (`Seed + Probe + Skip`), three already-shipped helpers *were* that algebra
-(the find-parity `seedAndCompareIn` — now retired onto `findProbe`, `TestDiffRegions`, `payloadExecutor`),
-and the algebra breaks at exactly **one** seam
-— **carried state** (9 stateful families, of which only cursors carry a per-backend *handle*).
+`testing.md` §4 specifies *one* differential primitive — "seed both, run Op on both, compare per Compare."
+The suite's ~56 differential family-shapes fit one typed algebra (`Seed + Probe + Skip`), with one seam:
+**carried state**. Most differentials are simple Probe sequences; coupled arms (`$convert`,
+`$toHashedIndexKey`, `$rand`) are Trials; cursors carry a per-backend handle through `seqState`.
 
 This core re-states §4's `Op`/`Compare` as typed values so the variation §4 always permitted — *coupling*,
 *arity*, *carried state*, *non-equality compare* — is expressible without a bespoke driver, and so the
 run↔compare linkage is checked by the compiler. It does **not** introduce a new contract; it makes §4
 concrete and type-safe.
 
-The collapse is **total** (completed in chunk 5.8): not only the 3 bespoke drivers but *every* differential
-in the suite now runs through the typed core. No test body calls the `compareResults`/`compareX` oracle
+The collapse is **total**: every differential in the suite runs through the typed core. No test body calls
+the `compareResults`/`compareX` oracle
 directly — each differential is a `move[O]` whose relation is a typed builder (I4 everywhere), so the
 run↔compare linkage and the closed compare-spec hold uniformly. The shared `compareResults` survives only
 *inside* the relation builders (`findCmp`, `parseError`, the command-/index-/group-set relations) and its
 own unit test.
 
-## 2. The algebra (recap; the recovered shape classes are §6)
+## 2. The Algebra
 
 Four operations over a backend pair generate every differential:
 
@@ -69,11 +63,9 @@ package, and it is the one that is *already* hermetic.
   and step builders), and the family specs. Imports `bsoncompare`. This stays one (test) package because
   the run machinery is **irreducibly test-bound**: the oracle lifecycle (`TestMain` + testcontainers),
   `rapid`, and the per-operation projection policy all live here.
-- **Why not a single "engine" package.** Extracting the run machinery would (a) drag the hermetic compare
-  oracle behind the driver + rapid, (b) force MongoDB operator knowledge (`constructedDocPaths*`, which
-  parses `$set`/`$project`/…) into the "engine", and (c) need a package-global oracle-down latch. The seal
-  it would buy guards a hole that does not exist (I1 is already closed; §10). So the boundary is *compare
-  oracle ⊥ test machinery*, not *engine ⊥ specs*.
+- **Package boundary.** The run machinery stays in `internal/mongotest` because it depends on the driver,
+  rapid, testcontainers, per-operation projection policy, and the process-wide oracle lifecycle. The
+  boundary is *compare oracle ⊥ test machinery*, not *engine ⊥ specs*.
 
 ## 4. The typed core (settled shape)
 
@@ -133,10 +125,8 @@ The §5 modes stay a **closed enum** (`bsoncompare.Spec`), *not* a closure and *
 framework's compare entry points (`compareResults`, the builders) accept only a `bsoncompare.Spec`, whose
 modes are a fixed `iota` set — adding a relaxation means adding an enum value + its documented
 non-contract, exactly as visible as any other API change. (Go cannot prevent a determined author from
-writing `bytes.Equal` inline in a trial; no single-package design can, and the suite never did. That is
-the baseline, unchanged. What I1 guarantees is that *the framework offers no ad-hoc-comparator seam* — and
-the closed enum already delivers that. §10 records why the seal that tried to "improve" on this was a
-non-fix.)
+writing `bytes.Equal` inline in a trial. What I1 guarantees is that *the framework offers no
+ad-hoc-comparator seam* — and the closed enum delivers that.)
 
 **I4 is the typed builders.** Each builder ties a run's output type to its relation's input type:
 
@@ -220,17 +210,11 @@ the package split (§3) depends on.
 
 ## 5. Project invariants (the correctness contract)
 
-Each invariant's `Lands:` is the chunk that first enables its enforcement. As of chunk 5: **all six (I1–I6)
-are enforced.** The typed core + every arm landed through chunk 4 with its oracle-free self-tests: the closed
-`bsoncompare.Spec`/`propertyCheck` relations + the `move[O]`/Probe shape + the `_id` tiebreak (chunks 1–2),
-then the command-outcome arm (`cmdOutcome` + `cmdReply`/`compareCmdBothOK`/`compareCmdBothReject`/
-`compareCmdOracleOKMonckoUnsupported`), the name-set relations, and `parseError` (chunk 4) — so I1's
-no-ad-hoc-comparator and I4's typed linkage hold across the whole class-iv command surface. **I5**'s
-two-`seqState` provenance is structural in `runSeq`, and its carried-state consumers — the cursors — landed
-in chunk 5 (`cursorOpenProbe` stores each backend's own cursor id, `getMoreBatchProbe`/`getMoreErrorProbe`
-read it; pinned by `TestSeqCarriesCursorID`). **I3**'s protection is enforced (`guardOracle` gates every
-verdict); its oracle-down latch is a **process-wide package global** — the correct home for a process-wide
-shared oracle (see I3; the chunk-5 plan to move it onto per-test `Backends` was dropped as a regression).
+All six invariants (I1–I6) are enforced. The typed core, closed `bsoncompare.Spec` relations,
+`propertyCheck`, command-outcome/name-set/parse-error relations, `_id` tiebreak, and carried cursor state
+are covered by oracle-free self-tests. **I5**'s two-`seqState` provenance is structural in `runSeq`, and
+`TestSeqCarriesCursorID` pins cursor handle flow. **I3**'s protection is enforced by `guardOracle`; its
+oracle-down latch is a **process-wide package global**, matching the one oracle container per test process.
 
 - **I1 — contract-relevant projection** *(clause-explicit, §5)*. A divergence is reported iff the
   contract-relevant projection differs — no more, no less. *violation:* byte-comparing a server-constructed
@@ -243,16 +227,9 @@ shared oracle (see I3; the chunk-5 plan to move it onto per-test `Backends` was 
 - **I3 — infrastructure boundary** *(entailed)*. A verdict is asserted only when both backends genuinely
   replied. *enforce:* `guardOracle` rides `move.check` and the run helpers — the core gates every verdict on
   oracle-up (`move.check` calls `guardOracle` before any `cmp`). The oracle-down latch (`oracleDown
-  atomic.Bool`) is a **process-wide package global, and that is the correct home**: there is exactly one
-  oracle container per process (via `TestMain`, never reset), while `backends` is **per-test** (a fresh
-  oracle client per `dialBackends`, ~111 instances). A process-wide global latches once on the first
-  infrastructure error, and every later test's `guardOracle` then aborts in ~0 time; a per-`backends` latch
-  would re-discover a dead oracle once per test (~5s server-selection each, ~111×), reintroducing exactly the
-  stacked timeouts the latch exists to prevent. I3's *enforcement* is invariant to the latch's home (the
-  global gates every verdict either way), so moving it onto per-test `backends` would regress cross-test
-  fast-fail with **no** enforcement gain. The earlier plan to "cut the latch onto `Backends` in chunk 5" rested
-  on a flawed premise (`backends` ≠ the oracle session) and is **dropped**; the global stays.
-  **Enforced (chunk 1; the global is the correct home).**
+  atomic.Bool`) is a **process-wide package global**: there is exactly one oracle container per process (via
+  `TestMain`), while `backends` is per-test. A process-wide latch fails fast across the suite after the first
+  infrastructure error. **Enforced (chunk 1).**
 - **I4 — run↔compare type linkage** *(entailed; the structural win)*. A probe's run-output type *is* its
   compare-input type. *enforce:* `move[O]` + the typed builders (`aggProbe` → `findResult`); a mismatched
   `O` is a **compile error**. **Lands: ch.1.**
@@ -264,106 +241,54 @@ shared oracle (see I3; the chunk-5 plan to move it onto per-test `Backends` was 
   depends on the pipeline), so an ordered-spec caller must impose a total sort in its pipeline
   (`projectPipeline` does, leading `$sort{_id:1}` before an order-preserving `$project`). **Lands: chunk 1.**
 
-## 6. Family → core mapping (the migration target)
+## 6. Family → Core Mapping
 
-| Class (recovered from the suite inventory) | Count | Lowering |
+| Class | Count | Lowering |
 |---|---|---|
 | (i) single-probe independent | ~30 | `Seq` of one Probe via a `projectTrial`/`findTrial` builder (this is `TestDiffRegions` today) |
 | (ii) coupled / multi-arm | 3 | a Trial closure — convert draws `in` once (coupling); hashed returns 2 Probes; rand branches + `propertyCheck` |
-| (iv) fixed-fixture (payload runners) | 13 | a Trial whose corpus+steps are table-driven, run via `runChecks` over the bespoke fixture — migrated in chunk 4 (see the carve note below) |
+| (iv) fixed-fixture (payload runners) | 13 | a Trial whose corpus+steps are table-driven, run via `runChecks` |
 | (v) mutation + post-state | 4 | a Seq of 2 Probes (reply + `runFindAllByID`) — no carry |
 | (iii) stateful sequence | 9 | a `Seq` — 8 are Probe sequences; cursors carry `seqState.cursorID` |
 
-The 3 bespoke region drivers and `$rand` collapse into class (ii)/(iii): **zero exiles.**
+The coupled region arms and `$rand` lower into class (ii)/(iii): **zero exiles.**
 
-**Chunk-4 carve (refined during implementation).** Of the 13 class-(iv) runners, chunk 4 migrated **10** onto
-the command-outcome / name-set / `parseError` arms via `runChecks` — failLoud, bothReject, lenient, create,
-rename, drop, listCollections, listDatabases, and stage/metaParseError. **3 deferred to chunk 5:**
-`dropDatabaseOutcome` (its post-state is a cross-database collection-count, a class-(iii) stateful-family
-concern, not the command-reply model) and the two cursor-carried runners `cursorBatch` and `commandError`
-(their getMore arms read each backend's own server cursor id — the `seqState.cursorID` carried-handle case).
-The structural seam is **carried handle / cross-resource state**, not operation name: the §4.3 prose grouped
-"the DDL replies, dropDatabase, rename" together, but rename/create/drop are single-command reply differentials
-with no carried state (chunk 4), while dropDatabase's cross-db post-state and the cursors are class (iii). All
-three deferred runners landed in chunk 5: the two cursor runners as a `seqState.cursorID` Seq (5.2), and
-`dropDatabaseOutcome` as a `cmdParityProbe` plus the cross-db post-state read via `findProbeOnDB` (5.4).
+The class-(iv) command-reply fixtures lower through the command-outcome / name-set / `parseError` arms via
+`runChecks`. The structural seam is **carried handle / cross-resource state**, not operation name:
+rename/create/drop are single-command reply differentials with no carried state, while cursor getMore arms use
+`seqState.cursorID` and `dropDatabaseOutcome` pairs command parity with a cross-database post-state read via
+`findProbeOnDB`.
 
-## 7. Migration plan (chunked; checkpoint each — decision D3)
+## 7. Implementation State
 
-- **Chunk 0 — spec + invariants (this doc).** Land `differential-core.md` and the exploration spike that
-  grounded it (the empirical inventory + seam bake-off; its findings are promoted into §2/§6 and §8/§10, and
-  the spike was deleted in chunk 6).
-- **Chunk 1 — `bsoncompare` + the typed core.** Extract `internal/bsoncompare` (the pure compare oracle;
-  re-point `compareSpec`/`docsEqualBySpec` usages — hermetic, behavior-preserving, suite green). Add the
-  `move`/`Check`/`runSeq` core + the `findResult` probe builders in `mongotest` (cmp from a closed
-  `bsoncompare.Spec`; I6 tiebreak). I3's protection already holds — `move.check` gates every verdict via
-  `guardOracle`; the latch-*home* upgrade onto `Backends` re-sequences to chunk 5 (see §5 I3). Make
-  `constructedDocPaths` a per-probe argument (I1/§4.4). Encode I1, I2, I4, I6 (tests + `move[O]`); I3 stays
-  enforced via `guardOracle`. Self-test: a `projectTrial` reproduces a `TestDiffRegions` run byte-for-byte.
-- **Chunk 2 — region layer onto the core (subsumes the 3 exceptions + `$rand`).** Re-express
-  `regionRunGens` as Trials; fold `$convert`/`$toUUID`/`$toHashedIndexKey` (Trials) and `$rand`
-  (`propertyCheck` + a branching Trial) in; delete the bespoke drivers + their per-family meta-tests. A
-  self-contained stopping point.
-- **Chunk 3 — single-probe families (class i tail + v).** Migrate the rapid parity differentials and the
-  mutation+post-state writes onto Trials; retire `seedAndCompareIn` (it becomes a `findTrial`).
-- **Chunk 4 — fixed-fixture runners (class iv). _Done._** Re-expressed `payloadExecutor`/`payloadChecker` as
-  the table-driven Trial family over `runChecks`, preserving the hermetic/conformance split + the `RunnerDef`
-  contract. Built the command-outcome arm (`cmdOutcome` + the named relations) + the name-set relations +
-  `parseError`, and migrated 10 of the 13 runners; `dropDatabaseOutcome` + the 2 cursor runners deferred to
-  chunk 5 (the §6 carve note).
-- **Chunk 5 — carried state (class iii). _Done._** Migrated every identical-command stateful family onto Probe
-  sequences over `runChecks`/`runSeq`:
-  - **5.2 — cursors** (find→getMore) as a `seqState.cursorID` Seq: `cursorOpenProbe` carries each backend's own
-    server cursor id, `getMoreBatchProbe`/`getMoreErrorProbe` read it back (I5, pinned by
-    `TestSeqCarriesCursorID`); this absorbed the two cursor-carried class-(iv) runners (`cursorBatch`,
-    `commandError`) deferred from chunk 4.
-  - **5.3 — I3.** The chunk-4-era plan to cut the oracle-down latch onto `Backends` is **dropped** — the
-    process-wide package global is the correct home (a per-test `backends` latch regresses cross-test fast-fail
-    with no I3-enforcement gain; see §5 I3).
-  - **5.4 — `dropDatabaseOutcome`** (the third chunk-4 deferral): a `cmdParityProbe` (success/failure + code
-    parity, reply non-contractual) over the cross-database seed, with the empty post-state read back via the
-    db-parameterized `findProbeOnDB`.
-  - **5.5 — the index DDL families** (`TestDiffIndexes`/`UniqueIndexes`/`PartialIndexes`/`Hint`;
-    `NumericIndexPath` was already a `findProbe` Seq): a new index arm (`createIndexesProbe`/`listIndexesProbe`/
-    `dropIndexesProbe` over closed projected-outcome relations) plus the `insertProbe`/`deleteProbe`/
-    `findHintProbe`/`aggCmdProbe` write/hint probes. (A vacuous-assertion bug in the partial-index membership
-    scenario, pre-existing and surfaced during the migration, was fixed in the same chunk.)
-  - **5.6 — `$out`/`$merge`** (class v: mutation + post-state): the write stage via `aggCmdProbe`, the target
-    read back via `collectionByIDProbe` (`aggProbe` with a leading `$sort{_id:1}`, Logical), the `$merge` 'on'
-    index via `createIndexesProbe`.
-  - **5.7 — close-out.** Recorded the full stateful-family collapse in `testing.md`: every class-(iii) family
-    is a `Seq` over `runChecks`/`runSeq`, and the §6 mapping is fully realized.
-- **Chunk 5.8 — full imperative-tail collapse (scope extension; user-requested). _Done._** Chunks 2–5
-  migrated the bespoke drivers and the class (i)–(v) *families*; a robust package-wide scan then found a tail
-  of **standalone imperative differentials** — individual tests (and their non-`Test` helpers) that called the
-  shared `compareResults`/`compareX` oracle directly rather than through a bespoke driver, so they were outside
-  the §6 family inventory. To make I4 total (no differential routes around the core), all were migrated onto the
-  typed core in seven reviewed slices (window/group, aggregate-reshape, pipeline-stages, update/projection,
-  command-CRUD, update-composites, and the scattered expr/query/expr-errors tail). New vocabulary added along
-  the way: `graphLookupProbe` (per-backend closure-array normalization), `findProjProbe`, `fieldTypeProbe`,
-  `updateCheckedProbe`/`findCheckedProbe` (the update/find twins of `aggCmdCheckedProbe`), and
-  `findBothFailProbe` (both-reject with a data-dependent code). The imperative post-state helper
-  `compareFindAllByID` and the one-use `withSeededColl` were promoted onto `findProbe`/`runSeq` and deleted.
-  Two latent defects surfaced and were fixed in-band: a vacuous partial-index assertion (5.5, its own commit)
-  and a `TestDiffGroupSetMergeRapid` partial-migration the original `func Test` scan had masked. End state:
-  **zero imperative two-runner compare sites in the suite.**
-- **Chunk 6 — close-out. _Done._** Promoted the lasting rationale into `testing.md` (the core *is* the §4/§5/§7
-  realization, and the collapse is total); updated `architecture.md`'s package graph for `bsoncompare`; made
-  this doc self-contained (the shape classes live in §6, the algebra in §2) and deleted the exploration spike
-  that grounded chunk 0 — its findings are promoted here and into §8/§10; git holds the file.
+The implementation is organized around these current components:
+
+- **`internal/bsoncompare`** — the hermetic compare oracle: closed `bsoncompare.Spec` modes plus document
+  relations.
+- **`internal/mongotest` typed core** — `move[O]`, `Check`, `runSeq`/`runChecks`, and typed relation builders.
+- **Region and property trials** — region runs, `$convert`/`$toUUID`/`$toHashedIndexKey`, and `$rand` all lower
+  to Trials/Seqs with typed relations.
+- **Command and fixture arms** — command-outcome, name-set, both-reject, fail-loud, lenient, create/rename/drop,
+  listCollections/listDatabases, stage/meta parse errors, and parse-error fixtures all route through
+  `runChecks`.
+- **Stateful families** — cursors carry each backend's cursor id in `seqState`; identical-command stateful
+  families are Probe sequences; cross-resource post-state reads use typed probes.
+- **Imperative tail** — all differentials in `internal/mongotest` route through the typed core. Direct calls to
+  `compareResults`/`compareX` are limited to relation builders and their unit tests.
+
+Maintenance rule: new differentials add a typed probe/relation or a named property relation; test bodies do not
+perform ad-hoc two-backend compares.
 
 ## 8. Decisions (settled)
 
 - **D1 — carried state** → **one `move`/`seqState` shape; rapid generates the sequences, fixed matrices are
   enumerated.** Settled up front (§4.3, proven §4.1) so the core shape does not foreclose it.
 - **D2 — relations** → **keep `compareSpec` as a closed enum (in `bsoncompare`); type the builders for I4.**
-  *Reversed from the earlier "fold into typed `Cmp` closures":* the fold manufactured an ad-hoc-comparator
-  hole that the closed enum does not have (§10).
+  Closed data is the contract surface; typed builders provide run↔compare linkage.
 - **D3 — cadence** → **checkpoint each chunk** (implement + adversarial loop + commit + report; the user
   reviews between).
-- **D4 — I1 enforcement** → **the closed `compareSpec` enum + `bsoncompare` ownership.** *Reversed from the
-  earlier "meta-test/allowlist" and the "sealed package":* no source scan, no separate engine package —
-  both guarded a non-hole at real cost (§10).
+- **D4 — I1 enforcement** → **the closed `compareSpec` enum + `bsoncompare` ownership.** No source scan or
+  separate engine package is needed because the framework's compare entry points accept only the closed spec.
 - **D5 — package boundary** → **extract only the hermetic compare oracle (`bsoncompare`); keep the run
   machinery + core + families in `mongotest`.** The boundary is *compare oracle ⊥ test machinery* (§3).
 - **D6 — projection policy** → **the constructed-doc-paths set is supplied per probe by the family**, not
@@ -374,7 +299,7 @@ three deferred runners landed in chunk 5: the two cursor runners as a `seqState.
 ## 9. Spec-first collapse-check
 
 `canonical = testing.md §4 (differential primitive), §5 (compare oracle / contract-relevant projection),
-§7 (model-based/stateful); surface.md §8.1/§11.4c (the runner contract this subsumes). contract = a
+§7 (model-based/stateful); surface.md §8.1/§11 (the runner contract this subsumes). contract = a
 symmetric dual-backend differential comparing exactly the contract-relevant projection. mechanism = a
 hermetic compare-oracle package (bsoncompare, closed compareSpec) + a typed core in mongotest (move[O] over
 per-backend seqState, run by runSeq; Probe = state-ignoring move, carried Step = state-using move; relations
@@ -382,19 +307,3 @@ are typed builders over the closed compareSpec). collapse-check = faithful: not 
 the dialer + each backend's own handles — I2; no capability the untyped §4 Op/Compare lacked, only narrower
 types), not coarser (every §5 mode preserved as a closed compareSpec; I1 intact), not foreclosing (the
 carried-state shape is settled and proven up front — §4.1/§4.3 — so cursors compose without a retrofit).`
-
-## 10. Abandoned approaches (recorded so they are not re-attempted)
-
-- **(a) Fold `compareSpec` into typed `Cmp` closures, same-package, + a `go/ast` scan to enforce I1.**
-  Abandoned. `compareSpec` is *already* a closed enum, so I1 is *already* structural; the fold replaced
-  closed data with an open closure, manufacturing an ad-hoc-comparator hole, then a source scan tried to
-  re-forbid what the types now allowed. The scan was an escape hatch enforcing a guarantee no single-package
-  design can or ever did make (a trial can always write `bytes.Equal`).
-- **(b) A sealed `internal/diffcore` "engine" package** (Cmp's `relate` unexported across the boundary, so
-  `mongotest` cannot forge a relation). The seal *worked* (compile-proven) but guarded the same non-hole as
-  (a), at real cost confirmed in the tree: it forced operator knowledge (`constructedDocPaths*`) into the
-  engine or stranded `runAggregate` outside it; welded the hermetic compare oracle to the driver + rapid;
-  required a package-global oracle-down latch; and its `Probe[O]` ("one Run, both backends") **foreclosed**
-  the carried-state cursor case. The corrected design (this doc) keeps the closed enum (I1), types the
-  builders (I4), extracts only the genuinely-hermetic oracle (separation), and settles carried state up
-  front (no foreclosure). Git holds both prototypes.
