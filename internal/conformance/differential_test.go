@@ -436,6 +436,10 @@ func appendConstructedExprDocPaths(paths *[]string, path string, expr any) {
 // insertBoth inserts docs into coll on both backends.
 func insertBoth(t failer, b *backends, coll string, docs []bson.Raw) {
 	t.Helper()
+	if len(docs) == 0 {
+		return // an empty InsertMany is rejected by the driver/oracle; the collection is already cleared,
+		// so "insert nothing" leaves a genuinely empty collection (matching runSeq's empty-batch handling).
+	}
 	guardOracle(t)
 	ctx := context.Background()
 	payload := make([]any, len(docs))

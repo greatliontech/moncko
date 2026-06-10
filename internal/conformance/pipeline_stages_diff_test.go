@@ -197,7 +197,7 @@ func TestDiffFacetRapid(t *testing.T) {
 // from/as, only-one-of-local/foreign, unknown arg, non-string from). ---
 
 func genLookupKeyField(t *rapid.T, d bson.D, field, tag string) bson.D {
-	switch rapid.IntRange(0, 7).Draw(t, "lk"+tag) {
+	switch rapid.IntRange(0, 9).Draw(t, "lk"+tag) {
 	case 0:
 		// field absent (missing → joins on null)
 	case 1:
@@ -212,6 +212,17 @@ func genLookupKeyField(t *rapid.T, d bson.D, field, tag string) bson.D {
 		// array with a regex + an int: the multi-value join must match the regex by EQUALITY, never
 		// pattern-match a string foreign value ($or-of-$eq, not $in).
 		d = append(d, bE(field, bson.A{bson.Regex{Pattern: "^[0-4]$", Options: ""}, int32(rapid.IntRange(0, 4).Draw(t, "lkr"+tag))}))
+	case 6:
+		// a sub-document {k:v} — a dotted join (a.k) descends into it; a single-field join keys on the
+		// whole (field-order-sensitive) document.
+		d = append(d, bE(field, bD(bE("k", int32(rapid.IntRange(0, 4).Draw(t, "lkdk"+tag))))))
+	case 7:
+		// an array of sub-documents — a dotted join (a.k) flattens k across the elements (the array-in-path
+		// traversal); a single-field join keys on the whole array.
+		d = append(d, bE(field, bson.A{
+			bD(bE("k", int32(rapid.IntRange(0, 4).Draw(t, "lkda"+tag)))),
+			bD(bE("k", int32(rapid.IntRange(0, 4).Draw(t, "lkdb"+tag)))),
+		}))
 	default:
 		d = append(d, bE(field, int32(rapid.IntRange(0, 4).Draw(t, "lkv"+tag))))
 	}
@@ -252,7 +263,13 @@ func genLookupStage(t *rapid.T, foreign string) bson.D {
 			bD(bE("$lookup", bD(bE("from", int32(5)), bE("localField", "a"), bE("foreignField", "b"), bE("as", "j")))),                     // from not string → 9
 		}).Draw(t, "lbad")
 	}
-	return bD(bE("$lookup", bD(bE("from", foreign), bE("localField", "a"), bE("foreignField", "b"), bE("as", "joined"))))
+	// Single-component join (a == b), or a dotted join (a.k == b.k) that descends into a sub-document and,
+	// when the field is an array of sub-documents, flattens k across the elements (the array-in-path join).
+	lf, ff := "a", "b"
+	if rapid.Bool().Draw(t, "ldotted") {
+		lf, ff = "a.k", "b.k"
+	}
+	return bD(bE("$lookup", bD(bE("from", foreign), bE("localField", lf), bE("foreignField", ff), bE("as", "joined"))))
 }
 
 // TestDiffLookupRapid: a random equality-form $lookup over two reused collections must agree with the

@@ -351,7 +351,7 @@ func TestDiffFindRapid(t *testing.T) {
 	coll := freshColl()
 	defer dropColl(b, coll)
 	rapid.Check(t, func(t *rapid.T) {
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)
@@ -371,7 +371,7 @@ func TestDiffCountRapid(t *testing.T) {
 	defer dropColl(b, coll)
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)
@@ -446,7 +446,7 @@ func TestDiffDistinctRapid(t *testing.T) {
 	defer dropColl(b, coll)
 	rapid.Check(t, func(t *rapid.T) {
 		clearColl(t, b, coll)
-		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		n := rapid.IntRange(0, 8).Draw(t, "ndocs")
 		docs := make([]bson.Raw, n)
 		for i := range docs {
 			docs[i] = genExprDoc(t, i)

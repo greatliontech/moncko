@@ -61,6 +61,18 @@ func genBitUpdate(t *rapid.T) bson.D {
 		return bD(bE("$bit", bD(bE(path, bD(bE("nope", int32(1))))))) // unknown operator
 	case 3:
 		return bD(bE("$bit", bD(bE(path, bD(bE("and", float64(2))))))) // non-integer operand
+	case 4:
+		// several bit ops in one $bit, mixed int32/int64 operands — folded in element order, widening the
+		// field to int64 if any operand is a long (SafeNum); the multi-op fold a single op never reaches.
+		ops := bD()
+		for _, o := range rapid.SampledFrom([][]string{{"and", "or"}, {"or", "xor"}, {"and", "xor"}, {"and", "or", "xor"}, {"xor", "or", "and"}}).Draw(t, "bmops") {
+			if rapid.Bool().Draw(t, "bmlong_"+o) {
+				ops = append(ops, bE(o, int64(rapid.IntRange(-8, 8).Draw(t, "bml_"+o))))
+			} else {
+				ops = append(ops, bE(o, int32(rapid.IntRange(-8, 8).Draw(t, "bmi_"+o))))
+			}
+		}
+		return bD(bE("$bit", bD(bE(path, ops))))
 	default:
 		return bD(bE("$bit", bD(bE(path, bD(bE(op, operand))))))
 	}
@@ -118,7 +130,7 @@ func genPullDoc(t *rapid.T, id int) bson.Raw {
 // (equality), a query-operator object ($gt / $in — a predicate on each element), and a non-operator
 // object ({k: N} — a query matched against document elements).
 func genPullUpdate(t *rapid.T) bson.D {
-	switch rapid.IntRange(0, 3).Draw(t, "pmode") {
+	switch rapid.IntRange(0, 4).Draw(t, "pmode") {
 	case 0:
 		return bD(bE("$pull", bD(bE("arr", int32(rapid.IntRange(0, 6).Draw(t, "peq"))))))
 	case 1:
@@ -128,6 +140,11 @@ func genPullUpdate(t *rapid.T) bson.D {
 			return int32(rapid.IntRange(0, 6).Draw(t, "pini"))
 		}), 0, 3).Draw(t, "pinn"))
 		return bD(bE("$pull", bD(bE("arr", bD(bE("$in", lst))))))
+	case 3:
+		// an unknown $-prefixed first key: moncko routes on HasPrefix("$") to a wrapped predicate, mongod on
+		// parsePathAcceptingKeyword — both must reject the unknown operator with the same error code.
+		op := rapid.SampledFrom([]string{"$foo", "$nope", "$notanop"}).Draw(t, "pbadop")
+		return bD(bE("$pull", bD(bE("arr", bD(bE(op, int32(1)))))))
 	default:
 		return bD(bE("$pull", bD(bE("arr", bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pok"))))))))
 	}
