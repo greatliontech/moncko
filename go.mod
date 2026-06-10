@@ -1,6 +1,6 @@
 module github.com/greatliontech/moncko
 
-go 1.26.3
+go 1.25.10
 
 require (
 	github.com/ericlagergren/decimal v0.0.0-20240411145413-00de7ca16731
