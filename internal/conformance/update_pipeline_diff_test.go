@@ -23,7 +23,7 @@ func genUpdatePath(t *rapid.T) string {
 }
 
 func genUpdate(t *rapid.T) bson.D {
-	switch rapid.IntRange(0, 6).Draw(t, "uop") {
+	switch rapid.IntRange(0, 7).Draw(t, "uop") {
 	case 0: // replacement document — no operators, no _id, so the original _id is preserved.
 		d := bD()
 		for _, f := range updateFields {
@@ -44,9 +44,18 @@ func genUpdate(t *rapid.T) bson.D {
 		src := rapid.SampledFrom(updateFields).Draw(t, "rsrc")
 		dst := rapid.SampledFrom([]string{"a", "b", "c", "d"}).Draw(t, "rdst")
 		return bD(bE("$rename", bD(bE(src, dst))))
-	default: // multi-operator: $set + $setOnInsert on distinct fields ($setOnInsert applies only on upsert-insert).
+	case 6: // multi-operator: $set + $setOnInsert on distinct fields ($setOnInsert applies only on upsert-insert).
 		pair := rapid.SampledFrom([][2]string{{"a", "b"}, {"b", "c"}, {"a", "c"}, {"c", "a"}, {"b", "a"}}).Draw(t, "soipair")
 		return bD(bE("$set", bD(bE(pair[0], genConst(t)))), bE("$setOnInsert", bD(bE(pair[1], genConst(t)))))
+	default: // conflicting operators on the same/prefix path → ConflictingUpdateOperators (40), no state change.
+		switch rapid.IntRange(0, 2).Draw(t, "conflict") {
+		case 0:
+			return bD(bE("$set", bD(bE("a", genConst(t)))), bE("$inc", bD(bE("a", int32(1))))) // same path, two operators
+		case 1:
+			return bD(bE("$set", bD(bE("a", genConst(t)), bE("a.b", genConst(t))))) // a is a prefix of a.b, one operator
+		default:
+			return bD(bE("$set", bD(bE("a", genConst(t)))), bE("$unset", bD(bE("a", "")))) // same path across operators
+		}
 	}
 }
 

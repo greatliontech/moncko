@@ -156,12 +156,39 @@ func parseOperators(elems []bson.RawElement, filters arrayFilterSet) (Update, er
 	if len(u.mods) == 0 {
 		return nil, mongoerr.New(mongoerr.CodeFailedToParse, "'$' update operator must specify at least one field")
 	}
+	// No two modifier paths may touch conflicting positions — one a prefix of (or equal to) another
+	// (MongoDB 8.0 ConflictingUpdateOperators), e.g. {$set:{a:1},$inc:{a:1}} or {$set:{a:1,"a.b":2}}.
+	// Detected at parse, before any document is touched, so a conflicting update changes no state.
+	for i := range u.mods {
+		for j := i + 1; j < len(u.mods); j++ {
+			if at, with, ok := pathConflict(u.mods[i].path, u.mods[j].path); ok {
+				return nil, mongoerr.Newf(mongoerr.CodeConflictingUpdateOperators,
+					"Updating the path '%s' would create a conflict at '%s'", with, at)
+			}
+		}
+	}
 	for id := range filters {
 		if !used[id] {
 			return nil, unusedFilterErr(id)
 		}
 	}
 	return u, nil
+}
+
+// pathConflict reports whether two modifier paths conflict — one is a prefix of (or equal to) the other,
+// component-wise (so siblings like a.b vs a.c do not conflict, but a vs a.b and a vs a do). It returns the
+// shorter path (the conflict point `at`) and the longer (`with`).
+func pathConflict(a, b []string) (at, with string, ok bool) {
+	n := min(len(a), len(b))
+	for k := 0; k < n; k++ {
+		if a[k] != b[k] {
+			return "", "", false // diverge before either ends → sibling paths, no conflict
+		}
+	}
+	if len(a) <= len(b) {
+		return strings.Join(a, "."), strings.Join(b, "."), true
+	}
+	return strings.Join(b, "."), strings.Join(a, "."), true
 }
 
 // validatePositional checks the array-filter placeholders in a path against the declared filters
