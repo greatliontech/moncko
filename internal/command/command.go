@@ -123,7 +123,7 @@ var commandSpecs = []commandSpec{
 	strictSpec("update", (*Dispatcher).update),
 	strictSpec("delete", (*Dispatcher).delete),
 	strictSpec("findandmodify", (*Dispatcher).findAndModify),
-	lenientSpec("bulkwrite", (*Dispatcher).bulkWrite),
+	strictSpec("bulkwrite", (*Dispatcher).bulkWrite),
 
 	// DDL
 	strictSpec("create", (*Dispatcher).create),

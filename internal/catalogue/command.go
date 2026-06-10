@@ -48,7 +48,7 @@ func commandDecls() []surface.AtomDecl {
 		commandAtom("update", commandDifferential("write result", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
 		commandAtom("delete", commandErrorCode("unknown top-level field")),
 		commandAtom("findandmodify", commandDifferential("modify result", surface.CompareLogicalOrdered, surface.PlacementCommandReply)),
-		commandAtom("bulkwrite", commandFailLoud("bulkWrite", "recognized command")),
+		commandAtom("bulkwrite", commandDifferential("bulk write result", surface.CompareLogicalOrdered, surface.PlacementCursorReply)),
 
 		// DDL
 		commandAtom("create", createReply(), commandErrorCode("unknown top-level field")),
@@ -351,6 +351,15 @@ var commandOptionDecls = func() []commandOption {
 			loud("let", "command variables"),
 			unimpl("runtimeConstants"),
 			acc("encryptionInformation"), acc("sampleId"), acc("bypassEmptyTsReplacement"), acc("stmtId"), acc("collectionUUID"),
+		}}},
+		// bulkWrite's IDL is strict; its top-level field set (mongo r8.0.23 src/mongo/db/commands/bulk_write.idl
+		// BulkWriteCommandRequest) is declared so an unknown top-level field loud-fails (IDLUnknownField) as the
+		// oracle does. let is loud-failed like the sibling write commands (the per-op structure is validated in
+		// the handler's parseBulkOps).
+		{wire: "bulkwrite", display: "bulkWrite", meta: surface.CommandMeta{Options: []surface.OptionDecl{
+			acc("ops"), acc("nsInfo"), acc("cursor"), acc("bypassDocumentValidation"), acc("ordered"),
+			acc("stmtId"), acc("stmtIds"), acc("errorsOnly"), acc("bypassEmptyTsReplacement"),
+			loud("let", "command variables"),
 		}}},
 
 		// DDL

@@ -19,6 +19,7 @@ func addCommandDifferentialEvidence(m map[string][]string) {
 		m[key] = append(m[key], tests...)
 	}
 	cite("aggregate", "pipeline results", "TestDiffAggregateRapid")
+	cite("bulkwrite", "bulk write result", "TestDiffBulkWriteRapid")
 	cite("update", "write result", "TestDiffUpdateRapid")
 	cite("findandmodify", "modify result", "TestDiffFindAndModifyRapid")
 	cite("createindexes", "index reply", "TestDiffIndexes", "TestDiffUniqueIndexes")

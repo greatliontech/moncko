@@ -69,6 +69,9 @@ var failLoudAdminCommandFixtures = []failLoudCommandFixture{
 }
 
 var failLoudUnsupportedCommandOptionFixtures = []failLoudCommandFixture{
+	{name: "bulkWrite-let", db: "admin", cmd: func(coll string) bson.D {
+		return bD(bE("bulkWrite", int32(1)), bE("ops", bson.A{bD(bE("insert", int32(0)), bE("document", bD(bE("x", int32(1)))))}), bE("nsInfo", bson.A{bD(bE("ns", "d."+coll))}), bE("let", bD(bE("x", int32(1)))))
+	}, evidence: []surfaceRef{{surface.FamilyOption, "bulkWrite.let", "command variables"}}},
 	{name: "find-collation", cmd: func(coll string) bson.D {
 		return bD(bE("find", coll), bE("filter", bD()), bE("collation", bD(bE("locale", "simple"))))
 	}, evidence: []surfaceRef{{surface.FamilyOption, "find.collation", "simple collation"}}},
@@ -314,9 +317,6 @@ var bothRejectQueryFixtures = []failLoudCommandFixture{
 // placement. Each sends the command minimally over the seeded collection; oracle posture probed
 // (docs/design/surface.md §3.2). bulkWrite/killAllSessions run on the admin db.
 var failLoudCommandUnimplFixtures = []failLoudCommandFixture{
-	{name: "bulkWrite", db: "admin", cmd: func(coll string) bson.D {
-		return bD(bE("bulkWrite", int32(1)), bE("ops", bson.A{bD(bE("insert", int32(0)), bE("document", bD(bE("x", int32(1)))))}), bE("nsInfo", bson.A{bD(bE("ns", "d."+coll))}))
-	}, evidence: []surfaceRef{{surface.FamilyCommand, "bulkWrite", "recognized command"}}},
 	{name: "compact", cmd: func(coll string) bson.D { return bD(bE("compact", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "compact", "recognized collection command"}}},
 	{name: "reIndex", cmd: func(coll string) bson.D { return bD(bE("reIndex", coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "reIndex", "recognized collection command"}}},
 	{name: "dataSize", cmd: func(coll string) bson.D { return bD(bE("dataSize", "d."+coll)) }, evidence: []surfaceRef{{surface.FamilyCommand, "dataSize", "recognized command"}}},
