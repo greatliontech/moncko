@@ -37,7 +37,7 @@ last second of the representable range.
 
 ## Current handling (the workaround this issue tracks)
 
-The overflow agreement differential (`TestDiffDateArithOverflow`, `internal/mongotest/`) draws its extreme
+The overflow agreement differential (`TestDiffDateArithOverflow`, `internal/conformance/`) draws its extreme
 Datetime operands as **exact-second multiples** (`secs * 1000`), where `floorDiv == trunc` and the remainder
 is zero, so moncko's and mongod's overflow boundary coincide and the gross-overflow guards are exercised
 cleanly. The sub-second ±1-second edge is excluded from that envelope — the same curated-exclusion pattern

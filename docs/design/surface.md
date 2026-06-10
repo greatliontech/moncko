@@ -28,7 +28,7 @@ separate "operator-declaration facility" and catalogue; they are one thing.
 | **Definition** | *which atoms exist* — the family enumeration, every in-scope atom | **the spine** |
 | **Contract** | the `Guarantee` rows — expectation / compare / oracle / placement | **the spine** |
 | **Dispatch** | the routing: name → typed `Exec`, plus the unknown-name rule | **split** — name-set + unknown-name rule on the spine; the typed `Exec` is *attached* (§5) |
-| **Evidence** | executable proof the contract holds | **split** — the runner *contract* on the spine; the *proof* (payloads + differential) in `internal/mongotest` (§8.1) |
+| **Evidence** | executable proof the contract holds | **split** — the runner *contract* on the spine; the *proof* (payloads + differential) in `internal/conformance` (§8.1) |
 
 The spine is the single source of truth for Definition + Contract + the dispatch *contract*.
 Implementation and tests are **attachment layers** hung off it:
@@ -97,7 +97,7 @@ edge**, and the next-weaker region picks up beyond it.
 runner :: atom : Exec`. The spine declares the region as **definition** — its guarantee strength (`compare` /
 `expectation` / `placement`) and the input kinds it claims (data, e.g. `operand kind ∈ {decimal}`). The
 **generator+compare** — emitting inputs in the region and asserting its strength — is the typed attachment in
-the test layer (mongotest), joined to the declared region by name. Same production↔test boundary as `Exec`
+the test layer (conformance), joined to the declared region by name. Same production↔test boundary as `Exec`
 and the runner contracts.
 
 **"Prove the full input space"** cannot mean enumerating all BSON; it means meta-properties over the regions
@@ -180,7 +180,7 @@ without dragging every family's types into one package (§5, §7):
 - **Evidence-runner contracts** — one `surface.RunnerDef` per runner token: the row-shape + case
   domain a row using that runner must satisfy (§8.1). Data-only; it joins the
   `EvidenceRunner.allowsCase` domain the spine already owns. The runner's *execution* (payloads, the
-  differential) is mongotest's, not the spine's.
+  differential) is conformance's, not the spine's.
 
 What the spine does **not** hold is the typed `Exec` (the parser/handler function), nor any runner
 *execution*. Those are the things it structurally cannot hold (§5, §8.1).
@@ -231,11 +231,11 @@ internal/{command,query,expr,pipeline}
    │                  read catalogue definition-metadata for runtime behaviour (e.g. $facet rejects
    │                  facetDisallowed stages). Depend on internal/catalogue.
    │
-internal/mongotest  — attach Evidence to catalogue contract rows; read the spine to select coverage.
+internal/conformance  — attach Evidence to catalogue contract rows; read the spine to select coverage.
                       Test-only.
 ```
 
-`surface` (vocabulary) ← `catalogue` (content) ← families (bind `Exec`) ← `mongotest` (evidence).
+`surface` (vocabulary) ← `catalogue` (content) ← families (bind `Exec`) ← `conformance` (evidence).
 Acyclic, and `command` remains the only package that knows wire shapes (architecture §4). The
 catalogue is a shared **dependency hub**, which the families already nearly are with respect to
 `internal/surface`.
@@ -243,7 +243,7 @@ catalogue is a shared **dependency hub**, which the families already nearly are 
 ## 8. The bridge — meta-tests that bind the three layers
 
 The spine is only single-source-of-truth if drift is impossible. The meta-tests (hermetic, in
-`internal/mongotest` and `internal/catalogue`) enforce:
+`internal/conformance` and `internal/catalogue`) enforce:
 
 - **Binding ⊆ definition** — every `Exec` a family binds names a declared catalogue slot; binding an
   undeclared name fails at construction. (No family can invent an atom outside the spine.)
@@ -255,7 +255,7 @@ The spine is only single-source-of-truth if drift is impossible. The meta-tests 
   of the spine's declared names for that family, and surfaces the *declared-but-unbound* set as the
   live, countable "unimplemented" backlog (§3). Its **converse** — every *declared* atom carries at least
   one attributed guarantee row (§3.2), so none is bare — is `TestSurfaceFamiliesAreTotal`
-  (`internal/mongotest/surface_families_total_test.go`), green across all five dispatch families. (The
+  (`internal/conformance/surface_families_total_test.go`), green across all five dispatch families. (The
   command family keys some rows by display name while its atoms are the wire name, so that family's check
   lower-cases; wire == ToLower(display).)
 - **Completeness (input space)** — for each atom the declared regions are a **layered cover** of its
@@ -272,7 +272,7 @@ A slot has **three** typed attachments, not two, and the third needs the same ca
 
 **The asymmetry.** `Exec` is *production* behaviour: it lives in the family package, bound to the slot
 by the atom **name** (a string). An **evidence runner** is *test* behaviour: it needs the two
-backends, the driver, BSON payloads — so it lives in `internal/mongotest`, which is test-only and
+backends, the driver, BSON payloads — so it lives in `internal/conformance`, which is test-only and
 *above* production in the §7 graph. The spine therefore **cannot** hold a runner the way a family
 holds `Exec`; the runner binds to the row by a **runner token** (`surface.EvidenceRunner`, a string).
 That token is not a wart — it is the test-side twin of the atom name: the data-only join key between a
@@ -285,20 +285,20 @@ slot and a typed attachment whose type the spine is forbidden to import.
 > Anything referencing the harness (`*backends`, `*testing.T`, the driver) **cannot** live on the
 > spine at all (§7 leaf rule).
 
-By that line, today's `internal/mongotest` mixes two kinds of private struct:
+By that line, today's `internal/conformance` mixes two kinds of private struct:
 
 - **A contract, leaked.** Each runner's *row-shape* — the `(expectation, compare, oracle, placement)`
   a row using it must have — is asserted in *three* places: the production helper *sets* it
-  (`internal/pipeline/surface.go` `stageParseError`), a private mongotest predicate *re-checks* it
+  (`internal/pipeline/surface.go` `stageParseError`), a private conformance predicate *re-checks* it
   (`isStageParseErrorSurface`), and `surface.EvidenceRunner.allowsCase` already owns the *case half* of
   the same contract. One contract, three sources that must agree — a structural-enforcement violation.
 - **Provider machinery, correctly private.** The payload schema (`{label, cmd, expectedCode}`), the
   typed driver, `*backends`, the setup enums, the rename state matrix, the `run` closures.
-  Single-party, harness-touching; these are mongotest's *implementation* of the contract and stay
+  Single-party, harness-touching; these are conformance's *implementation* of the contract and stay
   private. Hoisting them to the spine would make `surface` accrete every provider's internals — the
   mirror-image failure of the emergent surface (§1).
 
-**The fix: promote the runner *contract* to the spine; keep the runner *implementation* in mongotest.**
+**The fix: promote the runner *contract* to the spine; keep the runner *implementation* in conformance.**
 Join the row-shape to the case domain `allowsCase` already holds, as one data-only definition (it
 lives in `surface`, the evidence vocabulary, beside the `EvidenceRunner` enum):
 
@@ -325,7 +325,7 @@ so it is one runner permitting a placement set, not three runners. A runner is *
 `AllowedCases`, and every `RequiredCase` is present. **Fixed-set** runners (createCommandReply,
 dropCommandReply, dropDatabaseOutcome, listDatabases/listCollections, renameCommandReply) set
 `RequiredCases = AllowedCases` (a row must declare the whole set — this collapses the per-runner
-`expectedCases` predicates mongotest used to hold); **per-row** runners (stageParseError, metaParseError)
+`expectedCases` predicates conformance used to hold); **per-row** runners (stageParseError, metaParseError)
 leave `RequiredCases` empty (each row declares its own non-empty subset). The row-shape half is checked by
 `Guarantee.RunnerConsistent` (expectation/oracle equal, compare/placement ∈ the permitted sets), which
 replaces the per-runner `isXSurface` predicates.
@@ -334,16 +334,16 @@ The triplication then collapses to one source:
 
 - **Production** builds rows *from* the def — the `stageParseError` / `failLoud` / `parity` helpers
   stop hand-setting the four fields and read them from `Runners[…]`, so they cannot drift.
-- **mongotest** validates a row by comparing it to `Runners[row.Evidence.Runner]`;
+- **conformance** validates a row by comparing it to `Runners[row.Evidence.Runner]`;
   `isStageParseErrorSurface` and its siblings **delete**. `Evidence.Valid()` reads `AllowedCases` from
   the same record.
 
-**The runner implementation stays in mongotest — typed, behind one driver.** Mirror the per-atom-`Exec`
+**The runner implementation stays in conformance — typed, behind one driver.** Mirror the per-atom-`Exec`
 move on the test side: each runner is a typed payload `P` behind a `P`-erasing interface, so one
 registry and one generic meta-test replace the ~12 hand-rolled `TestX…PayloadsMatch…` clones:
 
 ```go
-// internal/mongotest — the runner IMPLEMENTATION. P is the payload type; the generic logic lives once.
+// internal/conformance — the runner IMPLEMENTATION. P is the payload type; the generic logic lives once.
 type runner[P any] struct {
     def      surface.RunnerDef                // the contract, read from the spine
     payloads map[string][]P                   // rowKey -> payloads
@@ -369,7 +369,7 @@ var evidenceRunners = []evidenceRunner{failLoudRunner, commandErrorRunner, stage
 + case-coverage validation) under the conformance tag too, moving it out of the hermetic suite (a
 coverage regression). The faithful collapse therefore splits the one interface into two registries that
 **share the payload builders**: a hermetic `payloadChecker[P]` (payloads + `valid` + coverage, in
-`internal/mongotest/surface_checkers_test.go`) driving one `checkRows`/`TestSurfaceGuaranteesHaveEvidence`
+`internal/conformance/surface_checkers_test.go`) driving one `checkRows`/`TestSurfaceGuaranteesHaveEvidence`
 pass, and a conformance `payloadExecutor[P]` (payloads + `run`, in `surface_executors_test.go`,
 `//go:build conformance`) driving one `execute`/`TestDiffSurfaceGuarantees` pass. The completeness clause becomes a
 bijection over **each** registry — `TestSurfaceCheckerRunnerBijection` (hermetic) and
@@ -401,9 +401,9 @@ production package owns the **typed `Exec` binding** for its family and reads sp
 runtime behaviour. The remaining ownership boundaries are:
 
 - `internal/surface` still owns the row schema and `Registry[T]` mechanics.
-- `internal/mongotest` still owns executable evidence (BSON payloads, generators, oracle setup); test
+- `internal/conformance` still owns executable evidence (BSON payloads, generators, oracle setup); test
   mechanics never move into production packages. The one evidence-related thing that joins the spine is
-  the runner *contract* (`RunnerDef`, data) — the *execution* stays in mongotest (§8.1).
+  the runner *contract* (`RunnerDef`, data) — the *execution* stays in conformance (§8.1).
 - No global mutable registration / no `init()` aggregation; the catalogue is a static value, families
   bind against it explicitly.
 
@@ -416,7 +416,7 @@ one ledger is the single source of truth for what exists and what is promised, t
 defined up front, every behaviour is exactly one of {verified-parity, opted-partial, unimplemented};
 mechanism = a central data-only definition spine (internal/catalogue) owning atom enumeration +
 contract + definition-metadata + unknown-name routing, with the typed Exec bound by family packages
-and test evidence attached by mongotest, the trichotomy made structural (bound/declared-unbound/
+and test evidence attached by conformance, the trichotomy made structural (bound/declared-unbound/
 undeclared); collapse-check = the spine is exactly the §6 ledger made first-class — not finer (it
 gains no behaviour; typed Exec stays in family packages, graph unchanged), not coarser (families gain
 no authority over what exists), not foreclosing (it is the artifact §6 already specified, and [D4]'s
@@ -439,7 +439,7 @@ whether or not an `Exec` is bound.
    the same declaration.
 4. **Evidence selection.** `catalogue.Guarantees()` is the selector for surface guarantees. Runner
    contracts are `surface.RunnerDef` data on the spine; executable payloads, generators, and oracle setup
-   stay in `internal/mongotest`.
+   stay in `internal/conformance`.
 5. **Runner registries.** Evidence uses two typed registries with shared payload builders: hermetic
    `payloadChecker[P]` for payload-shape/coverage validation and conformance `payloadExecutor[P]` for
    live differential execution. The split keeps payload-shape validation in the default hermetic suite.
@@ -464,7 +464,7 @@ whether or not an `Exec` is bound.
 3. **Catalogue authoring** — per-family files under `internal/catalogue`, **data-only** builders.
    An atom's input regions are an **explicit `surface.Partition`** (not flat rows): a strength-ordered,
    possibly-overlapping **layered cover** (§3.1). Each region declares its guarantee strength (data) and
-   is realized by a **per-region generator + compare** in `mongotest`; the differential **runs them all**
+   is realized by a **per-region generator + compare** in `conformance`; the differential **runs them all**
    (no routing classifier). The §8 **coverage / consistency** meta-tests enforce the layered cover; the
    **widening** pass tightens value-level boundaries.
 4. **Hermetic expected-code source.** The payload owns `expectedCode`, the live oracle proves it, and the
@@ -611,7 +611,7 @@ The **value-validation logic** (is `maxTimeMS ≥ 0`? is `singleBatch` a bool?) 
 it stays in `command`, the same way the typed `Exec` does (§5). An option's `Contracts` declare the
 *contract* (which error regions exist and are proven); the handler implements the *check*. So an
 `errorCode` contract is the contract→implementation split applied to a value rule: spine owns "there is a
-`negative` error for `find.maxTimeMS`," `command` owns the comparison, mongotest owns the proof. The two
+`negative` error for `find.maxTimeMS`," `command` owns the comparison, conformance owns the proof. The two
 pieces of validation that are **purely structural** — unknown-field rejection and unimplemented-option
 loud-fail — *do* collapse into derived code (they are `FieldNames`/`Unsupported` functions of the
 declaration).

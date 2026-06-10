@@ -33,5 +33,5 @@ generator.
 
 - `internal/value/summation.go` (`DoubleDoubleSum.GetDecimal`, `SumDecimalDD`, `AvgDecimalDD`).
 - `internal/command/group.go` (`sumAcc`/`avgAcc`).
-- `internal/mongotest/differential_test.go` (`TestDiffGroupDecimalAccumulators`, `TestDiffGroupRapid`).
+- `internal/conformance/differential_test.go` (`TestDiffGroupDecimalAccumulators`, `TestDiffGroupRapid`).
 - `docs/issues/decimal-update-bytes.md` (double→decimal NaN payload/cohort boundary).

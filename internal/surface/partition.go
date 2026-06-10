@@ -3,7 +3,7 @@ package surface
 import "slices"
 
 // OperandKind classifies an input value by BSON-type class — the data half of a region's input
-// characterization (docs/design/surface.md §3.1). A generic evaluator in internal/mongotest maps a concrete
+// characterization (docs/design/surface.md §3.1). A generic evaluator in internal/conformance maps a concrete
 // value to its kind; a region claims a set of kinds. Value-level boundaries *within* a kind (which decimals
 // are byte-exact) are not kinds — they are established by the widening discipline, not a static predicate.
 type OperandKind string
@@ -25,14 +25,14 @@ var AllOperandKinds = []OperandKind{OperandInt, OperandLong, OperandDouble, Oper
 // forms, exactly one of which a region carries. The sealed interface makes the illegal "two forms at once"
 // state UNREPRESENTABLE (the prior two-field Kinds/Classifier encoding admitted it and caught it with a runtime
 // panic in Partition.Rows). It stays data-only: each variant carries only data; a ClassifierToken's predicate
-// lives in internal/mongotest, joined by the token, exactly as Exec and runners are.
+// lives in internal/conformance, joined by the token, exactly as Exec and runners are.
 type Domain interface{ isDomain() }
 
 // KindSet is the TYPE-BASED form: a generic OperandKind evaluator routes (decimal vs double …); it claims a set
 // of BSON-type-class kinds — exactly the inputs on which the region's strength holds.
 type KindSet []OperandKind
 
-// ClassifierToken is the VALUE/STRUCTURAL form: a token bound to a predicate function in internal/mongotest (a
+// ClassifierToken is the VALUE/STRUCTURAL form: a token bound to a predicate function in internal/conformance (a
 // negative operand, a divergent double, an out-of-bounds $merge spec) where the boundary is not type-decidable.
 type ClassifierToken string
 
@@ -46,7 +46,7 @@ func (Wildcard) isDomain()        {}
 
 // Region is one layer of an atom's input-space partition (docs/design/surface.md §3.1): a guarantee of a
 // definite strength, the Domain of inputs it claims, and the runner contract that shapes its derived row. The
-// guarantee is realized in internal/mongotest by a per-region generator + compare, joined by the region Name.
+// guarantee is realized in internal/conformance by a per-region generator + compare, joined by the region Name.
 // A region is built into a Guarantee row through its runner contract (Partition.Rows), so it cannot drift.
 type Region struct {
 	Name      string
@@ -63,7 +63,7 @@ type Region struct {
 // the space as its strength survives; the weakest region of a concern covers its whole sub-space. Rows
 // derives one guarantee row per region; consistency (overlapping regions are strength-comparable) and
 // coverage (no gaps) are confirmed DYNAMICALLY by property tests over per-region predicates in
-// internal/mongotest (CompareImplies supplies the strength order) — the data-only spine reasons about neither.
+// internal/conformance (CompareImplies supplies the strength order) — the data-only spine reasons about neither.
 type Partition struct {
 	Regions []Region
 }

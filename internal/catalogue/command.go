@@ -8,7 +8,7 @@ import (
 // Commands returns the data-only command spine: every recognized command (lower-cased wire name) and its
 // command-atom guarantee rows (reply parity, lenient fail-loud, and the strict "unknown top-level field" /
 // "missing collection" errorCode rows). internal/command binds handlers against this with surface.Bind;
-// internal/mongotest attaches evidence to the same rows. The option/nested/index rows are NOT here — they
+// internal/conformance attaches evidence to the same rows. The option/nested/index rows are NOT here — they
 // derive from each command's CommandMeta (CommandOptionGuarantees, docs/design/surface.md §13).
 func Commands() surface.FamilyCatalogue {
 	return surface.NewFamilyCatalogue(surface.FamilyCommand, unknownCommand, unimplementedCommand, commandDecls())

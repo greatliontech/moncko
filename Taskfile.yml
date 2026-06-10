@@ -5,7 +5,7 @@ vars:
   # Value injected as MONCKO_ORACLE_GLIBC_TUNABLES → the oracle (mongod) container's GLIBC_TUNABLES.
   # On kernel 7.0.9 glibc's AVX-512 string/memcpy routines GP-fault inside mongod (SIGSEGV ~30s in);
   # this steers glibc to its safe variants — performance-only, results bit-identical, so the
-  # digest-pinned oracle stays a faithful trust anchor (see internal/mongotest/backends_test.go).
+  # digest-pinned oracle stays a faithful trust anchor (see internal/conformance/backends_test.go).
   # On a healthy host or in CI, run pristine by overriding it empty:  task conformance GLIBC_TUNABLES=
   GLIBC_TUNABLES: 'glibc.cpu.hwcaps=-AVX512F,-AVX512DQ,-AVX512VL,-AVX512BW'
   # rapid (property-test) cases per property. Override for a quick smoke or a deep hunt:
@@ -66,5 +66,5 @@ tasks:
       MONCKO_ORACLE_GLIBC_TUNABLES: '{{.GLIBC_TUNABLES}}'
     cmds:
       # Clear rapid's failure-replay cache so a run reflects the current code, not a stale shrink.
-      - rm -rf internal/mongotest/testdata/rapid
-      - go test -tags conformance ./internal/mongotest/ -rapid.checks={{.CHECKS}} {{if .SEED}}-rapid.seed={{.SEED}} {{end}}
+      - rm -rf internal/conformance/testdata/rapid
+      - go test -tags conformance ./internal/conformance/ -rapid.checks={{.CHECKS}} {{if .SEED}}-rapid.seed={{.SEED}} {{end}}

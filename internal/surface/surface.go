@@ -133,7 +133,7 @@ func (p Placement) Valid() bool {
 }
 
 // EvidenceRunner names the test-owned runner family that must provide executable evidence for a row.
-// Runner names are data-only selectors; executable mechanics stay in internal/mongotest.
+// Runner names are data-only selectors; executable mechanics stay in internal/conformance.
 type EvidenceRunner string
 
 const (
@@ -166,7 +166,7 @@ const (
 // switch — that would be a second copy of the runner set.
 
 // EvidenceCase names a semantic case a runner must cover for a row. Cases are intentionally data-only;
-// mongotest owns the concrete setup that realizes them.
+// conformance owns the concrete setup that realizes them.
 type EvidenceCase string
 
 const (
@@ -300,7 +300,7 @@ type Evidence struct {
 // RunnerDef is the data-only contract for one evidence-runner token (docs/design/surface.md §8.1): the
 // row-shape every guarantee using that runner must have, plus its case domain. It is the single source the
 // production row helpers build from and the meta-tests validate against — collapsing the triplication where
-// production set the shape, a mongotest predicate re-checked it, and allowsCase owned the case half.
+// production set the shape, a conformance predicate re-checked it, and allowsCase owned the case half.
 //
 // Expectation and Oracle are scalar. Compare and Placement are PERMITTED SETS (one element for most
 // runners): exprParity varies Compare by region (byteExact/logicalOrdered/boundedDoubleApprox); failLoud
@@ -491,7 +491,7 @@ var Runners = map[EvidenceRunner]RunnerDef{
 	},
 	// EvidenceExprTree attributes the combinator/control operators ($cond/$ifNull/$switch/$let/$literal/
 	// $const/$expr) — which have no operand-kind partition (the result kind is a sub-expression's, §3.1) —
-	// to the compositional expression-tree differential (genExpr in mongotest), which exercises each as a
+	// to the compositional expression-tree differential (genExpr in conformance), which exercises each as a
 	// tree node inside an $expr filter and byte-exactly compares the selected documents (ordered by _id):
 	// the docs echo verbatim through the filter, so byteExact is the precise guarantee its evidence proves
 	// (the same comparator EvidenceQueryTree declares for the matcher; TestDiffExprRapid → findProbe →
@@ -549,7 +549,7 @@ var Runners = map[EvidenceRunner]RunnerDef{
 	// EvidenceQueryTree attributes the implemented query operators (path: $eq/$gt/…/$bits*/$regex; pathless:
 	// $and/$or/$nor/$comment/$expr) — matcher nodes whose guarantee is that moncko selects the same
 	// documents as the oracle, with no operand-kind partition (the matcher analogue of EvidenceExprTree). It
-	// is evidenced by the compositional matcher-tree differential (genFilter in mongotest, run by
+	// is evidenced by the compositional matcher-tree differential (genFilter in conformance, run by
 	// TestDiffFindRapid), which exercises each as a filter node and byte-exactly compares the selected
 	// documents (ordered by _id) in the find cursor reply.
 	EvidenceQueryTree: {
@@ -733,7 +733,7 @@ type Catalogue interface {
 
 // StageMeta is the data-only constraint metadata for a pipeline-stage atom, as MongoDB defines it: the
 // properties a parser and the rapid generators need that are not the parser itself. It is read by
-// internal/pipeline for placement/validation and (later) by internal/mongotest generators
+// internal/pipeline for placement/validation and (later) by internal/conformance generators
 // (docs/design/surface.md §4, §12.1). The type is spine vocabulary; instances live in internal/catalogue.
 type StageMeta struct {
 	FacetDisallowed      bool // rejected inside $facet (CodeFacetStageNotAllowed)
@@ -744,7 +744,7 @@ type StageMeta struct {
 
 // AtomDecl is one atom's data-only declaration on the spine: its identity and its guarantee rows. It
 // carries no executable payload — Exec attaches in the owning family package (Bind) and evidence
-// attaches in internal/mongotest. Definition-metadata fields grow per family as the catalogue
+// attaches in internal/conformance. Definition-metadata fields grow per family as the catalogue
 // migration proceeds (docs/design/surface.md §12.1).
 type AtomDecl struct {
 	Atom       Atom

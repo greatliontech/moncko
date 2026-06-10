@@ -7,7 +7,7 @@ import "github.com/greatliontech/moncko/internal/surface"
 // operators, and the pipeline stages. It is the single selector by which tests enumerate the surface — the
 // catalogue IS the surface (docs/design/surface.md §8), so guarantee enumeration reads from the spine, not
 // from a reconstructed union of per-family declarations. The owning family packages bind Exec against these
-// same FamilyCatalogues; internal/mongotest attaches executable evidence to these rows.
+// same FamilyCatalogues; internal/conformance attaches executable evidence to these rows.
 func Guarantees() []surface.Guarantee {
 	var rows []surface.Guarantee
 	rows = append(rows, Commands().Guarantees()...)

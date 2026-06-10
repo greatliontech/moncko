@@ -1,0 +1,351 @@
+package conformance
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/catalogue"
+	"github.com/greatliontech/moncko/internal/mongoerr"
+	"github.com/greatliontech/moncko/internal/surface"
+)
+
+func TestSurfaceGuaranteesHaveEvidence(t *testing.T) {
+	rows := allSurfaceGuarantees()
+	evidence := surfaceEvidence()
+	boundedPaths := surfaceBoundedDoublePaths()
+	seen := map[string]surface.Guarantee{}
+	for _, row := range rows {
+		if row.Atom.Family == "" || row.Atom.Name == "" || row.Region == "" {
+			t.Fatalf("incomplete surface guarantee row: %#v", row)
+		}
+		if !row.Expectation.Valid() {
+			t.Fatalf("%s: invalid expectation %q", describeSurface(row), row.Expectation)
+		}
+		if !row.Compare.Valid() {
+			t.Fatalf("%s: invalid compare mode %q", describeSurface(row), row.Compare)
+		}
+		if !row.Oracle.Valid() {
+			t.Fatalf("%s: invalid oracle posture %q", describeSurface(row), row.Oracle)
+		}
+		if !row.Placement.Valid() {
+			t.Fatalf("%s: invalid placement %q", describeSurface(row), row.Placement)
+		}
+		if !row.Evidence.Valid() {
+			t.Fatalf("%s: invalid evidence binding %#v", describeSurface(row), row.Evidence)
+		}
+		if !row.RunnerConsistent() {
+			t.Fatalf("%s: row shape inconsistent with runner %q contract", describeSurface(row), row.Evidence.Runner)
+		}
+		seenCases := map[surface.EvidenceCase]bool{}
+		for _, evidenceCase := range row.Evidence.Cases {
+			if seenCases[evidenceCase] {
+				t.Fatalf("%s: duplicate evidence case %q", describeSurface(row), evidenceCase)
+			}
+			seenCases[evidenceCase] = true
+		}
+		if row.Issue != "" && !strings.HasPrefix(row.Issue, "docs/issues/") {
+			t.Fatalf("%s: issue note must be a docs/issues path, got %q", describeSurface(row), row.Issue)
+		}
+		if prev, ok := seen[row.Key()]; ok {
+			t.Fatalf("duplicate surface guarantee key %s:\nfirst=%s\nsecond=%s", row.Key(), describeSurface(prev), describeSurface(row))
+		}
+		seen[row.Key()] = row
+		if len(evidence[row.Key()]) == 0 {
+			t.Fatalf("%s: missing executable evidence", describeSurface(row))
+		}
+		if row.Compare == surface.CompareBoundedDoubleApprox {
+			paths := boundedPaths[row.Key()]
+			if len(paths) == 0 {
+				t.Fatalf("%s: missing bounded double approximation paths", describeSurface(row))
+			}
+			for _, path := range paths {
+				if path == "" || strings.Contains(path, ".") || strings.Contains(path, "[]") {
+					t.Fatalf("%s: invalid bounded double approximation path %q", describeSurface(row), path)
+				}
+			}
+		}
+	}
+	for key, ev := range evidence {
+		if _, ok := seen[key]; !ok {
+			t.Fatalf("stale surface evidence %q -> %v", key, ev)
+		}
+	}
+	for key, paths := range boundedPaths {
+		row, ok := seen[key]
+		if !ok {
+			t.Fatalf("stale bounded double approximation paths %q -> %v", key, paths)
+		}
+		if row.Compare != surface.CompareBoundedDoubleApprox {
+			t.Fatalf("bounded double approximation paths declared for non-bounded row %s -> %v", describeSurface(row), paths)
+		}
+	}
+}
+
+// allSurfaceGuarantees enumerates the whole guarantee surface from the definition spine
+// (internal/catalogue) — the catalogue IS the surface (docs/design/surface.md §8), so tests select rows
+// from the spine, not from a reconstructed union of the per-family production declarations. Equal coverage
+// with the former per-family union is pinned by the evidence nets that run over these rows
+// (TestSurfaceGuaranteesHaveEvidence and TestSurfacePayloadsMatchDeclaredRows): any row added or dropped
+// here breaks evidence binding loudly.
+func allSurfaceGuarantees() []surface.Guarantee {
+	return catalogue.Guarantees()
+}
+
+func stageParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	cases, ok := stageParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
+		return 0, false
+	}
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseSortEmptySpec:
+			return mongoerr.CodeSortStageEmpty, true
+		case surface.EvidenceCaseSortDuplicateKey:
+			return mongoerr.CodeSortKeyDuplicate, true
+		case surface.EvidenceCaseProjectExpressionLookingSubprojection:
+			return mongoerr.CodeFieldPathDollar, true
+		case surface.EvidenceCaseOutNonFinalPosition:
+			return mongoerr.CodeStageLastOnly, true
+		case surface.EvidenceCaseOutSpecType:
+			return mongoerr.CodeOutSpecType, true
+		case surface.EvidenceCaseOutObjectMissingDB:
+			return mongoerr.CodeIDLFailedToParse, true
+		case surface.EvidenceCaseOutObjectUnknownField:
+			return mongoerr.CodeIDLUnknownField, true
+		case surface.EvidenceCaseMergeNonFinalPosition:
+			return mongoerr.CodeStageLastOnly, true
+		case surface.EvidenceCaseMergeObjectUnknownField:
+			return mongoerr.CodeIDLUnknownField, true
+		case surface.EvidenceCaseMergeSpecType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeEmptyStringTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeIntoCollEmpty:
+			return mongoerr.CodeMergeIntoCollEmpty, true
+		case surface.EvidenceCaseMergeObjectMissingInto:
+			return mongoerr.CodeIDLFailedToParse, true
+		case surface.EvidenceCaseMergeOnType:
+			return mongoerr.CodeMergeOnType, true
+		case surface.EvidenceCaseMergeOnElementType:
+			return mongoerr.CodeMergeOnElem, true
+		case surface.EvidenceCaseMergeOnEmptyArray:
+			return mongoerr.CodeMergeOnEmpty, true
+		case surface.EvidenceCaseMergeOnDuplicateField:
+			return mongoerr.CodeMergeOnDuplicate, true
+		case surface.EvidenceCaseMergeOnEmptyFieldPath:
+			return mongoerr.CodeFieldPathEmptyPath, true
+		case surface.EvidenceCaseMergeOnTrailingDotFieldPath:
+			return mongoerr.CodeFieldPathEndDot, true
+		case surface.EvidenceCaseMergeWhenMatchedType:
+			return mongoerr.CodeMergeWhenMatchedType, true
+		case surface.EvidenceCaseMergeWhenMatchedInvalidMode:
+			return mongoerr.CodeBadValue, true
+		case surface.EvidenceCaseMergeWhenNotMatchedInvalidMode:
+			return mongoerr.CodeBadValue, true
+		case surface.EvidenceCaseMergeLetWithoutPipeline:
+			return mongoerr.CodeMergeLetNonPipeline, true
+		case surface.EvidenceCaseMergeLetReservedNew:
+			return mongoerr.CodeMergeLetReservedNew, true
+		case surface.EvidenceCaseMergeOnFieldPathTooDeep:
+			return mongoerr.CodeOverflow, true
+		case surface.EvidenceCaseMergeOnAllowedDollarMissingIndex:
+			return mongoerr.CodeMergeOnNoIndex, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineElementType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineEmptyStage:
+			return mongoerr.CodeLiteStageOneField, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineMultiField:
+			return mongoerr.CodeLiteStageOneField, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineUnknownStage:
+			return mongoerr.CodeUnknownStage, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupSpecType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupCollectionless:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupEmptyFrom:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedLookupObjectFrom:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedUnionWithSpecType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedUnionWithCollectionless:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedFacetNestedLookup:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupFromType:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupEmptyFrom:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedGraphLookupObjectFrom:
+			return mongoerr.CodeFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedOutEmptyTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedOutObjectEmptyColl:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeEmptyTarget:
+			return mongoerr.CodeInvalidNamespace, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeObjectEmptyTarget:
+			return mongoerr.CodeMergeIntoEmpty, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeOnType:
+			return mongoerr.CodeMergeOnType, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeLetType:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeVersionEmpty:
+			return mongoerr.CodeIDLFailedToParse, true
+		case surface.EvidenceCaseMergeWhenMatchedMergeInnerPipelineElement:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeWhenMatchedPipelineBeforeOn:
+			return mongoerr.CodeTypeMismatch, true
+		case surface.EvidenceCaseMergeFailDiscardCombo:
+			return mongoerr.CodeMergeModeCombo, true
+		}
+	}
+	return 0, false
+}
+
+func stageParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceStageParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
+	}
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
+func metaParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	cases, ok := metaParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
+		return 0, false
+	}
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseMetaNonString:
+			return mongoerr.CodeMetaNonString, true
+		case surface.EvidenceCaseMetaUnknownName:
+			return mongoerr.CodeMetaUnknown, true
+		case surface.EvidenceCaseMetaScoreFeatureFlag, surface.EvidenceCaseMetaScoreDetailsFeatureFlag:
+			return mongoerr.CodeFailedToParse, true
+		}
+	}
+	return 0, false
+}
+
+func metaParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceMetaParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
+	}
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
+// exprParseErrorExpectedCode maps an expr structural-parse-error row's single case to the parse-time code
+// both backends must raise — the SINGLE source of the probed code (region-outcome-split R2a): the fixture
+// carries no code, so there is no second representation to diverge. Mirrors metaParseErrorExpectedCode.
+func exprParseErrorExpectedCode(row surface.Guarantee) (mongoerr.Code, bool) {
+	cases, ok := exprParseErrorExpectedCases(row)
+	if !ok || len(cases) != 1 {
+		return 0, false
+	}
+	for evidenceCase := range cases {
+		switch evidenceCase {
+		case surface.EvidenceCaseExprRangedArity:
+			return mongoerr.CodeRangedArity, true
+		case surface.EvidenceCaseExprFixedArity:
+			return mongoerr.CodeExprArity, true
+		}
+	}
+	return 0, false
+}
+
+func exprParseErrorExpectedCases(row surface.Guarantee) (map[surface.EvidenceCase]bool, bool) {
+	if row.Evidence.Runner != surface.EvidenceExprParseError || len(row.Evidence.Cases) == 0 {
+		return nil, false
+	}
+	return evidenceCaseSet(row.Evidence.Cases), true
+}
+
+func renameCommandReplyExpectedStates() map[renameCommandReplyState]bool {
+	states := map[renameCommandReplyState]bool{}
+	for _, srcExists := range []bool{false, true} {
+		for _, dstExists := range []bool{false, true} {
+			for _, sameNS := range []bool{false, true} {
+				for _, dropTarget := range []bool{false, true} {
+					if sameNS && dstExists != srcExists {
+						continue
+					}
+					states[renameCommandReplyState{srcExists: srcExists, dstExists: dstExists, sameNS: sameNS, dropTarget: dropTarget}] = true
+				}
+			}
+		}
+	}
+	return states
+}
+
+func describeSurface(g surface.Guarantee) string {
+	return fmt.Sprintf("%s:%s region=%q expectation=%s compare=%s evidence-key=%q", g.Atom.Family, g.Atom.Name, g.Region, g.Expectation, g.Compare, g.Key())
+}
+
+func surfaceEvidence() map[string][]string {
+	m := map[string][]string{}
+	addFailLoudFixtureEvidence(m)
+	addBothRejectFixtureEvidence(m)
+	addCommandErrorEvidence(m)
+	addLenientCommandOutcomeEvidence(m)
+	addStageParseErrorEvidence(m)
+	addMetaParseErrorEvidence(m)
+	addExprParseErrorEvidence(m)
+	addCreateCommandReplyEvidence(m)
+	addDropCommandReplyEvidence(m)
+	addDropDatabaseOutcomeEvidence(m)
+	addListDatabasesOutcomeEvidence(m)
+	addListCollectionsReplyEvidence(m)
+	addRenameCommandReplyEvidence(m)
+	addCursorBatchEvidence(m)
+	addAllRegionEvidence(m) // includes the folded convert/convertUUID (2.3) + hashed (2.4) families
+	addExprTreeRegionEvidence(m)
+	addExprRandEvidence(m)
+	addQueryTreeRegionEvidence(m)
+	addSampleRateEvidence(m)
+	addCommandDifferentialEvidence(m)
+	addStageDifferentialEvidence(m)
+	return m
+}
+
+func surfaceBoundedDoublePaths() map[string][]string {
+	// Every bounded-double approximation path is now a region-run's (allRegionBoundedPaths reads them from the
+	// spine); this stays a named seam for surfaceEvidence's callers.
+	return allRegionBoundedPaths()
+}
+
+func evidenceKey(family surface.Family, name, region string) string {
+	return surface.Guarantee{Atom: surface.Atom{Family: family, Name: name}, Region: region}.Key()
+}
+
+func evidenceCaseSet(cases []surface.EvidenceCase) map[surface.EvidenceCase]bool {
+	m := map[surface.EvidenceCase]bool{}
+	for _, evidenceCase := range cases {
+		m[evidenceCase] = true
+	}
+	return m
+}
+
+var exprDecimalArithByteExactOps = []string{"$add", "$subtract", "$multiply", "$divide", "$mod"}
+var exprExactMathOps = []string{"$abs", "$ceil", "$floor", "$sqrt"}
+var exprTranscendentalOps = []string{"$exp", "$ln", "$log10", "$log", "$pow"}
+var exprTrigOps = []string{
+	"$sin", "$cos", "$tan", "$asin", "$acos", "$atan", "$atanh", "$acosh",
+	"$sinh", "$cosh", "$tanh", "$asinh", "$atan2", "$degreesToRadians", "$radiansToDegrees",
+}
+var exprUnaryTrigOps = exprOpsExcept(exprTrigOps, "$atan2")
+
+// exprAllMathOps is every unary/binary math atom (exact + transcendental + trig) — the operator set whose
+// per-outcome "null" and "non-numeric error" regions are identical, so one region-run each covers them all.
+var exprAllMathOps = append(append(append([]string{}, exprExactMathOps...), exprTranscendentalOps...), exprTrigOps...)
+
+func exprOpsExcept(ops []string, excluded string) []string {
+	out := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if op != excluded {
+			out = append(out, op)
+		}
+	}
+	return out
+}

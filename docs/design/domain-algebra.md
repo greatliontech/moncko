@@ -1,7 +1,7 @@
 # Domain as a Predicate — Region Input Characterization
 
 > **Status: implemented design.** A region's `Domain` identifies the inputs on which that region's
-> guarantee holds. The spine stores domain tokens as data; `internal/mongotest` binds those tokens to
+> guarantee holds. The spine stores domain tokens as data; `internal/conformance` binds those tokens to
 > test-side predicates and proves coverage/consistency dynamically.
 
 ## 0. Encoding
@@ -94,7 +94,7 @@ classifier bindings without changing the spine shape).`
 
 ## 8. Decisions
 
-1. **Domain predicates live test-side.** The spine stores tokens; mongotest binds tokens to closures.
+1. **Domain predicates live test-side.** The spine stores tokens; conformance binds tokens to closures.
 2. **Use `KindSet` for kind-only regions.** It remains the default, concise representation.
 3. **Use `ClassifierToken` for value-level or tuple boundaries.** Tokens are named, auditable, and bound to
    predicates that mirror production behavior.

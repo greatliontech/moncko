@@ -10,7 +10,7 @@ The Date case of the same function is implemented (it renders the UTC ISO string
 comment and `internal/expr/string_test.go`), but Timestamp stays deferred. So `$substrBytes`/`$substr`/`$substrCP`,
 `$toLower`/`$toUpper`, and `$strcasecmp` loud-fail `115` on a Timestamp operand while mongod coerces it. The
 differential corpora **exclude** Timestamp from the string-coercible regions (`isDateOrTimestampVal` in
-`internal/mongotest/expr_substr_regions_test.go`) to stay honest.
+`internal/conformance/expr_substr_regions_test.go`) to stay honest.
 
 ## Why it is deferred (the format is environment-coupled, not low-hanging)
 
@@ -44,4 +44,4 @@ the same fidelity class as the historical-tz snapshot, likely deferred.
 Implement `coerceToString(Timestamp)` as the `time_t_to_String_short(secs):increment` form (after pinning the
 oracle's exact bytes and resolving the local-TZ coupling), drop the `115`, then widen the success sources
 (`genStringCoercibleV`/`genStringCaseCoercibleV` and the `isDateOrTimestampVal` exclusion in
-`internal/mongotest/expr_substr_regions_test.go`) to include Timestamp, and delete this issue doc.
+`internal/conformance/expr_substr_regions_test.go`) to include Timestamp, and delete this issue doc.

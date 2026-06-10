@@ -1,4 +1,4 @@
-# testing — the differential harness (`internal/mongotest`) — shape-sketch / Cut C plan
+# testing — the differential harness (`internal/conformance`) — shape-sketch / Cut C plan
 
 > **Status: sketch, for discussion → first build.** The capstone of the design phase and the plan for
 > **Cut C**. Companion to [`architecture.md`](architecture.md) §5 and the layer sketches. Grounded in
@@ -7,7 +7,7 @@
 
 ## 1. What it is
 
-`internal/mongotest` (test-only, architecture §4): the machinery that **proves** moncko's fidelity by
+`internal/conformance` (test-only, architecture §4): the machinery that **proves** moncko's fidelity by
 running the same operations against real `mongo:8.0.23` and against moncko and comparing. It is a
 *verification* context — it asserts the spec set, it does not define behaviour (the differential *is*
 the spec, architecture §1).
@@ -63,7 +63,7 @@ update, getMore…). The same `Op` runs on both clients; the **only** asymmetry 
 realization of this primitive (and of §5 and §7): the illustrative `Case`/`Differential` above is a
 `move[O]{advance, cmp}` over a per-backend `seqState`, run by `runSeq`/`runChecks`, with the compare
 relations as typed builders over the closed `bsoncompare.Spec` (§5). The collapse is **total** (its chunk
-5.8) — *every* differential in `internal/mongotest` runs through that core; no test body calls the
+5.8) — *every* differential in `internal/conformance` runs through that core; no test body calls the
 `compareResults`/`compareX` oracle directly (it survives only inside the relation builders and its own unit
 test). That doc is authoritative for the core's shape; this section is the contract it collapses.
 

@@ -205,7 +205,7 @@ func exprEvalErrorRegion(name string, kinds []surface.OperandKind) surface.Regio
 // exprClassifierParityRegion / exprClassifierErrorRegion build a VALUE-LEVEL (ClassifierToken) success / error
 // region — the §3.1-honest form when a success holds on a specific BSON type WITHIN OperandOther (a Timestamp,
 // a string, a date) that operandKind cannot single out. The token names a closure bound test-side
-// (mongotest classifierPred); the success/error split is disjoint by construction (error = ¬success ∧ ¬nullish).
+// (conformance classifierPred); the success/error split is disjoint by construction (error = ¬success ∧ ¬nullish).
 func exprClassifierParityRegion(name, token string, cmp surface.Compare) surface.Region {
 	return surface.Region{Name: name, Domain: surface.ClassifierToken(token), Runner: surface.EvidenceExprParity,
 		Compare: cmp, Placement: surface.PlacementEvalTime}
@@ -255,7 +255,7 @@ var trigAtoms = []string{
 var mathAtomOrder = append(append(append([]string{}, exactMathAtoms...), transcendentalAtoms...), trigAtoms...)
 
 // ExprPartitions maps each math expression atom to its input-space partition — the single spine source from
-// which exprDecls derives the math guarantee rows and which internal/mongotest reads to drive the per-region
+// which exprDecls derives the math guarantee rows and which internal/conformance reads to drive the per-region
 // differential and the partition meta-tests (docs/design/surface.md §3.1, §11.5). Trig shares the
 // transcendental partition (libm-approx on int/long/double, decimal fail-loud).
 func ExprPartitions() map[string]surface.Partition {
@@ -312,7 +312,7 @@ var arithAtomOrder = []string{"$add", "$subtract", "$multiply", "$divide", "$mod
 
 // ArithPartitions maps each arithmetic atom to its per-outcome partition — $multiply/$divide/$mod reject Date
 // (arithStrictPartition), $add/$subtract accept it (arithDatePartition); the spine source exprDecls derives the
-// arithmetic rows from and internal/mongotest reads to drive TestDiffRegions and the partition meta-tests
+// arithmetic rows from and internal/conformance reads to drive TestDiffRegions and the partition meta-tests
 // (docs/design/surface.md §3.1, §11.5). The multi-operand promotion / zero-divisor / date space is the agreement
 // runs (TestDiffArithmeticRapid + TestDiffArithDecimalAgreement), regions ⊥ agreement (domain-algebra.md §6).
 func ArithPartitions() map[string]surface.Partition {
@@ -350,7 +350,7 @@ func typeOpPartition() surface.Partition {
 }
 
 // TypeOpPartitions maps each type-inspection atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive the per-region differential
+// exprDecls derives the rows and which internal/conformance reads to drive the per-region differential
 // (TestDiffRegions) and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func TypeOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(typeOpAtoms))
@@ -383,7 +383,7 @@ func accumExprPartition() surface.Partition {
 }
 
 // AccumExprPartitions maps each accumulator-expression atom to its single total partition — the spine source
-// exprDecls derives rows from and internal/mongotest reads to drive TestDiffRegions (docs/design/surface.md §3.1).
+// exprDecls derives rows from and internal/conformance reads to drive TestDiffRegions (docs/design/surface.md §3.1).
 func AccumExprPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(accumExprAtoms))
 	for _, n := range accumExprAtoms {
@@ -505,7 +505,7 @@ func bitwisePartition() surface.Partition {
 }
 
 // BitwisePartitions maps each bitwise atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
+// exprDecls derives the rows and which internal/conformance reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func BitwisePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(bitwiseAtoms))
@@ -536,7 +536,7 @@ func arrayOpPartition() surface.Partition {
 }
 
 // ArrayOpPartitions maps each byteExact array atom to its input-space partition — the spine source from which
-// exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
+// exprDecls derives the rows and which internal/conformance reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func ArrayOpPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(arrayOpAtoms))
@@ -599,7 +599,7 @@ func StringConcatPartitions() map[string]surface.Partition {
 var stringCaseAtoms = []string{"$toLower", "$toUpper", "$strcasecmp"}
 
 // StringCasePartitions maps each string-case atom to the shared coerceToString cover — the spine source from
-// which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions and the
+// which exprDecls derives the rows and which internal/conformance reads to drive TestDiffRegions and the
 // partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func StringCasePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(stringCaseAtoms))
@@ -626,7 +626,7 @@ func dateExtractPartition() surface.Partition {
 }
 
 // DateExtractPartitions maps each date-component extractor to its input-space partition — the spine source
-// from which exprDecls derives the rows and which internal/mongotest reads to drive TestDiffRegions
+// from which exprDecls derives the rows and which internal/conformance reads to drive TestDiffRegions
 // and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func DateExtractPartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(dateExtractExprNames))
@@ -646,7 +646,7 @@ func DateExtractPartitions() map[string]surface.Partition {
 var reduceAtoms = []string{"$reduce"}
 
 // ReducePartitions maps $reduce to its honest per-outcome partition (arrayOpPartition: byteExact array / null /
-// non-array error) — the spine source from which exprDecls derives the rows and which internal/mongotest reads
+// non-array error) — the spine source from which exprDecls derives the rows and which internal/conformance reads
 // to drive TestDiffRegions and the partition meta-tests (docs/design/surface.md §3.1, §11.5).
 func ReducePartitions() map[string]surface.Partition {
 	m := make(map[string]surface.Partition, len(reduceAtoms))
@@ -679,7 +679,7 @@ func MapFilterPartitions() map[string]surface.Partition {
 // the oracle: nullish → 34443/34445, not null); an over-large result errors (ExceededMemoryLimit). So its
 // partition is two complementary VALUE-LEVEL ClassifierToken regions — "valid" (byteExact on the success
 // tuples) and "invalid" (its negation, an eval-time error compared by code). The closures (rangeValid /
-// rangeInvalid in internal/mongotest) mirror rangeExpr.Eval (internal/expr/array.go); disjoint by
+// rangeInvalid in internal/conformance) mirror rangeExpr.Eval (internal/expr/array.go); disjoint by
 // construction, so the dynamic consistency/coverage proofs hold trivially while the value-level guarantee is
 // DECLARED. The mixed / runtime-determined multi-operand space (field-path args of unknown runtime kind,
 // over-large ±2e9) is covered by an agreement differential, not a region (regions ⊥ agreement, §6).
@@ -1279,12 +1279,12 @@ func ComparisonBooleanPartitions() map[string]surface.Partition {
 
 // exprTreeAtoms are the combinator/control operators whose result kind is a *sub-expression's*, not a
 // function of an operand kind — so they carry no operand-kind partition (§3.1). They are exercised
-// compositionally as nodes of the genExpr expression-tree differential (mongotest), so each declares a
+// compositionally as nodes of the genExpr expression-tree differential (conformance), so each declares a
 // single EvidenceExprTree "expression tree" guarantee row evidenced by that differential. ($rand is the
 // other non-region expr atom — non-deterministic — declared separately with EvidenceExprRand.)
 var exprTreeAtoms = []string{"$cond", "$ifNull", "$switch", "$let", "$literal", "$const", "$expr"}
 
-// ExprTreeAtoms is the spine source of the tree-covered combinator atoms, read by mongotest to bind their
+// ExprTreeAtoms is the spine source of the tree-covered combinator atoms, read by conformance to bind their
 // evidence to the expression-tree differential and to pin (membership) that genExpr emits each one.
 func ExprTreeAtoms() []string { return exprTreeAtoms }
 
@@ -1296,7 +1296,7 @@ func metaParseError(region string, evidenceCase surface.EvidenceCase) surface.Gu
 // parse-time rejection of a malformed EXPRESSION SHAPE (e.g. an arg count outside [min,max]), declared
 // ALONGSIDE — never inside — the atom's operand-kind region partition, because the structural axis is
 // orthogonal to the kind axis (region-outcome-split): a region characterizes the operand, arity the
-// expression shape. The probed code is derived from the case (mongotest exprParseErrorExpectedCode), the
+// expression shape. The probed code is derived from the case (conformance exprParseErrorExpectedCode), the
 // single source, so this row carries only the case.
 func exprParseError(atom, region string, evidenceCase surface.EvidenceCase) surface.Guarantee {
 	return surface.Row(surface.EvidenceExprParseError, surface.Atom{Name: atom}, region, evidenceCase)

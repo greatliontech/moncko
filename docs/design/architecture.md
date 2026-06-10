@@ -233,7 +233,7 @@ internal/store    (in-memory dbs/colls, raw-BSON docs, single write path, indexe
 internal/mongoerr (the ONE error-code catalogue — codes named once, §6)
 internal/fault    (deterministic fault injection — moncko-specific)
 internal/bsoncompare (hermetic compare oracle: closed compare Spec + DocsEqual/SeqEqual; imports only bson + stdlib)
-internal/mongotest (differential harness + typed differential core + rapid generators, §5) — test-only; imports bsoncompare
+internal/conformance (differential harness + typed differential core + rapid generators, §5) — test-only; imports bsoncompare
 ```
 
 The package graph is acyclic. `command` is the only place that knows wire shapes; the engine is pure

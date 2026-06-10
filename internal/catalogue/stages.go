@@ -1,7 +1,7 @@
 // Package catalogue is the data-only definition spine (docs/design/surface.md): the single enumeration
 // of every in-scope MongoDB 8.0.23 surface atom per family, each with its guarantee contract and
 // definition-metadata. Family packages bind typed Exec against a FamilyCatalogue (surface.Bind);
-// internal/mongotest attaches evidence to the same rows. This package holds no executable payload and
+// internal/conformance attaches evidence to the same rows. This package holds no executable payload and
 // has no global registration side effect — callers construct and bind explicitly.
 package catalogue
 
@@ -67,7 +67,7 @@ var bothRejectStageNames = []string{
 }
 
 // FailLoudStageNames / BothRejectStageNames are the spine source of the unimplemented-stage split, read by
-// mongotest to build the matching fixtures (the rows and the fixtures share these lists, so they cannot drift).
+// conformance to build the matching fixtures (the rows and the fixtures share these lists, so they cannot drift).
 func FailLoudStageNames() []string   { return failLoudStageNames }
 func BothRejectStageNames() []string { return bothRejectStageNames }
 

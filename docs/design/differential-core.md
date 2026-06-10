@@ -1,8 +1,8 @@
-# differential-core — the typed differential core (`internal/bsoncompare` + `internal/mongotest`)
+# differential-core — the typed differential core (`internal/bsoncompare` + `internal/conformance`)
 
 > **Status: spec (authoritative). Implemented.** The concrete, typed realization of
 > [`testing.md`](testing.md) §4 (the differential primitive), §5 (the compare oracle), and §7
-> (model-based/stateful) — unifying every differential in `internal/mongotest` under one shape. Grounded
+> (model-based/stateful) — unifying every differential in `internal/conformance` under one shape. Grounded
 > in an inventory of every differential in the suite (the suite shape classes are §6). Code conforms
 > to this doc; this doc is a faithful collapse of `testing.md`, not a competing contract.
 >
@@ -58,12 +58,12 @@ package, and it is the one that is *already* hermetic.
   *real* separation: the contract-relevant document relation is genuinely independent of backends and
   families. (Optional sibling `internal/bsongen` for the generic value generators — same hermetic
   character; defer unless it earns its keep.)
-- **`internal/mongotest` (test-only).** `Backends` + the run helpers (`runFind`/`runAggregate`/… +
+- **`internal/conformance` (test-only).** `Backends` + the run helpers (`runFind`/`runAggregate`/… +
   `guardOracle` and the oracle-down latch — see I3), the typed core (`move`/`Check`/`runSeq` + the probe
   and step builders), and the family specs. Imports `bsoncompare`. This stays one (test) package because
   the run machinery is **irreducibly test-bound**: the oracle lifecycle (`TestMain` + testcontainers),
   `rapid`, and the per-operation projection policy all live here.
-- **Package boundary.** The run machinery stays in `internal/mongotest` because it depends on the driver,
+- **Package boundary.** The run machinery stays in `internal/conformance` because it depends on the driver,
   rapid, testcontainers, per-operation projection policy, and the process-wide oracle lifecycle. The
   boundary is *compare oracle ⊥ test machinery*, not *engine ⊥ specs*.
 
@@ -131,7 +131,7 @@ ad-hoc-comparator seam* — and the closed enum delivers that.)
 **I4 is the typed builders.** Each builder ties a run's output type to its relation's input type:
 
 ```go
-// findResult relations (the doc-bearing §5 modes) — compareResults stays in mongotest (it is findResult-
+// findResult relations (the doc-bearing §5 modes) — compareResults stays in conformance (it is findResult-
 // bound), delegating the document relation to bsoncompare.DocsEqual/SeqEqual. findCmp wraps it from a closed
 // bsoncompare.Spec; parseError composes it with a per-backend expected-code ground truth (both reject).
 func findCmp(spec bsoncompare.Spec) func(t failer, o, m findResult)
@@ -265,7 +265,7 @@ The implementation is organized around these current components:
 
 - **`internal/bsoncompare`** — the hermetic compare oracle: closed `bsoncompare.Spec` modes plus document
   relations.
-- **`internal/mongotest` typed core** — `move[O]`, `Check`, `runSeq`/`runChecks`, and typed relation builders.
+- **`internal/conformance` typed core** — `move[O]`, `Check`, `runSeq`/`runChecks`, and typed relation builders.
 - **Region and property trials** — region runs, `$convert`/`$toUUID`/`$toHashedIndexKey`, and `$rand` all lower
   to Trials/Seqs with typed relations.
 - **Command and fixture arms** — command-outcome, name-set, both-reject, fail-loud, lenient, create/rename/drop,
@@ -273,7 +273,7 @@ The implementation is organized around these current components:
   `runChecks`.
 - **Stateful families** — cursors carry each backend's cursor id in `seqState`; identical-command stateful
   families are Probe sequences; cross-resource post-state reads use typed probes.
-- **Imperative tail** — all differentials in `internal/mongotest` route through the typed core. Direct calls to
+- **Imperative tail** — all differentials in `internal/conformance` route through the typed core. Direct calls to
   `compareResults`/`compareX` are limited to relation builders and their unit tests.
 
 Maintenance rule: new differentials add a typed probe/relation or a named property relation; test bodies do not
@@ -290,10 +290,10 @@ perform ad-hoc two-backend compares.
 - **D4 — I1 enforcement** → **the closed `compareSpec` enum + `bsoncompare` ownership.** No source scan or
   separate engine package is needed because the framework's compare entry points accept only the closed spec.
 - **D5 — package boundary** → **extract only the hermetic compare oracle (`bsoncompare`); keep the run
-  machinery + core + families in `mongotest`.** The boundary is *compare oracle ⊥ test machinery* (§3).
+  machinery + core + families in `conformance`.** The boundary is *compare oracle ⊥ test machinery* (§3).
 - **D6 — projection policy** → **the constructed-doc-paths set is supplied per probe by the family**, not
   derived by the run helper inspecting `$`-operators (§4.4).
-- **D7 — outcome structs** → **keep fields package-private to `mongotest`, no exported accessors.** I4 comes
+- **D7 — outcome structs** → **keep fields package-private to `conformance`, no exported accessors.** I4 comes
   from `move[O]`, not field privacy; accessors mainly inconvenience the comparator's own unit tests.
 
 ## 9. Spec-first collapse-check
@@ -301,7 +301,7 @@ perform ad-hoc two-backend compares.
 `canonical = testing.md §4 (differential primitive), §5 (compare oracle / contract-relevant projection),
 §7 (model-based/stateful); surface.md §8.1/§11 (the runner contract this subsumes). contract = a
 symmetric dual-backend differential comparing exactly the contract-relevant projection. mechanism = a
-hermetic compare-oracle package (bsoncompare, closed compareSpec) + a typed core in mongotest (move[O] over
+hermetic compare-oracle package (bsoncompare, closed compareSpec) + a typed core in conformance (move[O] over
 per-backend seqState, run by runSeq; Probe = state-ignoring move, carried Step = state-using move; relations
 are typed builders over the closed compareSpec). collapse-check = faithful: not finer (no asymmetry beyond
 the dialer + each backend's own handles — I2; no capability the untyped §4 Op/Compare lacked, only narrower

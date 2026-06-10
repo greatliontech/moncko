@@ -1,0 +1,1935 @@
+//go:build conformance
+
+package conformance
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/bsoncompare"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"pgregory.net/rapid"
+)
+
+// --- $bit / $pull update operators ---
+
+// genBitDoc builds a corpus document {_id, a?, b?} where each field is an int32, an int64, a
+// non-integral double (→ a $bit write error), or absent (→ $bit creates it from 0).
+func genBitDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	for _, f := range []string{"a", "b"} {
+		switch rapid.IntRange(0, 3).Draw(t, "bfk_"+f) {
+		case 1:
+			d = append(d, bE(f, int32(rapid.IntRange(-8, 8).Draw(t, "bi32_"+f))))
+		case 2:
+			d = append(d, bE(f, int64(rapid.IntRange(-8, 8).Draw(t, "bi64_"+f))))
+		case 3:
+			d = append(d, bE(f, float64(rapid.IntRange(-8, 8).Draw(t, "bd_"+f))))
+			// case 0: absent
+		}
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genBitUpdate builds a {$bit: {field: {and|or|xor: <int>}}} update, with an int32 or int64 operand
+// (so the int32/int64 result-type widening is exercised), plus occasional invalid forms to pin the
+// BadValue parse errors.
+func genBitUpdate(t *rapid.T) bson.D {
+	path := rapid.SampledFrom([]string{"a", "b"}).Draw(t, "bpath")
+	op := rapid.SampledFrom([]string{"and", "or", "xor"}).Draw(t, "bop")
+	var operand any
+	if rapid.Bool().Draw(t, "boplong") {
+		operand = int64(rapid.IntRange(-8, 8).Draw(t, "bol"))
+	} else {
+		operand = int32(rapid.IntRange(-8, 8).Draw(t, "boi"))
+	}
+	switch rapid.IntRange(0, 8).Draw(t, "binv") {
+	case 0:
+		return bD(bE("$bit", bD(bE(path, int32(5))))) // not an object
+	case 1:
+		return bD(bE("$bit", bD(bE(path, bD())))) // empty op object
+	case 2:
+		return bD(bE("$bit", bD(bE(path, bD(bE("nope", int32(1))))))) // unknown operator
+	case 3:
+		return bD(bE("$bit", bD(bE(path, bD(bE("and", float64(2))))))) // non-integer operand
+	default:
+		return bD(bE("$bit", bD(bE(path, bD(bE(op, operand))))))
+	}
+}
+
+// TestDiffUpdateBitRapid: random $bit over an integer corpus must agree with the oracle on the update
+// outcome (n/nModified/writeErrors — a non-integral field is a write error) and the resulting documents.
+func TestDiffUpdateBitRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genBitDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genBitUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// genPullArray builds a 0–5 element array mixing small ints, value-colliding doubles, and {k,m}
+// documents — so $pull's equality, predicate, and object-query modes all have matching candidates.
+func genPullArray(t *rapid.T) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		switch rapid.IntRange(0, 3).Draw(t, "pel") {
+		case 0, 1:
+			return int32(rapid.IntRange(0, 6).Draw(t, "pei"))
+		case 2:
+			return bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pek"))), bE("m", int32(rapid.IntRange(0, 3).Draw(t, "pem"))))
+		default:
+			return float64(rapid.IntRange(0, 6).Draw(t, "ped"))
+		}
+	}), 0, 5).Draw(t, "pln"))
+}
+
+// genPullDoc builds {_id, arr?} where arr is an array, absent, or a non-array scalar (→ $pull error).
+func genPullDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 3).Draw(t, "pfk") {
+	case 1, 2:
+		d = append(d, bE("arr", genPullArray(t)))
+	case 3:
+		d = append(d, bE("arr", int32(5)))
+		// case 0: arr absent
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genPullUpdate builds a {$pull: {arr: <spec>}} update across the three match modes: a scalar
+// (equality), a query-operator object ($gt / $in — a predicate on each element), and a non-operator
+// object ({k: N} — a query matched against document elements).
+func genPullUpdate(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 3).Draw(t, "pmode") {
+	case 0:
+		return bD(bE("$pull", bD(bE("arr", int32(rapid.IntRange(0, 6).Draw(t, "peq"))))))
+	case 1:
+		return bD(bE("$pull", bD(bE("arr", bD(bE("$gt", int32(rapid.IntRange(0, 6).Draw(t, "pgt"))))))))
+	case 2:
+		lst := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return int32(rapid.IntRange(0, 6).Draw(t, "pini"))
+		}), 0, 3).Draw(t, "pinn"))
+		return bD(bE("$pull", bD(bE("arr", bD(bE("$in", lst))))))
+	default:
+		return bD(bE("$pull", bD(bE("arr", bD(bE("k", int32(rapid.IntRange(0, 3).Draw(t, "pok"))))))))
+	}
+}
+
+// TestDiffUpdatePullRapid: random $pull (all three match modes) over a mixed array corpus must agree
+// with the oracle on the update outcome (a non-array field is a write error) and the resulting
+// documents (array order preserved).
+func TestDiffUpdatePullRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPullDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPullUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// --- array-index update paths: numeric path segments (a.0, a.1.x, a.5) resolved against the field
+// operators, plus $rename's through-an-array prohibition. A numeric segment indexes an array that
+// already exists (out of bounds pads with nulls), is a literal field name in a document, and freshly
+// created levels are always documents (createPathAt) — so the corpus puts an array (mixing scalars,
+// nulls, sub-docs, and nested arrays), a document with numeric-looking keys, a scalar, or nothing at
+// "a", and the generator spans both numeric and non-numeric (PathNotViable) segments. ---
+
+func genArrPathArray(t *rapid.T) bson.A {
+	n := rapid.IntRange(0, 4).Draw(t, "apn")
+	a := make(bson.A, n)
+	for i := range a {
+		switch rapid.IntRange(0, 4).Draw(t, "ape") {
+		case 0, 1:
+			a[i] = int32(rapid.IntRange(-4, 9).Draw(t, "api"))
+		case 2:
+			a[i] = bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "apx"))))
+		case 3:
+			a[i] = nil
+		default:
+			m := rapid.IntRange(0, 2).Draw(t, "apnest")
+			inner := make(bson.A, m)
+			for j := range inner {
+				inner[j] = int32(rapid.IntRange(0, 5).Draw(t, "apii"))
+			}
+			a[i] = inner
+		}
+	}
+	return a
+}
+
+func genArrPathDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 5).Draw(t, "apfk") {
+	case 0, 1, 2:
+		d = append(d, bE("a", genArrPathArray(t)))
+	case 3: // a document whose keys look numeric — "a.0" here is the field "0", not an index
+		d = append(d, bE("a", bD(
+			bE("0", int32(rapid.IntRange(0, 5).Draw(t, "ap0"))),
+			bE("1", int32(rapid.IntRange(0, 5).Draw(t, "ap1"))))))
+	case 4:
+		d = append(d, bE("a", int32(rapid.IntRange(0, 5).Draw(t, "apsc"))))
+		// case 5: a absent
+	}
+	if rapid.Bool().Draw(t, "apb") {
+		d = append(d, bE("b", int32(rapid.IntRange(0, 5).Draw(t, "apbv"))))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+var arrUpdatePaths = []string{"a", "a.0", "a.1", "a.2", "a.5", "a.x", "a.0.x", "a.1.x", "a.0.0", "b.0", "b"}
+
+func genArrPathUpdate(t *rapid.T) bson.D {
+	p := rapid.SampledFrom(arrUpdatePaths).Draw(t, "appath")
+	switch rapid.IntRange(0, 8).Draw(t, "apop") {
+	case 0:
+		return bD(bE("$set", bD(bE(p, genConst(t)))))
+	case 1:
+		return bD(bE("$unset", bD(bE(p, ""))))
+	case 2:
+		return bD(bE("$inc", bD(bE(p, int32(rapid.IntRange(-5, 5).Draw(t, "apinc"))))))
+	case 3:
+		return bD(bE("$mul", bD(bE(p, int32(rapid.IntRange(-3, 3).Draw(t, "apmul"))))))
+	case 4:
+		return bD(bE("$min", bD(bE(p, genConst(t)))))
+	case 5:
+		return bD(bE("$max", bD(bE(p, genConst(t)))))
+	case 6:
+		return bD(bE("$push", bD(bE(p, int32(rapid.IntRange(0, 5).Draw(t, "appush"))))))
+	case 7: // $rename across array-traversing endpoints → BadValue (or a no-op when the source is absent)
+		src := rapid.SampledFrom([]string{"a", "a.0", "a.1", "b"}).Draw(t, "aprs")
+		dst := rapid.SampledFrom([]string{"b", "c", "a.0", "c.0"}).Draw(t, "aprd")
+		if src == dst {
+			dst = "zz"
+		}
+		return bD(bE("$rename", bD(bE(src, dst))))
+	default:
+		return bD(bE("$pop", bD(bE(p, rapid.SampledFrom([]int32{1, -1}).Draw(t, "appop")))))
+	}
+}
+
+// TestDiffUpdateArrayPathRapid: random field-operator updates over numeric/array-traversing paths must
+// agree with the oracle on the update outcome (n/nModified/writeErrors — non-array $push, non-numeric
+// $inc, $rename-through-an-array, and non-viable paths all error) and the resulting documents
+// (array order and null-padding exact).
+func TestDiffUpdateArrayPathRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrPathDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genArrPathUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// --- first-match positional $ update operator: a $ segment resolves to the index of the first array
+// element the query matched (mongo's elemMatchKey, recomputed per matched document). The corpus draws
+// a per-check array "mode" (scalar elements or {x} sub-docs) so the query and update target the same
+// shape; it covers matching predicates ($eq/$gt/$lt/$in/$elemMatch — the bound element is updated), a
+// query that selects the document without binding to an array element (positional fails, BadValue),
+// and the parse errors (a $ in the first position / two $ in one path → BadValue). ---
+
+func genDollarDoc(t *rapid.T, id, mode int) bson.Raw {
+	d := bD(bE("_id", int32(id)), bE("k", int32(rapid.IntRange(0, 5).Draw(t, "dk"))))
+	switch rapid.IntRange(0, 5).Draw(t, "ddshape") {
+	case 0: // arr absent
+	case 1: // arr a non-array scalar
+		d = append(d, bE("arr", int32(rapid.IntRange(0, 9).Draw(t, "dnsc"))))
+	default:
+		a := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			if mode == 0 {
+				return int32(rapid.IntRange(0, 9).Draw(t, "dsv"))
+			}
+			return bD(bE("x", int32(rapid.IntRange(0, 9).Draw(t, "ddx"))))
+		}), 0, 5).Draw(t, "darn"))
+		d = append(d, bE("arr", a))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+// genDollarCase returns a (filter, update, multi) for the positional-$ surface, compatible with the
+// drawn array mode (0 = scalar elements, 1 = {x} sub-docs).
+func genDollarCase(t *rapid.T, mode int) (bson.D, bson.D, bool) {
+	multi := rapid.Bool().Draw(t, "dmulti")
+	switch rapid.IntRange(0, 9).Draw(t, "dcase") {
+	case 0: // $ in the first position → BadValue (parse)
+		return bD(), bD(bE("$set", bD(bE("$", int32(1))))), multi
+	case 1: // two $ in one path → BadValue (parse)
+		return bD(), bD(bE("$set", bD(bE("arr.$.y.$", int32(1))))), multi
+	case 2: // selects the document without binding to an array element → positional fails (BadValue)
+		return bD(bE("k", bD(bE("$gte", int32(0))))), bD(bE("$set", bD(bE("arr.$", int32(7))))), false
+	}
+	v := int32(rapid.IntRange(0, 9).Draw(t, "dv"))
+	if mode == 0 { // scalar array
+		filter := rapid.SampledFrom([]bson.D{
+			bD(bE("arr", bD(bE("$gte", v)))),
+			bD(bE("arr", bD(bE("$lt", v)))),
+			bD(bE("arr", v)),
+			bD(bE("arr", bD(bE("$in", bson.A{v, v + 1})))),
+			bD(bE("arr", bD(bE("$elemMatch", bD(bE("$gte", v), bE("$lte", v+3)))))),
+		}).Draw(t, "dsfilter")
+		upd := rapid.SampledFrom([]bson.D{
+			bD(bE("$set", bD(bE("arr.$", int32(rapid.IntRange(0, 9).Draw(t, "dsset")))))),
+			bD(bE("$inc", bD(bE("arr.$", int32(rapid.IntRange(-3, 3).Draw(t, "dsinc")))))),
+			bD(bE("$mul", bD(bE("arr.$", int32(rapid.IntRange(0, 3).Draw(t, "dsmul")))))),
+			bD(bE("$unset", bD(bE("arr.$", "")))),
+		}).Draw(t, "dsupd")
+		return filter, upd, multi
+	}
+	// doc array {x}
+	filter := rapid.SampledFrom([]bson.D{
+		bD(bE("arr.x", bD(bE("$gte", v)))),
+		bD(bE("arr.x", v)),
+		bD(bE("arr", bD(bE("$elemMatch", bD(bE("x", bD(bE("$gte", v)))))))),
+	}).Draw(t, "ddfilter")
+	upd := rapid.SampledFrom([]bson.D{
+		bD(bE("$set", bD(bE("arr.$.x", int32(rapid.IntRange(0, 9).Draw(t, "ddset")))))),
+		bD(bE("$inc", bD(bE("arr.$.x", int32(rapid.IntRange(-3, 3).Draw(t, "ddinc")))))),
+		bD(bE("$set", bD(bE("arr.$.y", int32(rapid.IntRange(0, 9).Draw(t, "ddsety")))))), // a new sub-field
+		bD(bE("$unset", bD(bE("arr.$.x", "")))),
+	}).Draw(t, "ddupd")
+	return filter, upd, multi
+}
+
+// TestDiffUpdatePositionalRapid: random positional-$ updates must agree with the oracle on the outcome
+// (the bound element's value, n/nModified, the BadValue for a missing array match or a malformed $
+// path) and the resulting documents.
+func TestDiffUpdatePositionalRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		mode := rapid.IntRange(0, 1).Draw(t, "dmode")
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genDollarDoc(t, i, mode)
+		}
+		filter, u, multi := genDollarCase(t, mode)
+		seedUpdateCompareIn(t, b, coll, docs, filter, u, multi, false)
+	})
+}
+
+// --- all-positional $[] update operator: a $[] segment fans the operator out over every element of
+// the array it addresses, which must already exist and be an array (else BadValue); an empty array is
+// a no-op. The corpus puts an array of scalars / sub-docs / nested arrays, a non-array scalar, or
+// nothing at "arr", and paths span $[], $[].x (per-element field), and $[].$[] (nested). ---
+
+func genPositionalArray(t *rapid.T) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		switch rapid.IntRange(0, 3).Draw(t, "pae") {
+		case 0, 1:
+			return int32(rapid.IntRange(-4, 9).Draw(t, "pai"))
+		case 2:
+			return bD(bE("x", int32(rapid.IntRange(0, 5).Draw(t, "pax"))))
+		default:
+			return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+				return int32(rapid.IntRange(0, 5).Draw(t, "paii"))
+			}), 0, 3).Draw(t, "panest"))
+		}
+	}), 0, 4).Draw(t, "pan"))
+}
+
+func genPositionalDoc(t *rapid.T, id int) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	switch rapid.IntRange(0, 5).Draw(t, "ppfk") {
+	case 0, 1, 2, 3:
+		d = append(d, bE("arr", genPositionalArray(t)))
+	case 4:
+		d = append(d, bE("arr", int32(rapid.IntRange(0, 5).Draw(t, "ppsc")))) // non-array → BadValue
+		// case 5: arr absent → "must exist" BadValue
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return bson.Raw(raw)
+}
+
+var positionalPaths = []string{"arr.$[]", "arr.$[].x", "arr.$[].$[]"}
+
+func genPositionalUpdate(t *rapid.T) bson.D {
+	p := rapid.SampledFrom(positionalPaths).Draw(t, "pppath")
+	switch rapid.IntRange(0, 7).Draw(t, "pppop") {
+	case 0:
+		return bD(bE("$set", bD(bE(p, genConst(t)))))
+	case 1:
+		return bD(bE("$inc", bD(bE(p, int32(rapid.IntRange(-5, 5).Draw(t, "ppinc"))))))
+	case 2:
+		return bD(bE("$mul", bD(bE(p, int32(rapid.IntRange(-3, 3).Draw(t, "ppmul"))))))
+	case 3:
+		return bD(bE("$min", bD(bE(p, genConst(t)))))
+	case 4:
+		return bD(bE("$max", bD(bE(p, genConst(t)))))
+	case 5:
+		return bD(bE("$unset", bD(bE(p, ""))))
+	case 6:
+		return bD(bE("$push", bD(bE(p, int32(rapid.IntRange(0, 5).Draw(t, "pppush"))))))
+	default:
+		return bD(bE("$pop", bD(bE(p, rapid.SampledFrom([]int32{1, -1}).Draw(t, "pppop")))))
+	}
+}
+
+// TestDiffUpdatePositionalAllRapid: random field-operator updates over $[] paths must agree with the
+// oracle on the update outcome (a missing/non-array target is BadValue; per-element type errors
+// propagate) and the resulting documents (every element updated, order preserved).
+func TestDiffUpdatePositionalAllRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPositionalDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPositionalUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// --- $[<identifier>] array-filter update operator: a $[id] segment applies the operator to the array
+// elements its declared arrayFilter matches (the element is bound to the identifier and tested). The
+// corpus is an array of {v,k} sub-documents; the generator exercises element- and field-targeted
+// updates plus the parse/validation errors (unused / missing / bad-placeholder / duplicate /
+// first-position). ---
+
+func genArrayFilterDoc(t *rapid.T, id int) bson.Raw {
+	arr := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "afv"))), bE("k", int32(rapid.IntRange(0, 3).Draw(t, "afk"))))
+	}), 0, 5).Draw(t, "afn"))
+	return docWithID(id, bE("arr", arr))
+}
+
+// genArrayFilterUpdate returns an update document and its arrayFilters array, spanning the valid
+// element-/field-targeted forms and the parse/validation-error forms.
+func genArrayFilterUpdate(t *rapid.T) (bson.D, bson.A) {
+	n := int32(rapid.IntRange(0, 9).Draw(t, "afthr"))
+	k := int32(rapid.IntRange(0, 3).Draw(t, "afmk"))
+	switch rapid.IntRange(0, 9).Draw(t, "afmode") {
+	case 0: // $inc the v of elements whose v >= n
+		return bD(bE("$inc", bD(bE("arr.$[e].v", int32(rapid.IntRange(-3, 3).Draw(t, "afi")))))),
+			bson.A{bD(bE("e.v", bD(bE("$gte", n))))}
+	case 1: // $set the v of elements whose k == k
+		return bD(bE("$set", bD(bE("arr.$[e].v", int32(rapid.IntRange(0, 9).Draw(t, "afs")))))),
+			bson.A{bD(bE("e.k", k))}
+	case 2: // $mul the v of elements whose v < n
+		return bD(bE("$mul", bD(bE("arr.$[e].v", int32(rapid.IntRange(-3, 3).Draw(t, "afm")))))),
+			bson.A{bD(bE("e.v", bD(bE("$lt", n))))}
+	case 3: // $unset the v field of elements whose k == k
+		return bD(bE("$unset", bD(bE("arr.$[e].v", "")))),
+			bson.A{bD(bE("e.k", k))}
+	case 4: // $set the whole matched element (replacing the sub-document) for elements whose k == k
+		return bD(bE("$set", bD(bE("arr.$[e]", genConst(t))))),
+			bson.A{bD(bE("e.k", k))}
+	case 5: // a declared filter no path uses → FailedToParse
+		return bD(bE("$set", bD(bE("arr.$[].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n))))}
+	case 6: // a $[z] with no declared filter → BadValue
+		return bD(bE("$set", bD(bE("arr.$[z].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n))))}
+	case 7: // a placeholder that is not [a-z][a-zA-Z0-9]* → BadValue
+		return bD(bE("$set", bD(bE("arr.$[E].v", int32(1))))),
+			bson.A{bD(bE("E.v", bD(bE("$gt", n))))}
+	case 8: // two filters with the same identifier → FailedToParse
+		return bD(bE("$set", bD(bE("arr.$[e].v", int32(1))))),
+			bson.A{bD(bE("e.v", bD(bE("$gt", n)))), bD(bE("e.k", k))}
+	default: // a $[<id>] in the first position of a path → BadValue
+		return bD(bE("$set", bD(bE("$[e]", int32(1))))),
+			bson.A{bD(bE("e", bD(bE("$gt", n))))}
+	}
+}
+
+// seedArrayFilterCompare runs one generated update (with arrayFilters) against a reused, freshly
+// cleared collection on both backends and asserts the full outcome and the resulting collection.
+func seedArrayFilterCompare(t failer, b *backends, coll string, docs []bson.Raw, u bson.D, af bson.A, multi bool) {
+	t.Helper()
+	stmt := bD(bE("q", bD()), bE("u", u), bE("multi", multi))
+	if len(af) > 0 {
+		stmt = append(stmt, bE("arrayFilters", af))
+	}
+	runSeq(t, b, coll, docs, []Check{
+		updateProbe(coll, bson.A{stmt}),
+		findProbe(coll, bD(), bD(), bsoncompare.Logical()),
+	})
+}
+
+// TestDiffUpdateArrayFilterRapid: random $[<id>] updates with array filters must agree with the oracle
+// on the update outcome (matched-element semantics, plus the parse/validation error codes) and the
+// resulting documents.
+func TestDiffUpdateArrayFilterRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArrayFilterDoc(t, i)
+		}
+		u, af := genArrayFilterUpdate(t)
+		seedArrayFilterCompare(t, b, coll, docs, u, af, rapid.Bool().Draw(t, "multi"))
+	})
+}
+
+// --- $push modifiers ($each / $position / $slice / $sort): insert the $each values at $position,
+// then $sort the whole array, then $slice it (push_node.cpp). The corpus carries a scalar array
+// "arr" (sometimes a non-array, to hit "must be an array") and a document array "ds" (for $sort by
+// field). The generator spans the valid combinations and the parse errors. ---
+
+func genPushModDoc(t *rapid.T, id int) bson.Raw {
+	arr := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return int32(rapid.IntRange(0, 9).Draw(t, "pma"))
+	}), 0, 4).Draw(t, "pmna"))
+	ds := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdv"))))
+	}), 0, 4).Draw(t, "pmnd"))
+	var arrField any = arr
+	if rapid.IntRange(0, 6).Draw(t, "pmscalar") == 0 {
+		arrField = int32(7) // a non-array → $push on "arr" is "must be an array"
+	}
+	return docWithID(id, bE("arr", arrField), bE("ds", ds))
+}
+
+func genEachInts(t *rapid.T) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return int32(rapid.IntRange(0, 9).Draw(t, "pmev"))
+	}), 0, 3).Draw(t, "pmen"))
+}
+
+func genPushModUpdate(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 9).Draw(t, "pmop") {
+	case 0: // bare $push (a single element, no $each)
+		return bD(bE("$push", bD(bE("arr", int32(rapid.IntRange(0, 9).Draw(t, "pmbare"))))))
+	case 1: // $each only
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)))))))
+	case 2: // $each + $position (including negative and out-of-range)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$position", int32(rapid.IntRange(-4, 5).Draw(t, "pmpos"))))))))
+	case 3: // $each + $slice (including negative and zero)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$slice", int32(rapid.IntRange(-4, 4).Draw(t, "pmsl"))))))))
+	case 4: // $each + $sort (whole-element 1/-1)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$sort", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmsort")))))))
+	case 5: // $each + $sort + $slice (a capped sorted array)
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)),
+			bE("$sort", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmsort5")),
+			bE("$slice", int32(rapid.IntRange(-4, 4).Draw(t, "pmsl5"))))))))
+	case 6: // document array: $each docs + $sort by field + $slice
+		each := bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+			return bD(bE("v", int32(rapid.IntRange(0, 9).Draw(t, "pmdev"))))
+		}), 0, 3).Draw(t, "pmden"))
+		return bD(bE("$push", bD(bE("ds", bD(bE("$each", each),
+			bE("$sort", bD(bE("v", rapid.SampledFrom([]int32{1, -1}).Draw(t, "pmdsort")))),
+			bE("$slice", int32(rapid.IntRange(-5, 5).Draw(t, "pmdsl"))))))))
+	case 7: // invalid: an unrecognized clause
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)), bE("$nope", int32(1)))))))
+	case 8: // invalid: $sort value other than 1/-1
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", genEachInts(t)), bE("$sort", int32(2)))))))
+	default: // invalid: $each is not an array
+		return bD(bE("$push", bD(bE("arr", bD(bE("$each", int32(5)))))))
+	}
+}
+
+// TestDiffUpdatePushModRapid: random $push with $each/$position/$slice/$sort must agree with the oracle
+// on the update outcome (parse errors and nModified) and the resulting documents (insert position,
+// sort order, and slice trimming exact).
+func TestDiffUpdatePushModRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genPushModDoc(t, i)
+		}
+		seedUpdateCompareIn(t, b, coll, docs, bD(), genPushModUpdate(t), rapid.Bool().Draw(t, "multi"), false)
+	})
+}
+
+// --- indexes (createIndexes / listIndexes / dropIndexes) differential ---
+
+// indexCreateOutcome is the contract-relevant projection of a createIndexes reply.
+type indexCreateOutcome struct {
+	failed  bool
+	code    int32
+	before  int32
+	after   int32
+	created bool
+	hasNote bool
+}
+
+func runCreateIndexes(t failer, c *mongo.Client, coll string, specs bson.A) indexCreateOutcome {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("createIndexes", coll), bE("indexes", specs)))
+	if !ok {
+		return indexCreateOutcome{failed: true, code: code}
+	}
+	o := indexCreateOutcome{}
+	o.before, _ = res.Lookup("numIndexesBefore").Int32OK()
+	o.after, _ = res.Lookup("numIndexesAfter").Int32OK()
+	o.created, _ = res.Lookup("createdCollectionAutomatically").BooleanOK()
+	_, err := res.LookupErr("note")
+	o.hasNote = err == nil
+	return o
+}
+
+func compareIndexCreate(t failer, oracle, moncko indexCreateOutcome) {
+	t.Helper()
+	if oracle.failed != moncko.failed {
+		t.Errorf("createIndexes success/failure differs: oracle=%+v moncko=%+v", oracle, moncko)
+		return
+	}
+	if oracle.failed {
+		if oracle.code != moncko.code {
+			t.Errorf("createIndexes error code differs: oracle=%d moncko=%d", oracle.code, moncko.code)
+		}
+		return
+	}
+	if oracle.before != moncko.before || oracle.after != moncko.after ||
+		oracle.created != moncko.created || oracle.hasNote != moncko.hasNote {
+		t.Errorf("createIndexes outcome differs: oracle=%+v moncko=%+v", oracle, moncko)
+	}
+}
+
+// --- index DDL arm (differential-core.md §6 class iii: Probe sequences over a server-side-stateful fixture) ---
+//
+// createIndexes / listIndexes / dropIndexes are symmetric Probes (I2): the same command runs on both backends
+// and a CLOSED named relation compares the two projected outcomes (I1), typed to the run by move[O] (I4). The
+// carried state is the collection's server-side index set, not a seqState handle, so I5 is trivial — every
+// advance ignores st. The relations preserve the exact projected-subset comparisons the bespoke compares used.
+
+// createIndexesProbe runs createIndexes on both backends and compares the createIndexes outcome
+// (numIndexesBefore/After, createdCollectionAutomatically, note presence) via compareIndexCreate.
+func createIndexesProbe(coll string, specs bson.A) Check {
+	return move[indexCreateOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexCreateOutcome {
+			return runCreateIndexes(t, c, coll, specs)
+		},
+		cmp: compareIndexCreate,
+	}
+}
+
+// indexListOutcome is the contract-relevant projection of a listIndexes reply: success/failure + the
+// name→spec map (the cursor envelope is excluded).
+type indexListOutcome struct {
+	failed bool
+	code   int32
+	byName map[string]bson.Raw
+}
+
+// runIndexList projects listIndexes to an indexListOutcome.
+func runIndexList(t failer, c *mongo.Client, coll string) indexListOutcome {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("listIndexes", coll)))
+	if !ok {
+		return indexListOutcome{failed: true, code: code}
+	}
+	cur, _ := res.Lookup("cursor").DocumentOK()
+	fb, _ := bson.Raw(cur).Lookup("firstBatch").ArrayOK()
+	elems, _ := bson.Raw(fb).Elements()
+	byName := make(map[string]bson.Raw, len(elems))
+	for _, e := range elems {
+		d, _ := e.Value().DocumentOK()
+		name, _ := bson.Raw(d).Lookup("name").StringValueOK()
+		byName[name] = bson.Raw(d)
+	}
+	return indexListOutcome{byName: byName}
+}
+
+// compareIndexList is the listIndexes relation: success/failure + code parity, then on success BOTH backends
+// return the same set of index names, each name's spec doc compared logically (field order is non-contractual).
+func compareIndexList(t failer, oracle, moncko indexListOutcome) {
+	t.Helper()
+	if compareCommandFailure(t, "listIndexes", oracle.failed, oracle.code, moncko.failed, moncko.code) {
+		return
+	}
+	if len(oracle.byName) != len(moncko.byName) {
+		t.Errorf("listIndexes count differs: oracle=%d moncko=%d", len(oracle.byName), len(moncko.byName))
+		return
+	}
+	for name, od := range oracle.byName {
+		md, ok := moncko.byName[name]
+		if !ok {
+			t.Errorf("listIndexes: index %q present on oracle, absent on moncko", name)
+			continue
+		}
+		if !bsoncompare.DocsEqual(od, md, bsoncompare.Logical()) {
+			t.Errorf("listIndexes spec %q differs:\n oracle: %s\n moncko: %s", name, od.String(), md.String())
+		}
+	}
+}
+
+// listIndexesProbe runs listIndexes on both backends and compares the index-name set + per-name spec
+// (compareIndexList).
+func listIndexesProbe(coll string) Check {
+	return move[indexListOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexListOutcome { return runIndexList(t, c, coll) },
+		cmp:     compareIndexList,
+	}
+}
+
+// indexDropOutcome is the contract-relevant projection of a dropIndexes reply: success/failure + nIndexesWas.
+type indexDropOutcome struct {
+	failed bool
+	code   int32
+	nWas   int32
+}
+
+// runIndexDrop projects dropIndexes to an indexDropOutcome.
+func runIndexDrop(t failer, c *mongo.Client, coll string, index any) indexDropOutcome {
+	t.Helper()
+	res, code, ok := runCmd(t, c, bD(bE("dropIndexes", coll), bE("index", index)))
+	if !ok {
+		return indexDropOutcome{failed: true, code: code}
+	}
+	nWas, _ := res.Lookup("nIndexesWas").Int32OK()
+	return indexDropOutcome{nWas: nWas}
+}
+
+// compareIndexDrop is the dropIndexes relation: success/failure + code parity, then on success nIndexesWas parity.
+func compareIndexDrop(t failer, oracle, moncko indexDropOutcome) {
+	t.Helper()
+	if compareCommandFailure(t, "dropIndexes", oracle.failed, oracle.code, moncko.failed, moncko.code) {
+		return
+	}
+	if oracle.nWas != moncko.nWas {
+		t.Errorf("dropIndexes nIndexesWas differs: oracle=%d moncko=%d", oracle.nWas, moncko.nWas)
+	}
+}
+
+// dropIndexesProbe runs dropIndexes(index) on both backends and compares the outcome (compareIndexDrop).
+func dropIndexesProbe(coll string, index any) Check {
+	return move[indexDropOutcome]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) indexDropOutcome { return runIndexDrop(t, c, coll, index) },
+		cmp:     compareIndexDrop,
+	}
+}
+
+// idxDir formats an index direction (±1) for the standard index name.
+func idxDir(d int) string { return strconv.Itoa(d) }
+
+// idxSpec1 builds a single-field index spec {key:{f:dir}, name:"f_dir"}.
+func idxSpec1(f string, dir int) bson.D {
+	key := bD(bE(f, int32(dir)))
+	return bD(bE("key", key), bE("name", f+"_"+idxDir(dir)))
+}
+
+// idxSpec2 builds a compound index spec over two fields.
+func idxSpec2(f1 string, d1 int, f2 string, d2 int) bson.D {
+	key := bD(bE(f1, int32(d1)), bE(f2, int32(d2)))
+	return bD(bE("key", key), bE("name", f1+"_"+idxDir(d1)+"_"+f2+"_"+idxDir(d2)))
+}
+
+// resetIndexes drops every secondary index on coll on both backends (the bounded reset between index
+// scenarios — no collection drop, so the oracle's WiredTiger file count stays flat).
+func resetIndexes(t failer, b *backends, coll string) {
+	t.Helper()
+	runCmd(t, b.oracle, bD(bE("dropIndexes", coll), bE("index", "*")))
+	runCmd(t, b.moncko, bD(bE("dropIndexes", coll), bE("index", "*")))
+}
+
+// TestDiffIndexes: createIndexes / listIndexes / dropIndexes parity over an ENUMERATED set of
+// scenarios (the DDL surface is bounded, not high-count rapid — index/collection churn exhausts the
+// oracle's WiredTiger files, testing.md §7). Each scenario verifies the createIndexes reply
+// (numIndexesBefore/After, createdCollectionAutomatically, note), the listIndexes spec set, the
+// invariance property (find results are identical with the index present — a secondary index never
+// changes results), the re-create no-op note, and the dropIndexes reply. One collection is reused;
+// resetIndexes clears secondary indexes between scenarios.
+func TestDiffIndexes(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearAndSeedColl(t, b, coll, []bson.Raw{idDoc(0), idDoc(1), idDoc(2)})
+
+	scenarios := []struct {
+		specs bson.A
+		drop  any // name, "*", key pattern, or an array of names
+	}{
+		{bson.A{idxSpec1("a", 1)}, "*"},
+		{bson.A{idxSpec1("a", -1)}, "a_-1"},
+		{bson.A{idxSpec2("a", 1, "b", -1)}, bD(bE("a", int32(1)), bE("b", int32(-1)))}, // drop by key pattern
+		{bson.A{idxSpec1("a", 1), idxSpec1("b", 1)}, "a_1"},
+		{bson.A{idxSpec1("a", 1), idxSpec1("b", 1), idxSpec1("c", -1)}, bson.A{"a_1", "c_-1"}}, // drop array
+		{bson.A{idxSpec1("a", 1)}, "_id_"},                                                     // cannot drop the _id index
+		{bson.A{idxSpec1("a", 1)}, "no_such_1"},                                                // IndexNotFound
+		{bson.A{idxSpec1("a", 1)}, bD(bE("z", int32(1)))},                                      // drop by an unknown key → IndexNotFound
+	}
+	// Each scenario is a Probe sequence over the reused collection: resetIndexes establishes the (symmetric)
+	// fixture, then create → list → find (a secondary index never changes results, ByteExact) → re-create
+	// (no-op note) → drop → list run as symmetric Probes via runChecks. findProbe imposes the {_id:1} total
+	// sort (I6) the old explicit byID sort supplied.
+	for _, sc := range scenarios {
+		resetIndexes(t, b, coll)
+		runChecks(t, b, []Check{
+			createIndexesProbe(coll, sc.specs),
+			listIndexesProbe(coll),
+			findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+			createIndexesProbe(coll, sc.specs), // re-create → no-op note
+			dropIndexesProbe(coll, sc.drop),
+			listIndexesProbe(coll),
+		})
+	}
+
+	// Conflict: an existing index name with a different key → IndexKeySpecsConflict.
+	resetIndexes(t, b, coll)
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "x"))}),
+		createIndexesProbe(coll, bson.A{bD(bE("key", bD(bE("b", int32(1)))), bE("name", "x"))}), // conflict → IndexKeySpecsConflict
+	})
+}
+
+// --- unique indexes differential ---
+
+// uDoc / noUDoc / abDoc2 build small fixed corpus documents for the unique-index scenarios.
+func uDoc(id int, u any) bson.Raw {
+	return docWithID(id, bE("u", u))
+}
+func noUDoc(id int) bson.Raw {
+	return docWithID(id)
+}
+func abDoc2(id, a, b int) bson.Raw {
+	return docWithID(id, bE("a", int32(a)), bE("b", int32(b)))
+}
+
+func uniqueSpec(name string, key bson.D) bson.A {
+	return bson.A{bD(bE("key", key), bE("name", name), bE("unique", true))}
+}
+
+// TestDiffUniqueIndexes: unique-index enforcement parity (ENUMERATED, bounded DDL — index builds churn
+// the oracle's WiredTiger). A unique index rejects duplicate keys on insert / update / build (code
+// 11000), treats a missing field as a null key (two missing → dup) and collides values across numeric
+// types (1 == 1.0). A multikey (array) field generates a key per element: documents collide when their
+// element sets intersect, a within-document repeat is deduped, an empty array is undefined (distinct
+// from a missing field's null), and a compound index with two array fields in one document is
+// CannotIndexParallelArrays (171). listIndexes echoes unique:true.
+func TestDiffUniqueIndexes(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	// Materialize the collection on both so createIndexes always reports createdCollectionAutomatically=false.
+	insertBoth(t, b, coll, []bson.Raw{uDoc(99, 999)})
+	reset := func() {
+		resetIndexes(t, b, coll)
+		clearColl(t, b, coll)
+	}
+	single := uniqueSpec("u_1", bD(bE("u", int32(1))))
+
+	// Each scenario is a Probe sequence over the reused collection: reset() + any bare index/seed setup
+	// establishes the (symmetric) fixture, then the compared steps run as Probes via runChecks. A bare
+	// runCreateIndexes pair is fixture setup (the create reply is not the assertion); a createIndexesProbe is
+	// where the create reply IS compared (build-over-duplicates / conflict). findProbe imposes the {_id:1}
+	// total sort (I6) the old explicit byID sort supplied.
+
+	// 1. insert with a duplicate scalar value → the duplicate is a 11000 write error.
+	reset()
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, single),
+		listIndexesProbe(coll), // echoes unique:true
+		insertProbe(coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2)), uDoc(2, int32(1))}, false),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+	})
+
+	// 2. cross-type collision: 1 (int) and 1.0 (double) are the same key.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, float64(1.0))}, false)})
+
+	// 3. a missing field is indexed as null → two documents missing it collide.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{noUDoc(0), noUDoc(1)}, false)})
+
+	// 4. building a unique index over a collection that already holds duplicates fails (11000).
+	reset()
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(5)), uDoc(1, int32(5))})
+	runChecks(t, b, []Check{createIndexesProbe(coll, single)})
+
+	// 5. a compound unique index keys on the (a, b) tuple.
+	reset()
+	compound := uniqueSpec("a_1_b_1", bD(bE("a", int32(1)), bE("b", int32(1))))
+	runCreateIndexes(t, b.oracle, coll, compound)
+	runCreateIndexes(t, b.moncko, coll, compound)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{abDoc2(0, 1, 1), abDoc2(1, 1, 2), abDoc2(2, 1, 1)}, false)}) // doc2 dups doc0
+
+	// 6. an update that would create a duplicate is rejected (11000).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, int32(1)), uDoc(1, int32(2))})
+	upd := bson.A{bD(bE("q", bD(bE("_id", int32(1)))), bE("u", bD(bE("$set", bD(bE("u", int32(1)))))), bE("multi", false), bE("upsert", false))}
+	runChecks(t, b, []Check{
+		updateProbe(coll, upd),
+		findProbe(coll, bD(), bD(), bsoncompare.ByteExact()),
+	})
+
+	abArr := func(id int, a, bv any) bson.Raw {
+		return docWithID(id, bE("a", a), bE("bv", bv))
+	}
+
+	// 7. multikey (array) unique index: two documents collide when their element SETS intersect, but a
+	// within-document repeated element does not self-conflict (its key set is deduped).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
+		uDoc(0, bson.A{1, 2}), // {1,2}
+		uDoc(1, bson.A{2, 3}), // shares 2 → 11000
+		uDoc(2, bson.A{4, 5}), // disjoint → ok
+		uDoc(3, bson.A{6, 6}), // within-doc repeat → key {6}, ok
+		uDoc(4, int32(6)),     // scalar 6 collides with doc3's element 6 → 11000
+		uDoc(5, float64(4.0)), // 4.0 collides with doc2's element 4 (cross-type) → 11000
+	}, false)})
+
+	// 8. empty array → undefined (two collide), distinct from a missing field → null.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, single)
+	runCreateIndexes(t, b.moncko, coll, single)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
+		uDoc(0, bson.A{}),    // undefined
+		noUDoc(1),            // null — distinct from undefined → ok
+		uDoc(2, bson.A{}),    // undefined again → collides with doc0 → 11000
+		uDoc(3, bson.A{nil}), // [null] → key null → collides with doc1's missing→null → 11000
+	}, false)})
+
+	// 9. compound multikey with ONE array field keys on the (element, scalar) tuples.
+	reset()
+	compoundAB := uniqueSpec("a_1_bv_1", bD(bE("a", int32(1)), bE("bv", int32(1))))
+	runCreateIndexes(t, b.oracle, coll, compoundAB)
+	runCreateIndexes(t, b.moncko, coll, compoundAB)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{
+		abArr(0, bson.A{1, 2}, 9), // {(1,9),(2,9)}
+		abArr(1, 2, 9),            // (2,9) → collides → 11000
+		abArr(2, 2, 8),            // (2,8) → disjoint → ok
+	}, false)})
+
+	// 10. compound index with TWO array fields in one document → CannotIndexParallelArrays (171).
+	reset()
+	runCreateIndexes(t, b.oracle, coll, compoundAB)
+	runCreateIndexes(t, b.moncko, coll, compoundAB)
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{abArr(0, bson.A{1, 2}, bson.A{3, 4})}, false)})
+
+	// 11. building a unique index over a collection whose array values share an element fails (11000).
+	reset()
+	insertBoth(t, b, coll, []bson.Raw{uDoc(0, bson.A{1, 2}), uDoc(1, bson.A{2, 3})})
+	runChecks(t, b, []Check{createIndexesProbe(coll, single)})
+
+	axyDoc := func(id int, a any) bson.Raw {
+		return docWithID(id, bE("a", a))
+	}
+	xy := func(x, y int) bson.D { return bD(bE("x", int32(x)), bE("y", int32(y))) }
+
+	// 12. shared-prefix compound unique index {a.x:1, a.y:1} over an array of subdocuments: `a` is a
+	// SINGLE shared array, so the keys are CORRELATED (a.x and a.y paired per element), NOT a cartesian
+	// product, and the index is NOT "parallel arrays" — createIndexes succeeds. doc1's (1,4) is disjoint
+	// from doc0's {(1,2),(3,4)} (a cartesian-product bug would wrongly collide it on (1,4)); doc2's (3,4)
+	// collides.
+	reset()
+	axy := uniqueSpec("a.x_1_a.y_1", bD(bE("a.x", int32(1)), bE("a.y", int32(1))))
+	runChecks(t, b, []Check{
+		createIndexesProbe(coll, axy),
+		insertProbe(coll, []bson.Raw{
+			axyDoc(0, bson.A{xy(1, 2), xy(3, 4)}), // {(1,2),(3,4)}
+			axyDoc(1, bson.A{xy(1, 4)}),           // (1,4) disjoint under correlation → ok
+			axyDoc(2, bson.A{xy(3, 4)}),           // (3,4) → collides with doc0 → 11000
+		}, false),
+	})
+
+	// 13. {a.x:1, a.y:1} where `a` is an OBJECT whose members x and y are themselves arrays → a.x and a.y
+	// are DISTINCT arrays → parallel arrays (171), unlike case 12's single shared array.
+	reset()
+	runCreateIndexes(t, b.oracle, coll, axy)
+	runCreateIndexes(t, b.moncko, coll, axy)
+	objAB := func(id int) bson.Raw {
+		return docWithID(id, bE("a", bD(bE("x", bson.A{1, 2}), bE("y", bson.A{3, 4}))))
+	}
+	runChecks(t, b, []Check{insertProbe(coll, []bson.Raw{objAB(0)}, false)})
+}
+
+// TestDiffHint: an index `hint` is validated against the collection's indexes — a hint that resolves to
+// no existing index is BadValue (a command error for find/count/aggregate/findAndModify, a per-statement
+// write error for update/delete), matching mongod — and is otherwise ignored (it never changes which
+// documents match). Covers the resolution rules (index name, key pattern, {$natural:1}, _id by name and
+// key, bad name, bad pattern) via find, both error placements (find vs update/delete), and a wiring
+// check on count/aggregate/findAndModify/delete. A leading sort makes any result order deterministic
+// (mongod returns index order for a hinted unsorted query; moncko returns insertion order — both
+// unspecified, so the sort pins it).
+func TestDiffHint(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mkdoc := func(id, a int) bson.Raw {
+		return docWithID(id, bE("a", int32(a)))
+	}
+	idx := bson.A{bD(bE("key", bD(bE("a", int32(1)))), bE("name", "a_1"))}
+	setup := func() {
+		resetIndexes(t, b, coll)
+		clearColl(t, b, coll)
+		runCreateIndexes(t, b.oracle, coll, idx)
+		runCreateIndexes(t, b.moncko, coll, idx)
+		insertBoth(t, b, coll, []bson.Raw{mkdoc(0, 5), mkdoc(1, 7), mkdoc(2, 5)})
+	}
+	valid := []any{"a_1", bD(bE("a", int32(1))), bD(bE("$natural", int32(1))), "_id_", bD(bE("_id", int32(1)))}
+	invalid := []any{"nope", bD(bE("b", int32(1)))}
+
+	// find — full resolution-rule coverage + the command-error placement. All hints run over one setup
+	// (find never mutates), each a findHintProbe (the hint is a find OPTION; a valid hint never changes the
+	// result, a bad one is a command error — compared by ByteExact via findCmp).
+	setup()
+	findSteps := []Check{}
+	for _, h := range append(append([]any{}, valid...), invalid...) {
+		findSteps = append(findSteps, findHintProbe(coll, bD(), bD(), h, bsoncompare.ByteExact()))
+	}
+	runChecks(t, b, findSteps)
+
+	// update / delete — the per-statement write-error placement (one valid, one bad hint each). The hint is a
+	// statement field, so updateProbe / deleteProbe carry it; each gets its own setup.
+	for _, h := range []any{"a_1", "nope"} {
+		setup()
+		upd := bson.A{bD(bE("q", bD()), bE("u", bD(bE("$set", bD(bE("z", int32(1)))))), bE("multi", true), bE("hint", h))}
+		runChecks(t, b, []Check{updateProbe(coll, upd)})
+		setup()
+		del := bson.A{bD(bE("q", bD()), bE("limit", int32(0)), bE("hint", h))}
+		runChecks(t, b, []Check{deleteProbe(coll, del, true)})
+	}
+
+	// count / aggregate / findAndModify valid-hint wiring: count/findAndModify compare the command outcome
+	// parity (cmdParityProbe), aggregate compares the result docs (aggCmdProbe carries the hint as a command
+	// field). All run over one setup; findAndModify mutates last so it does not perturb the prior reads.
+	setup()
+	h := "a_1"
+	runChecks(t, b, []Check{
+		cmdParityProbe("d", bD(bE("count", coll), bE("query", bD()), bE("hint", h))),
+		aggCmdProbe(bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$sort", bD(bE("_id", int32(1)))))}), bE("cursor", bD()), bE("hint", h)), bsoncompare.ByteExact()),
+		cmdParityProbe("d", bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", bD(bE("_id", int32(1)))), bE("update", bD(bE("$set", bD(bE("z", int32(1)))))), bE("hint", h))),
+	})
+}
+
+// --- find projection differential ---
+
+// genFindProjSpec builds a find projection. Unlike $project, an empty {} is a valid no-op for find, so
+// it is generated as a value (not an error). The shared projection parser still rejects mixing
+// (31253/31254), path collisions (31250/31249), and a computed field in an exclusion (31310), which
+// this exercises. Find-only $slice/$elemMatch/positional are NOT generated (not yet supported).
+func genFindProjSpec(t *rapid.T) bson.D {
+	switch rapid.IntRange(0, 8).Draw(t, "fpkind") {
+	case 0:
+		return bson.D{} // empty projection — a valid no-op for find
+	case 1:
+		return bD(bE("a", int32(1)), bE("b", int32(0))) // 31254 exclusion in inclusion
+	case 2:
+		return bD(bE("a", int32(1)), bE("a.b", int32(1))) // 31250 path collision
+	case 3:
+		return bD(bE("a", int32(0)), bE("b", "$c")) // 31310 computed in exclusion
+	}
+	spec := bson.D{}
+	if rapid.Bool().Draw(t, "fincl") {
+		for _, f := range []string{"a", "b", "c"} {
+			switch rapid.IntRange(0, 3).Draw(t, "fim_"+f) {
+			case 1:
+				spec = append(spec, bE(f, int32(1)))
+			case 2:
+				spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "fis_"+f), int32(1)))
+			case 3:
+				spec = append(spec, bE(f, genExpr(t, 2, nil)))
+			}
+		}
+	} else {
+		for _, f := range []string{"a", "b", "c"} {
+			switch rapid.IntRange(0, 2).Draw(t, "fem_"+f) {
+			case 1:
+				spec = append(spec, bE(f, int32(0)))
+			case 2:
+				spec = append(spec, bE(f+"."+rapid.SampledFrom([]string{"x", "y"}).Draw(t, "fes_"+f), int32(0)))
+			}
+		}
+	}
+	switch rapid.IntRange(0, 2).Draw(t, "fidmode") {
+	case 1:
+		spec = append(spec, bE("_id", int32(0)))
+	case 2:
+		spec = append(spec, bE("_id", int32(1)))
+	}
+	return spec
+}
+
+// TestDiffFindProjectionRapid: find with a random projection over a random corpus must produce the same
+// documents on moncko and the oracle (value-exact, field-order-insensitive; a leading sort by _id
+// makes the result order deterministic even when the projection drops _id), and an invalid projection
+// must fail with the same parse-error code.
+func TestDiffFindProjectionRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genReshapeDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		runChecks(t, b, []Check{findProjProbe(coll, bD(), genFindProjSpec(t), bD(), bsoncompare.Logical())})
+	})
+}
+
+func TestDiffFindProjectionMetaTypeRules(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	clearAndSeedColl(t, b, coll, []bson.Raw{docWithID(1, bE("a", int32(1)), bE("b", "x"), bE("m", "stored"))})
+
+	cases := []struct {
+		name string
+		proj bson.D
+	}{
+		{"meta-only", bD(bE("m", bD(bE("$meta", "randVal"))))},
+		{"meta-id-excluded", bD(bE("_id", int32(0)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"meta-id-included", bD(bE("_id", int32(1)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"exclusion-with-meta", bD(bE("a", int32(0)), bE("m", bD(bE("$meta", "randVal"))))},
+		{"inclusion-with-meta", bD(bE("a", int32(1)), bE("m", bD(bE("$meta", "randVal"))))},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			runChecks(t, b, []Check{findProjProbe(coll, bD(), c.proj, bD(), bsoncompare.Logical())})
+		})
+	}
+}
+
+// --- $group $addToSet / $mergeObjects differential ---
+
+// genGSMDoc builds {_id, g, v, d}: g is the group key, v a scalar for $addToSet, and d a document
+// (for $mergeObjects), null/missing (skipped), or — rarely — a scalar (a 40400 error).
+func genGSMDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	d.Set("g", value.Int32(int32(rapid.IntRange(0, 2).Draw(t, "gsmg"))))
+	d.Set("v", genGroupScalar(t))
+	switch rapid.IntRange(0, 5).Draw(t, "dkind") {
+	case 0:
+		// d missing
+	case 1:
+		d.Set("d", value.Null{})
+	case 2, 3, 4:
+		sub := value.NewDocument()
+		sub.Set(rapid.SampledFrom([]string{"p", "q"}).Draw(t, "dk1"), genGroupScalar(t))
+		sub.Set(rapid.SampledFrom([]string{"r", "s"}).Draw(t, "dk2"), genGroupScalar(t))
+		d.Set("d", sub)
+	default:
+		d.Set("d", genGroupScalar(t)) // a non-object → $mergeObjects 40400
+	}
+	return mustRawDoc(d)
+}
+
+// groupSetField projects each result doc's `field` (an array) into a sorted slice of values keyed by the doc's
+// _id — the order-non-contractual $addToSet output normalized for comparison (the $group key or per-document
+// _id), so mongod's unspecified $addToSet order does not manufacture a divergence.
+func groupSetField(docs []bson.Raw, field string) map[string][]value.Value {
+	m := make(map[string][]value.Value, len(docs))
+	for _, doc := range docs {
+		arr, _ := doc.Lookup(field).ArrayOK()
+		elems, _ := bson.Raw(arr).Elements()
+		vals := make([]value.Value, 0, len(elems))
+		for _, e := range elems {
+			v, _ := value.Decode(e.Value())
+			vals = append(vals, v)
+		}
+		slices.SortFunc(vals, func(x, y value.Value) int { return value.Compare(x, y) })
+		m[doc.Lookup("_id").String()] = vals
+	}
+	return m
+}
+
+// groupSetCmp is the $addToSet relation: success/failure + code parity, then per _id the field's array compared
+// as a sorted multiset (the $addToSet element order is non-contractual).
+func groupSetCmp(field string) func(t failer, oracle, moncko findResult) {
+	return func(t failer, oracle, moncko findResult) {
+		if compareCommandFailure(t, "$addToSet", oracle.failed, oracle.code, moncko.failed, moncko.code) {
+			return
+		}
+		om, mm := groupSetField(oracle.docs, field), groupSetField(moncko.docs, field)
+		if len(om) != len(mm) {
+			t.Errorf("$addToSet group count differs: oracle=%d moncko=%d", len(om), len(mm))
+			return
+		}
+		for id, ov := range om {
+			mv := mm[id]
+			if len(ov) != len(mv) {
+				t.Errorf("$addToSet set size for _id=%s differs: oracle=%d moncko=%d", id, len(ov), len(mv))
+				continue
+			}
+			for i := range ov {
+				if value.Compare(ov[i], mv[i]) != 0 {
+					t.Errorf("$addToSet element %d for _id=%s differs", i, id)
+					break
+				}
+			}
+		}
+	}
+}
+
+// groupSetProbe runs cmd on both backends and compares the named $addToSet field as a per-_id sorted multiset
+// (groupSetCmp).
+func groupSetProbe(cmd bson.D, field string) Check {
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runAggregate(t, c, cmd) },
+		cmp:     groupSetCmp(field),
+	}
+}
+
+// TestDiffGroupSetMergeRapid: $addToSet (set-valued, compared order-insensitively by value) and
+// $mergeObjects (a merged document; later fields win, a missing field is skipped, a non-object input
+// is 40400) must agree with the oracle. A leading $sort by _id fixes the merge order.
+func TestDiffGroupSetMergeRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	byID := bD(bE("$sort", bD(bE("_id", 1))))
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genGSMDoc(t, i)
+		}
+		insertBoth(t, b, coll, docs)
+		setCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("st", bD(bE("$addToSet", "$v"))))))}), bE("cursor", bD()))
+		runChecks(t, b, []Check{groupSetProbe(setCmd, "st")})
+		mergeCmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{byID, bD(bE("$group", bD(bE("_id", "$g"), bE("mo", bD(bE("$mergeObjects", "$d")))))), byID}), bE("cursor", bD()))
+		runChecks(t, b, []Check{aggCmdProbe(mergeCmd, bsoncompare.Logical())})
+	})
+}
+
+// --- $currentDate update operator ---
+
+// fDoc builds {_id, f?} for the $currentDate scenarios.
+func fDoc(id int, f any) bson.Raw {
+	d := bD(bE("_id", int32(id)))
+	if f != nil {
+		d = append(d, bE("f", f))
+	}
+	raw, err := bson.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// fieldTypeProbe checks that field f has the wanted BSON type on every document of both backends, plus
+// cross-backend doc-count parity — the contract-relevant projection for $currentDate, whose value (NOW)
+// is non-deterministic and so is not value-compared (testing.md §5 shape rule). The count-parity arm
+// guards a backend that drops or duplicates a document, which the per-backend type check alone misses.
+func fieldTypeProbe(coll, field string, want bson.Type) Check {
+	byID := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+	return move[findResult]{
+		advance: func(t failer, c *mongo.Client, _ *seqState) findResult { return runFind(t, c, coll, bD(), byID) },
+		cmp: func(t failer, oracle, moncko findResult) {
+			if len(oracle.docs) != len(moncko.docs) {
+				t.Errorf("doc count differs: oracle=%d moncko=%d", len(oracle.docs), len(moncko.docs))
+				return
+			}
+			for i := range oracle.docs {
+				ot := oracle.docs[i].Lookup(field).Type
+				mt := moncko.docs[i].Lookup(field).Type
+				if ot != want || mt != want {
+					t.Errorf("doc %d field %q type: oracle=%v moncko=%v want=%v", i, field, ot, mt, want)
+				}
+			}
+		},
+	}
+}
+
+// TestDiffCurrentDate: $currentDate sets a field to the current Date or Timestamp. The value is
+// non-deterministic, so the differential checks the update outcome (n/nModified — every matched doc is
+// modified) and the resulting field TYPE on both backends; an invalid $currentDate spec is a BadValue
+// write error on both.
+func TestDiffCurrentDate(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	seed := []bson.Raw{fDoc(0, nil), fDoc(1, int32(5)), fDoc(2, "x")}
+
+	valid := []struct {
+		spec bson.D
+		want bson.Type
+	}{
+		{bD(bE("$currentDate", bD(bE("f", true)))), bson.TypeDateTime},
+		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "date")))))), bson.TypeDateTime},
+		{bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "timestamp")))))), bson.TypeTimestamp},
+	}
+	for _, c := range valid {
+		upd := bson.A{bD(bE("q", bD()), bE("u", c.spec), bE("multi", true))}
+		runSeq(t, b, coll, seed, []Check{updateProbe(coll, upd), fieldTypeProbe(coll, "f", c.want)})
+	}
+
+	for _, bad := range []bson.D{
+		bD(bE("$currentDate", bD(bE("f", bD(bE("$type", "bogus")))))), // bad $type value
+		bD(bE("$currentDate", bD(bE("f", bD(bE("nope", int32(1))))))), // unrecognized option
+		bD(bE("$currentDate", bD(bE("f", int32(5))))),                 // non-bool/object value
+	} {
+		upd := bson.A{bD(bE("q", bD()), bE("u", bad), bE("multi", true))}
+		runSeq(t, b, coll, seed, []Check{updateProbe(coll, upd)})
+	}
+}
+
+// genDateFieldV draws a corpus field for the date extractors: a Datetime spanning the FULL int64
+// millis range (the UTC calendar core is byte-faithful with timelib everywhere — probe-verified, no
+// curation needed), a Timestamp / ObjectID (both coerceToDate), a non-date scalar/array (→ 16006),
+// or null. Missing is modelled by the caller occasionally omitting the field.
+func genDateFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "dfv") {
+	case 0, 1, 2, 3:
+		return value.Datetime(rapid.Int64().Draw(t, "dtm"))
+	case 4:
+		return value.Timestamp{T: rapid.Uint32().Draw(t, "ts.t"), I: rapid.Uint32().Draw(t, "ts.i")}
+	case 5:
+		return genOID(t)
+	case 6:
+		return value.Int32(rapid.Int32().Draw(t, "dfi"))
+	case 7:
+		return value.Str(genStr(t, "dfs"))
+	case 8:
+		return value.Null{}
+	default:
+		return value.Double(genFloat(t))
+	}
+}
+
+// genDateArg wraps an operand path in one of the no-timezone argument shapes the extractors accept
+// (DateExpressionAcceptingTimeZone::parse): a bare expression, a single-element array, a {date}
+// object, or an embedded operator object ({$add: [<date>, 0]}) treated as the date — plus the three
+// parse-error shapes (unknown option 40535, missing date 40539, array arity 40536). A timezone is
+// never generated: this chunk is UTC-only and loud-fails a specified zone (the next chunk lifts it).
+func genDateArg(t *rapid.T, operand string) any {
+	switch rapid.IntRange(0, 7).Draw(t, "dshape") {
+	case 0, 1:
+		return operand
+	case 2:
+		return bson.A{operand}
+	case 3:
+		return bD(bE("date", operand))
+	case 4:
+		return bD(bE("$add", bson.A{operand, int32(0)}))
+	case 5:
+		return bD(bE("date", operand), bE("bogus", int32(1))) // 40535
+	case 6:
+		return bD(bE("timezone", "UTC")) // 40539 (no 'date'; a parse error before any tz resolution)
+	default:
+		return bson.A{operand, operand} // 40536
+	}
+}
+
+// The UTC date-component extractors ($year/$month/$dayOfMonth/$hour/$minute/$second/$millisecond/
+// $dayOfWeek/$dayOfYear/$week/$isoDayOfWeek/$isoWeek/$isoWeekYear) are driven per region from the spine by
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "date" region.
+// genDateFieldV / genDateArg are its bound corpus + argument-shape generators (genDateExtractDoc /
+// genDateExtractSpec in expr_dateextract_regions_diff_test.go build the doc + $project spec from them).
+
+// dateTZGood is the curated, oracle-verified set of timezone identifiers (UTC/GMT aliases, the legacy
+// abbreviation zones, IANA region zones across all continents incl. half-/45-min and 30-min-DST zones,
+// Etc/GMT±N with POSIX sign, and UTC-offset specs incl. the unusual ±HHMM minute-overflow and a huge
+// offset) that Go's time package and mongod's timelib resolve identically inside the curated date
+// envelope (docs/issues/date-tz-snapshot.md). dateTZBad is identifiers both reject with 40485.
+var dateTZGood = []string{
+	"UTC", "GMT", "Etc/UTC", "Zulu", "Universal", "Etc/GMT+5", "Etc/GMT-5", "Etc/GMT+12",
+	"US/Eastern", "US/Pacific", "GB", "EST", "CET", "MET", "PRC", "Japan",
+	"America/New_York", "America/Los_Angeles", "America/Sao_Paulo", "America/Argentina/Buenos_Aires",
+	"America/St_Johns", "America/Ciudad_Juarez", "America/Nuuk",
+	"Europe/London", "Europe/Paris", "Europe/Moscow", "Europe/Kyiv", "Europe/Lisbon",
+	"Asia/Kolkata", "Asia/Kathmandu", "Asia/Tokyo", "Asia/Shanghai", "Asia/Tehran",
+	"Australia/Sydney", "Australia/Lord_Howe", "Pacific/Chatham", "Pacific/Kiritimati", "Antarctica/Troll",
+	"+05", "+0530", "+05:30", "-08", "-0800", "-08:00", "+14", "-12", "+0560", "+99:99", "+00",
+}
+var dateTZBad = []string{"America/Bogus", "Foo/Bar", "+5", "+5:30", "05:30", "GMT+5", "Z", "", "Local", "utc"}
+
+// genDateTZFieldV draws the doc 'tz' field for the dynamic ($tz) timezone path: a good id, a bad id
+// (40485 at eval), a non-string (40533 at eval), null (→ null), or missing (→ null).
+func genDateTZFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "tzfv") {
+	case 0, 1, 2, 3:
+		return value.Str(rapid.SampledFrom(dateTZGood).Draw(t, "tzfg"))
+	case 4:
+		return value.Str(rapid.SampledFrom(dateTZBad).Draw(t, "tzfb"))
+	case 5:
+		return value.Int32(42)
+	case 6:
+		return value.Null{}
+	default:
+		return value.Missing{}
+	}
+}
+
+// genDateTZArg draws the timezone operand for the {date, timezone} form: an inline constant (a good
+// or bad id — resolved at parse, so a bad constant errors 40485/40533 at optimize like mongod — a
+// non-string 40533, or null → null), or the dynamic field path "$tz".
+func genDateTZArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 9).Draw(t, "tzarg") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom(dateTZGood).Draw(t, "tzag")
+	case 4, 5:
+		return "$tz"
+	case 6:
+		return rapid.SampledFrom(dateTZBad).Draw(t, "tzab")
+	case 7:
+		return int32(42)
+	case 8:
+		return nil
+	default:
+		return "$tz"
+	}
+}
+
+// TestDiffDateTZRapid: the date component extractors with a {date, timezone} argument over fixed-offset
+// and IANA-named zones must agree with the oracle byte-for-byte — the component value, a nullish
+// timezone → null, the 40533 non-string-timezone error, and the 40485 unrecognized-zone error (at
+// parse for a constant zone, per-document for a dynamic $tz). Dates are curated to [1990, 2200] and
+// zones to the oracle-verified common set, the agreed-faithful envelope (docs/issues/date-tz-snapshot.md);
+// UTC and the full int64 date range are covered by TestDiffRegions.
+func TestDiffDateTZRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	ops := []string{"$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
+		"$dayOfWeek", "$dayOfYear", "$week", "$isoDayOfWeek", "$isoWeek", "$isoWeekYear"}
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		ndocs := rapid.IntRange(1, 6).Draw(t, "ndocs")
+		docs := make([]bson.Raw, ndocs)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			switch rapid.IntRange(0, 9).Draw(t, "dkind") {
+			case 0:
+				d.Set("d", value.Null{}) // nullish date → null regardless of tz (exercises the short-circuit)
+			case 1:
+				// missing date → null (leave 'd' unset)
+			default:
+				d.Set("d", value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "dt")))
+			}
+			if v := genDateTZFieldV(t); !value.IsMissing(v) {
+				d.Set("tz", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+
+		op := rapid.SampledFrom(ops).Draw(t, "dop")
+		expr := bD(bE(op, bD(bE("date", "$d"), bE("timezone", genDateTZArg(t)))))
+		pipeline := bson.A{
+			bD(bE("$sort", bD(bE("_id", 1)))),
+			bD(bE("$project", bD(bE("r", expr)))),
+		}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
+	})
+}
+
+// genDatePartsDateV draws the corpus 'd' field for $dateToParts: a modern-range Date (so a named tz is
+// byte-exact — docs/issues/date-tz-snapshot.md), a modern Timestamp / ObjectID (both coerceToDate at a
+// post-1990 instant), a non-date scalar (→ 16006), or null. Missing is the caller omitting the field.
+func genDatePartsDateV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "dpv") {
+	case 0, 1, 2, 3:
+		return value.Datetime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, "dpdt"))
+	case 4:
+		return value.Timestamp{T: uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, "dpts")), I: rapid.Uint32().Draw(t, "dpi")}
+	case 5:
+		secs := uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, "dpoid"))
+		var o value.ObjectID
+		o[0], o[1], o[2], o[3] = byte(secs>>24), byte(secs>>16), byte(secs>>8), byte(secs)
+		return o
+	case 6:
+		return value.Int32(rapid.Int32().Draw(t, "dpint"))
+	case 7:
+		return value.Null{}
+	default:
+		return value.Str(genStr(t, "dps"))
+	}
+}
+
+// genIso8601Arg draws the iso8601 operand for $dateToParts: a constant bool, a constant null (→ null),
+// a constant non-bool (40521), or the dynamic field path "$flag".
+func genIso8601Arg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "isoarg") {
+	case 0, 1:
+		return rapid.Bool().Draw(t, "isob")
+	case 2:
+		return "$flag"
+	case 3:
+		return nil
+	default:
+		return int32(5)
+	}
+}
+
+// $dateToParts is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the byteExact "date" region. genDatePartsDateV / genIso8601Arg above (and genDateTZFieldV /
+// genDateTZArg) are its bound corpus + arg generators.
+
+// dfpOffsetZones is the DST-free timezone set for $dateFromParts (UTC/fixed offsets have no transitions,
+// so the wall-clock→instant map is total at any year — letting this test cover the full [1,9999] year
+// range without touching named-zone snapshot divergence, docs/issues/date-tz-snapshot.md), plus bad/non-
+// string cases. Named DST zones (with their wall→instant gap/overlap resolution) are covered by
+// TestDiffDateFromPartsTZRapid.
+var dfpOffsetZones = []any{"UTC", "+05:30", "-08:00", "+00", "-0930", "+14", nil, int32(5), "Bogus/Zone", "$tz"}
+
+// genDatePartV draws a value for a $dateFromParts component: an int32/int64 in a rollover-friendly
+// range, an integral or fractional double, a value outside the int16 bound, null, or a non-numeric.
+func genDatePartV(t *rapid.T, label string) any {
+	switch rapid.IntRange(0, 9).Draw(t, label) {
+	case 0, 1, 2, 3:
+		return int32(rapid.IntRange(-5, 60).Draw(t, label+"i"))
+	case 4:
+		return int64(rapid.IntRange(-100, 2030).Draw(t, label+"l"))
+	case 5:
+		return float64(rapid.IntRange(-5, 60).Draw(t, label+"d")) // integral double
+	case 6:
+		return rapid.SampledFrom([]any{2.5, -1.5}).Draw(t, label+"f") // fractional → 40515
+	case 7:
+		return rapid.SampledFrom([]any{int32(40000), int32(-40000)}).Draw(t, label+"oob") // → 31034 (if bounded)
+	case 8:
+		return nil // → null
+	default:
+		return "x" // → 40515
+	}
+}
+
+// $dateFromParts is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the byteExact "date" region (numericKinds — the part-value domain). dfpOffsetZones / genDatePartV
+// above are its bound zone + part generators. The supplementary TestDiffDateFromPartsTZRapid below covers the
+// named-DST-zone wall→instant sub-behaviour (not a region claim).
+
+// dfpDstZones are named DST zones (both hemispheres, half-hour and 30-min-DST and southern zones)
+// exercised by $dateFromParts construction at modern dates, where moncko's wallToInstant port of
+// timelib's do_adjust_timezone must match the oracle even for ambiguous wall times (DST gaps/overlaps).
+var dfpDstZones = []string{
+	"America/New_York", "America/Los_Angeles", "America/Chicago", "America/Denver", "America/St_Johns",
+	"America/Sao_Paulo", "America/Santiago", "Europe/London", "Europe/Paris", "Europe/Berlin", "Europe/Dublin",
+	"Australia/Sydney", "Australia/Lord_Howe", "Australia/Adelaide", "Pacific/Auckland", "Pacific/Chatham",
+	"Asia/Tehran", "Africa/Cairo",
+}
+
+// TestDiffDateFromPartsTZRapid: $dateFromParts construction in a curated named DST zone/date envelope
+// (docs/issues/date-tz-snapshot.md) must match the oracle byte-for-byte, including wall times that fall
+// in a spring-forward gap or fall-back overlap (where moncko's wallToInstant replicates timelib's
+// sign-asymmetric DST resolution). Months are biased toward the transition months and hours toward 0–3 so
+// gaps/overlaps are hit often.
+func TestDiffDateFromPartsTZRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	insertBoth(t, b, coll, []bson.Raw{idDoc(0)})
+	rapid.Check(t, func(t *rapid.T) {
+		z := rapid.SampledFrom(dfpDstZones).Draw(t, "z")
+		mo := rapid.SampledFrom([]int{1, 3, 3, 4, 4, 6, 9, 10, 10, 11, 11, 12}).Draw(t, "mo") // transition months weighted
+		hr := rapid.SampledFrom([]int{0, 1, 2, 2, 3, 12, 23}).Draw(t, "hr")                   // gap/overlap hours weighted
+		var fields bson.D
+		if rapid.Bool().Draw(t, "iso") {
+			fields = bson.D{
+				bE("isoWeekYear", rapid.IntRange(1990, 2200).Draw(t, "iwy")),
+				bE("isoWeek", rapid.IntRange(1, 53).Draw(t, "iw")),
+				bE("isoDayOfWeek", rapid.IntRange(1, 7).Draw(t, "idw")),
+				bE("hour", hr), bE("minute", rapid.SampledFrom([]int{0, 15, 30, 45}).Draw(t, "mi")),
+				bE("timezone", z),
+			}
+		} else {
+			fields = bson.D{
+				bE("year", rapid.IntRange(1990, 2200).Draw(t, "yr")),
+				bE("month", mo),
+				bE("day", rapid.IntRange(1, 31).Draw(t, "day")),
+				bE("hour", hr), bE("minute", rapid.SampledFrom([]int{0, 15, 30, 45}).Draw(t, "mi")),
+				bE("second", rapid.IntRange(0, 59).Draw(t, "se")),
+				bE("timezone", z),
+			}
+		}
+		pipeline := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$dateFromParts", fields))))))}
+		cmd := bD(bE("aggregate", coll), bE("pipeline", pipeline), bE("cursor", bD()))
+		runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
+	})
+}
+
+// dateMathZones / dateMathUnits / dateMathSOW drive the date-arithmetic differential. Named zones are
+// paired only with the curated modern zone/date envelope (docs/issues/date-tz-snapshot.md); wall→instant
+// in DST gaps is handled by wallToInstant.
+var dateMathZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Sydney", "Australia/Lord_Howe",
+	"Asia/Kolkata", "+05:30", "-08:00", "+00", nil, int32(5), "Bogus/Z", "$tz"}
+
+// dateMathSafeZones is the DST-free timezone set for the result-producing ops ($dateAdd/$dateSubtract/
+// $dateTrunc): a large amount or binSize can move the result outside the curated named-zone envelope
+// (docs/issues/date-tz-snapshot.md). Offsets have no transitions, so they are exact at any instant.
+// Named-zone wall→instant (dateAdd/dateTrunc) is verified by the wallToInstant tests; the dateDiff offset
+// correction keeps named zones in the curated input envelope.
+var dateMathSafeZones = []any{nil, "UTC", "+05:30", "-08:00", "+00", "-0930", int32(5), "Bogus/Z"}
+var dateMathUnits = []any{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond",
+	"fortnight", nil, int32(7)}
+var dateMathSOW = []any{"monday", "sunday", "wednesday", "sat", "funday", nil}
+
+// genDateMathDate draws a date operand: a modern Date, a Timestamp/ObjectID (coercible), a non-date
+// (→ type error), null, or the dynamic field path "$d".
+func genDateMathDate(t *rapid.T, label string) any {
+	switch rapid.IntRange(0, 7).Draw(t, label) {
+	case 0, 1, 2, 3:
+		return bson.DateTime(rapid.Int64Range(dateTZ1990, dateTZ2200).Draw(t, label+"dt"))
+	case 4:
+		return "$d"
+	case 5:
+		return nil
+	case 6:
+		return int32(5) // non-date → coercion error
+	default:
+		return bson.Timestamp{T: uint32(rapid.Int64Range(631152000, 4294967295).Draw(t, label+"ts")), I: 1}
+	}
+}
+
+// genDateAmount draws an 'amount' for $dateAdd/$dateSubtract: a small int, a constant null, a
+// non-integral double, or a field path.
+func genDateAmount(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "amt") {
+	case 0, 1, 2, 3:
+		return rapid.IntRange(-4000, 4000).Draw(t, "amti")
+	case 4:
+		return nil
+	case 5:
+		return 1.5 // non-integral → 5166405
+	default:
+		return "$amt"
+	}
+}
+
+// The date arithmetic ($dateAdd/$dateSubtract/$dateDiff/$dateTrunc) is driven per region from the spine by
+// TestDiffRegions (docs/design/surface.md §11.5): the byteExact "date" region (shared with
+// $dateToParts). dateMathZones/dateMathSafeZones/dateMathUnits/dateMathSOW, genDateMathDate, and genDateAmount
+// above are its bound zone/unit + date/amount generators. The supplementary TestDiffDateConstNullFold below
+// pins the constant-nullish fold sub-behaviour (not a region claim).
+
+// TestDiffDateConstNullFold pins the date operators' optimize-time constant-nullish handling, which
+// differs by operator: a constant-null timezone folds $dateToParts/$dateFromParts/$dateAdd/$dateDiff/
+// $dateTrunc to null (the isNullOrConstant→const-null branch), pre-empting later validations and even a
+// non-coercible dynamic date — but the component extractors do NOT fold (they still coerce the date,
+// erroring 16006). A constant-null unit/startOfWeek likewise folds the arithmetic ops to null. These
+// combos (a constant-nullish arg with a dynamic/bad sibling) are not produced by the rapid generators.
+func TestDiffDateConstNullFold(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mk := func(d bson.D) bson.Raw { r, _ := bson.Marshal(d); return r }
+	insertBoth(t, b, coll, []bson.Raw{mk(bson.D{bE("_id", 0), bE("d", bson.DateTime(1717000000000)), bE("bad", "x")})})
+
+	cases := []any{
+		bD(bE("$hour", bD(bE("date", "$bad"), bE("timezone", nil)))),                                                      // extractor: 16006 (no fold)
+		bD(bE("$dateToParts", bD(bE("date", "$bad"), bE("timezone", nil)))),                                               // fold → null
+		bD(bE("$dateFromParts", bD(bE("year", "$bad"), bE("timezone", nil)))),                                             // fold → null
+		bD(bE("$dateDiff", bD(bE("startDate", "$d"), bE("endDate", "$d"), bE("unit", nil), bE("startOfWeek", "funday")))), // null unit pre-empts bad sow
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "year"), bE("startOfWeek", nil)))),                            // null sow folds even for non-week
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "year"), bE("timezone", nil), bE("binSize", "x")))),           // null tz pre-empts bad binSize
+		bD(bE("$dateAdd", bD(bE("startDate", "$d"), bE("unit", nil), bE("amount", 1), bE("timezone", "Bogus/Z")))),        // null unit pre-empts bad tz
+		bD(bE("$dateTrunc", bD(bE("date", "$d"), bE("unit", "hour")))),                                                    // sanity: real value
+	}
+	for i, expr := range cases {
+		cmd := bD(bE("aggregate", coll), bE("pipeline", bson.A{bD(bE("$project", bD(bE("r", expr))))}), bE("cursor", bD()))
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			runChecks(t, b, []Check{aggCmdProbe(cmd, bsoncompare.ByteExact())})
+		})
+	}
+}
+
+// d2sSpecifiers are the $dateToString format pieces (every valid specifier + literal separators) the
+// differential composes into random format strings.
+var d2sSpecifiers = []string{"%Y", "%G", "%m", "%d", "%H", "%M", "%S", "%L", "%j", "%w", "%u", "%U",
+	"%V", "%b", "%B", "%z", "%Z", "%%", "%Q", "-", ":", " ", "T", "x", "%"}
+
+// d2sZones spans UTC, named (no "Z" in the default format), and offset (zero → "Z") zones plus
+// bad/non-string cases, exercising the isUtcZone branch of the default format.
+var d2sZones = []any{"UTC", "America/New_York", "Europe/Paris", "Australia/Lord_Howe", "Asia/Kathmandu",
+	"GMT", "Etc/UTC", "+00", "+05:30", "-08:00", nil, int32(5), "Bogus/Z", "$tz"}
+
+// $dateToString's DATE operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest date / null / non-date-error cover (the isDateCoercible shape, region runs holding a
+// non-year format). d2sSpecifiers / d2sZones above are the format-piece + zone corpora for the orthogonal format
+// (incl. %Y / 18537) / onNull / timezone space — the agreement run TestDiffDateToStringAgreement (genDateToString
+// Doc / genDateToStringSpec in expr_datetostring_regions_diff_test.go).
+
+// convStrings is the curated string corpus for string→number/objectId cells (well-behaved numbers,
+// signs, scientific, inf/nan, hex 0x/0X, 24-hex ObjectIDs, underflow/overflow, and garbage).
+var convStrings = []string{"123", "1.5", "0x1F", "0X1f", "0X1.8p3", "1e3", "+5", "-5", "inf", "Infinity",
+	"nan", "NaN", "-0", "9999999999999999999", "3.14", "1.5e10", "", "abc", "12abc", "  ", "2147483648",
+	"1e-400", "1e309", "0", "5ab9cbfa31c2ab715d42129e", "5AB9CBFA31C2AB715D42129E", "XYZ", "-2147483648"}
+
+// genConvInput draws a $convert input: numerics (with NaN/±Inf and overflow-prone magnitudes), bool,
+// date (incl. out-of-printable-range), ObjectID, Timestamp, string (curated corpus), null. BinData is
+// excluded (its cells are deferred to a later chunk).
+func genConvInput(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 10).Draw(t, "ci") {
+	case 0:
+		return value.Int32(rapid.Int32().Draw(t, "i32"))
+	case 1:
+		return value.Int64(rapid.Int64().Draw(t, "i64"))
+	case 2:
+		return value.Double(rapid.SampledFrom([]float64{0, 1.5, -2.5, 3e9, 1e30, 1e16, 1e15,
+			1234567.0, math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), 5e-324, 2.5e-8}).Draw(t, "f"))
+	case 3:
+		return value.Double(rapid.Float64().Draw(t, "rf"))
+	case 4:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "dec")
+	case 5:
+		return value.Bool(rapid.Bool().Draw(t, "b"))
+	case 6:
+		return value.Datetime(rapid.SampledFrom([]int64{0, 1717003600123, -2208988800000, 253402300799000, 253402300800000, math.MaxInt64}).Draw(t, "dt"))
+	case 7:
+		return genOID(t)
+	case 8:
+		return value.Timestamp{T: rapid.Uint32().Draw(t, "T"), I: rapid.Uint32().Draw(t, "I")}
+	case 9:
+		return value.Str(rapid.SampledFrom(convStrings).Draw(t, "s"))
+	default:
+		return value.Null{}
+	}
+}
+
+// convDeferred reports whether (input, target alias) is skipped by the differential: a still-deferred
+// cell — string→date (the free-form parser) and string→binData (the BinData chunk), which loud-fail 115
+// — or double-NaN→decimal, whose decimal NaN payload is non-contractual (docs/issues/decimal-update-bytes.md).
+func convDeferred(in value.Value, to string) bool {
+	if _, ok := in.(value.Str); ok {
+		return to == "date" || to == "binData"
+	}
+	if d, ok := in.(value.Double); ok {
+		return to == "decimal" && math.IsNaN(float64(d))
+	}
+	return false
+}
+
+// The convert operators ($convert + $to*) are driven per region from the spine by the generic TestDiffRegions
+// via the coupled convertTrial (regionFamilies family "convert"; docs/design/surface.md §11.5): the byteExact
+// "convertible" region (anyTypeKinds); $toUUID is region-bound to convertBinTrial (family "convertUUID",
+// {other}). genConvInput / convDeferred above (and the convBin* corpora below) are their bound input +
+// deferred-cell generators — convDeferred is the byteExact widening edge.
+
+// convBinFormats / convBin*Subtypes / convBinStrings drive the BinData $convert differential. Subtypes
+// are kept to those accepting arbitrary bytes without mongod's per-subtype output/insert validation
+// (general 0 / user-defined 128,255) plus the invalid cases; 4=newUUID is used only where the data is a
+// valid 16-byte UUID. The full valid-subtype range (incl. 5/8/9) is pinned by a probe, not here.
+var convBinFormats = []any{"auto", "base64", "base64url", "hex", "utf8", "uuid", "bogus", int32(5), nil}
+var convBinStrSubtypes = []any{int32(0), int32(4), int32(128), int32(255), int32(10), int32(127), int32(-1), 2.5, "x"}
+var convBinBinSubtypes = []any{int32(0), int32(128), int32(255), int32(10), int32(127), int32(-1), 2.5, "x"}
+var convBinStrings = []string{"AQIDBAU=", "AQIDBAU", "0102030405", "hello", "01234567-89ab-cdef-0123-456789abcdef",
+	"not-a-uuid", "!!!bad", "0G", "", "AB-_", "f0f0"}
+
+// The BinData $convert cells + $toUUID are driven per region from the spine by the generic TestDiffRegions
+// via the coupled convertBinTrial (regionFamilies family "convertUUID"; docs/design/surface.md §11.5): the
+// byteExact "convertible" region. The convBin* corpora above are its bound format/subtype/string generators.
+
+// genHashOperand draws the argument expression for $toHashedIndexKey over the inserted field "v": the
+// field path itself, a missing field (→ null hash), $$ROOT (the whole document), an array operand (a
+// two-element array value — parseOperand treats it as ONE value, never an argument list), an object
+// literal operand, and a nested operator. These exercise the recursive walk over every value kind plus
+// the squash, and confirm the no-arity-check operand parse.
+func genHashOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "op") {
+	case 0:
+		return "$v"
+	case 1:
+		return "$nope" // missing → hashed as null
+	case 2:
+		return "$$ROOT"
+	case 3:
+		return bson.A{"$v", "$v"} // a single array value to hash, not two arguments
+	case 4:
+		return bD(bE("a", "$v"), bE("b", "$nope")) // object literal: a missing sub-field is dropped
+	default:
+		return bD(bE("$ifNull", bson.A{"$nope", "$v"})) // nested operator operand
+	}
+}
+
+// $toHashedIndexKey is driven per region from the spine by the generic TestDiffRegions via the multi-arm
+// hashedTrial (regionFamilies family "hashed"; docs/design/surface.md §11.5): the byteExact "any type"
+// region. genHashOperand above is its bound operand generator (the genValue(2) corpus roams every BSON kind).
+
+// randArg is a $rand argument candidate and whether mongod accepts it ($rand requires an EMPTY object;
+// an empty array is also accepted, since BSONElement::Obj() reads an array as a BSONObj). Non-empty
+// object/array → 3040501; any non-object/array → 10065.
+type randArg struct {
+	arg   any
+	valid bool
+}
+
+var randArgs = []randArg{
+	{bD(), true},                   // {} — the canonical form
+	{bson.A{}, true},               // [] — empty array, accepted
+	{bD(bE("x", int32(1))), false}, // non-empty object → 3040501
+	{bson.A{int32(1)}, false},      // non-empty array → 3040501
+	{int32(5), false},              // non-object/array → 10065
+	{"x", false},                   // non-object/array → 10065
+	{nil, false},                   // null → 10065
+	{2.5, false},                   // non-object/array → 10065
+	{true, false},                  // non-object/array → 10065
+}
+
+// assertRandResult checks a $rand result document's field "r": it must be a double in [0.0, 1.0) — the
+// kMinValue/kMaxValue contract. Returns the value (NaN sentinel on failure) for non-folding checks.
+func assertRandResult(t failer, who string, doc bson.Raw) float64 {
+	t.Helper()
+	f, ok := doc.Lookup("r").DoubleOK()
+	if !ok {
+		t.Errorf("%s: $rand result is not a double: %s", who, doc.String())
+		return math.NaN()
+	}
+	if !(f >= 0.0 && f < 1.0) {
+		t.Errorf("%s: $rand result %v is outside [0,1)", who, f)
+	}
+	return f
+}
+
+// randResultProperty is the §5 `property` relation for a successful $rand projection: the backend must not
+// have failed, and every result "r" is a double in [0,1) (the kMinValue/kMaxValue contract). Asserted per
+// backend (the values are non-deterministic, so the two backends never match each other).
+func randResultProperty(t failer, label string, out findResult) {
+	if out.failed {
+		t.Errorf("%s: $rand projection unexpectedly failed (code=%d)", label, out.code)
+		return
+	}
+	for _, d := range out.docs {
+		assertRandResult(t, label, d)
+	}
+}
+
+// randTrial is the branching lowering of $rand's parse contract (differential-core.md §4.2: valid → property,
+// invalid → cross-backend error-code equality — a property of the Trial, which branches on the drawn input
+// and returns the appropriate Check). It seeds n empty {_id} docs, draws a $rand argument, and returns two
+// Checks over both pipeline shapes:
+//   - SBE ($project the value): a VALID arg → propertyProbe (each backend's results are doubles in [0,1) — the
+//     values are non-deterministic so they never match across backends); an INVALID arg → aggProbe ByteExact
+//     (both backends must fail with the same parse-error code; compareResults compares codes on dual failure).
+//   - Classic ($match $expr $lt 2.0): aggProbe ByteExact — a valid rand is always < 2.0 so it matches all and
+//     the projected {_id} stream is deterministic; an invalid arg yields error-code parity.
+//
+// Byte-for-byte with the former bespoke driver (chunk 2.6): same draws (ndocs → randarg), same SBE/classic
+// commands. The valid-SBE arm is re-expressed as a per-backend property (randResultProperty) — the verdict is
+// identical (a valid arg one backend rejects fails either way); only the assertion is framed per backend, as
+// the §5 `property` relation requires.
+func randTrial(t *rapid.T, coll string) ([]bson.Raw, []Check) {
+	ndocs := rapid.IntRange(1, 5).Draw(t, "ndocs")
+	corpus := make([]bson.Raw, ndocs)
+	for i := range corpus {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(int32(i)))
+		raw, err := d.ToRaw()
+		if err != nil {
+			panic(err)
+		}
+		corpus[i] = raw
+	}
+	ra := rapid.SampledFrom(randArgs).Draw(t, "randarg")
+	expr := bD(bE("$rand", ra.arg))
+
+	// SBE shape: $project the value.
+	sbePipe := bson.A{bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("r", expr))))}
+	var sbe Check
+	if ra.valid {
+		sbe = propertyProbe(coll, sbePipe, randResultProperty)
+	} else {
+		sbe = aggProbe(coll, sbePipe, bsoncompare.ByteExact())
+	}
+
+	// Classic shape: $match $expr (always true for valid rand, since rand < 2.0); error parity otherwise.
+	classicPipe := bson.A{
+		bD(bE("$match", bD(bE("$expr", bD(bE("$lt", bson.A{expr, 2.0})))))),
+		bD(bE("$sort", bD(bE("_id", 1)))), bD(bE("$project", bD(bE("_id", 1)))),
+	}
+	return corpus, []Check{sbe, aggProbe(coll, classicPipe, bsoncompare.ByteExact())}
+}
+
+// TestDiffRandRapid: $rand's PARSE contract must match the oracle byte-for-byte across both the SBE ($project)
+// and classic ($match $expr) shapes — empty object/array succeed, a non-empty object/array is 3040501, a
+// non-object/array is 10065. The VALUE is non-deterministic (a uniform double in [0,1) per evaluation), so on
+// success each backend is checked by the §5 `property` relation (randResultProperty), not cross-compared.
+func TestDiffRandRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		runTrial(t, b, coll, randTrial)
+	})
+}
+
+// randNotFoldedProperty is the per-backend property pinning that $rand is NOT constant-folded: over many
+// documents it yields >1 distinct value (a folded $rand would emit one shared value), and each value is in
+// [0,1). Asserted per backend (the values are non-deterministic).
+func randNotFoldedProperty(t failer, label string, out findResult) {
+	if out.failed {
+		t.Errorf("%s: $rand projection failed (code=%d)", label, out.code)
+		return
+	}
+	seen := map[float64]bool{}
+	for _, d := range out.docs {
+		seen[assertRandResult(t, label, d)] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("%s: $rand produced %d distinct value(s) over %d docs — looks constant-folded", label, len(seen), len(out.docs))
+	}
+}
+
+// TestDiffRandNotFolded pins the entailed invariant that $rand is NOT constant-folded: evaluated over many
+// documents it yields more than one distinct value (a folded $rand would emit one shared value to every
+// document). A deterministic one-shot (no property generator) driven through the core: runSeq (which takes a
+// failer, so it runs under a plain *testing.T) seeds 50 docs and runs one propertyProbe whose per-backend
+// relation is randNotFoldedProperty — each backend checked independently, since the values never match.
+func TestDiffRandNotFolded(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	const n = 50
+	corpus := make([]bson.Raw, n)
+	for i := range corpus {
+		d := value.NewDocument()
+		d.Set("_id", value.Int32(int32(i)))
+		raw, err := d.ToRaw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		corpus[i] = raw
+	}
+	pipe := bson.A{bD(bE("$project", bD(bE("r", bD(bE("$rand", bD()))))))}
+	runSeq(t, b, coll, corpus, []Check{propertyProbe(coll, pipe, randNotFoldedProperty)})
+}

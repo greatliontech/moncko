@@ -33,7 +33,7 @@ func queryAtom(name string, guarantees ...surface.Guarantee) surface.AtomDecl {
 
 // queryTreeRow is the EvidenceQueryTree "matcher tree" guarantee for an implemented query operator: a
 // matcher node whose guarantee is that moncko selects the same documents as the oracle, covered
-// compositionally by the genFilter matcher-tree differential (mongotest), with no operand-kind partition
+// compositionally by the genFilter matcher-tree differential (conformance), with no operand-kind partition
 // (the matcher analogue of EvidenceExprTree). The atom's family defaults from the owning declaration
 // (query-path or query-pathless) when guarantees are collected.
 func queryTreeRow(name string) surface.Guarantee {
@@ -42,7 +42,7 @@ func queryTreeRow(name string) surface.Guarantee {
 
 // queryPathTreeAtoms are the implemented path operators ({path: {$op: arg}}) — each carries a single
 // EvidenceQueryTree row evidenced by the matcher-tree differential. Kept in catalogue declaration order;
-// pinned to genFilter's emission by mongotest's TestQueryTreeAtomsAreGenFilterEmitted, so a declared row
+// pinned to genFilter's emission by conformance's TestQueryTreeAtomsAreGenFilterEmitted, so a declared row
 // and the generator that evidences it cannot drift.
 var queryPathTreeAtoms = []string{
 	"$eq", "$gt", "$gte", "$lt", "$lte", "$ne", "$in", "$nin", "$exists", "$not",
@@ -56,7 +56,7 @@ var queryPathTreeAtoms = []string{
 var queryPathlessTreeAtoms = []string{"$and", "$or", "$nor", "$comment", "$expr", "$alwaysTrue", "$alwaysFalse"}
 
 // QueryPathTreeAtoms / QueryPathlessTreeAtoms are the spine source of the matcher-tree-covered query
-// operators, read by mongotest to bind their evidence to the matcher-tree differential and to pin
+// operators, read by conformance to bind their evidence to the matcher-tree differential and to pin
 // (membership) that genFilter emits each one.
 func QueryPathTreeAtoms() []string     { return queryPathTreeAtoms }
 func QueryPathlessTreeAtoms() []string { return queryPathlessTreeAtoms }

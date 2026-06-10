@@ -1,0 +1,820 @@
+//go:build conformance
+
+package conformance
+
+import (
+	"math"
+	"testing"
+
+	"github.com/greatliontech/moncko/internal/bsoncompare"
+	"github.com/greatliontech/moncko/internal/value"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"pgregory.net/rapid"
+)
+
+// --- arithmetic ($add/$subtract/$multiply/$divide/$mod) differential ---
+//
+// A dedicated corpus + generator spanning the full numeric surface: int32/int64/double (overflow and
+// Int->Long->Double promotion), decimal128 (incl. NaN/±Inf), and dates (date arithmetic in $add/
+// $subtract), plus non-numeric (string/bool) and null operands to pin type-mismatch and null-
+// propagation parity. The arithmetic result TYPE/representation is not yet observable (no $project), so
+// this drives the arithmetic through $expr comparisons (value + error parity); the int/long/double
+// result-type rendering and the decimal value are additionally pinned by the value-layer unit tests.
+
+// genArithScalar draws an arithmetic corpus field value: full-range int32/int64/double (rich overflow
+// and Int->Long->Double promotion), decimal128 (incl. NaN/±Inf via decimalSamples) and dates (date
+// arithmetic), plus occasional non-numeric (string/bool) and null operands.
+func genArithScalar(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 12).Draw(t, "akind") {
+	case 0, 1, 2:
+		return value.Int32(rapid.Int32().Draw(t, "ai32"))
+	case 3, 4:
+		return value.Int64(rapid.Int64().Draw(t, "ai64"))
+	case 5, 6:
+		return value.Double(genFloat(t))
+	case 7, 8:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "adec")
+	case 9:
+		return value.Datetime(rapid.Int64Range(-1<<40, 1<<40).Draw(t, "adate"))
+	case 10:
+		return value.Str(rapid.SampledFrom([]string{"x", "5", ""}).Draw(t, "astr"))
+	case 11:
+		return value.Bool(rapid.Bool().Draw(t, "abool"))
+	default:
+		return value.Null{}
+	}
+}
+
+func genArithDoc(t *rapid.T, id int) bson.Raw {
+	d := value.NewDocument()
+	d.Set("_id", value.Int32(int32(id)))
+	for _, f := range []string{"a", "b", "c"} {
+		if rapid.IntRange(0, 9).Draw(t, "ap_"+f) != 0 { // ~90% present, exercises missing-operand null too
+			d.Set(f, genArithScalar(t))
+		}
+	}
+	return mustRawDoc(d)
+}
+
+// genArithConst draws a numeric constant operand; 0 appears so $divide/$mod-by-zero is exercised
+// (constant-folded at optimize → parse-time error; both backends must agree), and decimal constants
+// drive constant-folded decimal arithmetic.
+func genArithConst(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "aconst") {
+	case 0:
+		return rapid.Int32().Draw(t, "ci32")
+	case 1:
+		return int64(rapid.Int64().Draw(t, "ci64"))
+	case 2:
+		return genFloat(t)
+	case 3:
+		return int32(0)
+	case 4:
+		d := rapid.SampledFrom(decimalSamples).Draw(t, "cdec").(value.Decimal)
+		return bson.NewDecimal128(d.H, d.L)
+	default:
+		return rapid.SampledFrom([]int32{0, 1, 2, -1, 7}).Draw(t, "csmall")
+	}
+}
+
+func genArithArr(t *rapid.T, depth, lo, hi int) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) any {
+		return genArith(t, depth)
+	}), lo, hi).Draw(t, "an"))
+}
+
+// genArith generates a structurally-valid arithmetic expression over EXACTLY the implemented operators
+// ($add/$multiply variadic; $subtract/$divide/$mod binary), with leaves of field paths ($a/$b/$c) or
+// numeric constants. It can error at eval (divide/mod by zero, a non-numeric field) — that error parity
+// is part of the contract.
+func genArith(t *rapid.T, depth int) any {
+	if depth <= 0 || rapid.IntRange(0, 2).Draw(t, "aleaf") == 0 {
+		if rapid.Bool().Draw(t, "afield") {
+			return rapid.SampledFrom([]string{"$a", "$b", "$c"}).Draw(t, "afp")
+		}
+		return genArithConst(t)
+	}
+	switch rapid.IntRange(0, 4).Draw(t, "aop") {
+	case 0:
+		return bD(bE("$add", genArithArr(t, depth-1, 1, 3)))
+	case 1:
+		return bD(bE("$multiply", genArithArr(t, depth-1, 1, 3)))
+	case 2:
+		return bD(bE("$subtract", genArithArr(t, depth-1, 2, 2)))
+	case 3:
+		return bD(bE("$divide", genArithArr(t, depth-1, 2, 2)))
+	default:
+		return bD(bE("$mod", genArithArr(t, depth-1, 2, 2)))
+	}
+}
+
+// TestDiffArithmeticRapid: random arithmetic expressions compared via $expr over a random numeric corpus
+// must select identical documents on moncko and the oracle (value parity), and when an operand makes the
+// arithmetic raise (divide/mod by zero → BadValue/16610, non-numeric → TypeMismatch/16611) both backends
+// must fail with the same code (error parity). rapid shrinks any divergence to a minimal corpus + expr.
+func TestDiffArithmeticRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			docs[i] = genArithDoc(t, i)
+		}
+		cmp := rapid.SampledFrom([]string{"$eq", "$ne", "$lt", "$lte", "$gt", "$gte"}).Draw(t, "cmp")
+		filter := exprD(bD(bE(cmp, bson.A{genArith(t, 3), genArith(t, 3)})))
+		runSeq(t, b, coll, docs, []Check{findProbe(coll, filter, bson.D{}, bsoncompare.ByteExact())})
+	})
+}
+
+// --- decimal arithmetic BYTE-fidelity differential ($add/$subtract/$multiply/$divide/$mod over decimals) ---
+//
+// genDecArithNum is the bound operand generator for TestDiffArithDecimalAgreement (the multi-operand decimal
+// byte-fidelity agreement run, regions ⊥ agreement — domain-algebra.md §6; in expr_arith_regions_diff_test.go),
+// which asserts the byte-identical Decimal128 cohort over a decimal-promoting [$a, $b] tuple. The single-operand
+// arith REGION runs (TestDiffRegions) apply an int identity, so they never form a decimal⊕decimal tuple — this
+// agreement run carries the strong decimal-representation claim the old lumped decimal+int/long region made.
+
+// genDecArithNum draws a decimal128 (incl. decimal NaN/±Inf, which encode canonically) or an int/long
+// (exact coercion). Doubles are deliberately EXCLUDED from the byte test: mongod's double→decimal
+// coercion assigns a non-contractual NaN payload (Intel BID) and uses a 15-digit cohort, so double⊕
+// decimal byte-fidelity isn't a clean contract — its VALUE is covered by TestDiffArithmeticRapid.
+func genDecArithNum(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "dk") {
+	case 0, 1, 2:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "dad")
+	case 3:
+		return value.Int32(int32(rapid.IntRange(-1000, 1000).Draw(t, "dai")))
+	default:
+		return value.Int64(int64(rapid.IntRange(-100000, 100000).Draw(t, "dal")))
+	}
+}
+
+// --- math operators ($abs/$ceil/$floor/$sqrt/$exp/$ln/$log10/$log/$pow) differential ---
+
+// genMathSpecExact draws an EXACT math op: $abs/$ceil/$floor (type-preserving, no rounding) or $sqrt
+// (IEEE correctly-rounded, same on Go and C++). Results are byte-identical, compared with bsoncompare.Logical().
+func genMathSpecExact(t *rapid.T) bson.D {
+	op := rapid.SampledFrom(exprExactMathOps).Draw(t, "meop")
+	return bD(bE("r", bD(bE(op, "$n"))))
+}
+
+// genMathSpecTranscendental draws a libm transcendental: $exp/$ln/$log10/$log/$pow. These are NOT
+// correctly-rounded by IEEE, so Go's math and C++'s libm can differ in the last ULP; only same-type
+// double result low bits are compared with bounded tolerance.
+func genMathSpecTranscendental(t *rapid.T) bson.D {
+	switch op := rapid.SampledFrom(exprTranscendentalOps).Draw(t, "mtop"); op {
+	case "$log":
+		return bD(bE("r", bD(bE("$log", bson.A{"$n", "$m"}))))
+	case "$pow":
+		return bD(bE("r", bD(bE("$pow", bson.A{"$n", "$m"}))))
+	default:
+		return bD(bE("r", bD(bE(op, "$n"))))
+	}
+}
+
+// The transcendental ($exp/$ln/$log10/$log/$pow) and exact ($abs/$ceil/$floor/$sqrt) math differentials are
+// driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5); genMathSpecExact /
+// genMathSpecTranscendental are their bound spec generators (the per-region operand docs — genMathNumericDoc /
+// genMathNullDoc / genMathErrorDoc — live in expr_math_regions_diff_test.go alongside the trig/decimal ones).
+
+// --- trigonometric operators differential ---
+
+func genTrigSpec(t *rapid.T) bson.D {
+	if rapid.IntRange(0, 9).Draw(t, "isatan2") == 0 {
+		return bD(bE("r", bD(bE("$atan2", bson.A{"$n", "$m"}))))
+	}
+	op := rapid.SampledFrom(exprUnaryTrigOps).Draw(t, "top")
+	return bD(bE("r", bD(bE(op, "$n"))))
+}
+
+// The trig differential is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5); genTrigSpec is its bound spec generator (the operand docs are genTrigNumericDoc — curated numeric —
+// plus the shared genMathNullDoc / genMathErrorDoc, in expr_math_regions_diff_test.go).
+
+// --- decimal MATH-operator BYTE-fidelity differential ($abs/$ceil/$floor/$exp/$ln/$log10/$sqrt/$pow) ---
+
+// genDecMathSpec applies a decimal-supported math op to $n. Only the EXACT ops ($abs/$ceil/$floor) and
+// correctly-rounded $sqrt are byte-exact; the transcendentals ($exp/$ln/$log10/$pow/$log) and trig are
+// loud-unimplemented for decimal (ericlagergren is 1 ULP off mongod — decimal-math-ops.md), so they
+// never appear here.
+func genDecMathSpec(t *rapid.T) bson.D {
+	op := rapid.SampledFrom(exprExactMathOps).Draw(t, "dmop")
+	return bD(bE("r", bD(bE(op, "$n"))))
+}
+
+// The decimal exact-math byte-fidelity differential is driven per region from the spine by
+// TestDiffRegions (docs/design/surface.md §11.5); genDecMathNum / genDecMathSpec are its bound operand+
+// spec generators (the decimal region; transcendental/trig decimal is fail-loud, the failLoud runner).
+
+// $round/$trunc are driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the
+// value-operand kind regions (int/long/decimal exact, double bounded-approx, null, non-numeric error) plus the
+// precision-error agreement run (expr_roundtrunc_regions_diff_test.go).
+
+// --- set operators ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) differential ---
+
+// genSetScalarV draws a small scalar in a tiny cross-type domain (-2..2 as int32/int64/double, plus a
+// few strings/bools/null) so value-equal elements collide ACROSS number types — exercising the value
+// comparator's cross-type dedup (1 == 1.0 == NumberLong(1)) that mongod's ordered ValueSet uses, and
+// pinning which representation survives.
+func genSetScalarV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 6).Draw(t, "ssv") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-2, 2).Draw(t, "ssvi")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-2, 2).Draw(t, "ssvl")))
+	case 2:
+		return value.Double(float64(rapid.IntRange(-2, 2).Draw(t, "ssvd")))
+	case 3:
+		return value.Str(rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "ssvs"))
+	case 4:
+		return value.Bool(rapid.Bool().Draw(t, "ssvb"))
+	default:
+		return value.Null{}
+	}
+}
+
+// genSetFieldV draws a corpus field value: usually an array of small scalars, but sometimes a bare
+// scalar / null / absent field to exercise the non-array (17043/17044/17047/17048/17049/17046/17042) and
+// null-propagation paths.
+func genSetFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "sfv") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return genSetScalarV(t) // non-array scalar
+	case 2:
+		return value.Missing{} // field absent
+	default:
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSetScalarV), 0, 4).Draw(t, "sfn"))
+	}
+}
+
+// genSetScalarB mirrors genSetScalarV in the BSON domain, for inline constant operands.
+func genSetScalarB(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "ssb") {
+	case 0:
+		return int32(rapid.IntRange(-2, 2).Draw(t, "ssbi"))
+	case 1:
+		return int64(rapid.IntRange(-2, 2).Draw(t, "ssbl"))
+	case 2:
+		return float64(rapid.IntRange(-2, 2).Draw(t, "ssbd"))
+	case 3:
+		return rapid.SampledFrom([]string{"a", "b", "c"}).Draw(t, "ssbs")
+	case 4:
+		return rapid.Bool().Draw(t, "ssbb")
+	default:
+		return nil
+	}
+}
+
+func genSetScalarArrayB(t *rapid.T, lengthLabel string) bson.A {
+	return bson.A(rapid.SliceOfN(rapid.Custom(genSetScalarB), 0, 4).Draw(t, lengthLabel))
+}
+
+// genSetOperand draws one operand for a set expression: a field path into the corpus (resolves to its
+// array/non-array/null/missing value at runtime — the runtime error and null paths) or an inline
+// constant (an array literal, or a bare scalar/null — the constant-operand paths, incl. $setEquals's
+// optimize-time 5887502).
+func genSetOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 6).Draw(t, "sop") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "sfp")
+	case 4:
+		return genSetScalarB(t) // constant non-array
+	default:
+		return genSetScalarArrayB(t, "scn") // constant array
+	}
+}
+
+// The set expressions ($setUnion/$setIntersection/$setDifference/$setEquals/$setIsSubset) are driven per
+// region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the byteExact "array"
+// region. genSetFieldV / genSetOperand are its bound corpus + operand generators (genSetOpDoc / genSetOpSpec
+// in expr_setop_regions_diff_test.go build the doc + $project spec from them).
+
+// --- string operators ($concat/$strLenBytes/$strLenCP) differential ---
+
+// genStrFieldV draws a string-op corpus value: ASCII / multibyte / empty strings (the success path and
+// the byte-vs-codepoint length distinction) plus a number / bool / null / missing (the type-error
+// 16702/34473/34471 and the $concat null-propagation paths).
+func genStrFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 9).Draw(t, "sfv") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-5, 5).Draw(t, "sfi")))
+	case 3:
+		return value.Bool(rapid.Bool().Draw(t, "sfb"))
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "abc", "ABC", "héllo", "naïve", "日本語", "  x  "}).Draw(t, "sfs"))
+	}
+}
+
+// genStrOperand draws a $concat/$strLen operand: a corpus field path, an inline constant (string /
+// number / null — exercising the constant-fold paths at Optimize), or a $literal (a verbatim string).
+func genStrOperand(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "sop") {
+	case 0, 1, 2:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "sfp")
+	case 3:
+		return rapid.SampledFrom([]any{"x", "", "héllo", int32(3), nil}).Draw(t, "sconst")
+	default:
+		return bD(bE("$literal", rapid.SampledFrom([]any{"lit", "$x"}).Draw(t, "slit")))
+	}
+}
+
+// genStrFieldV / genStrOperand are the shared string corpus + operand generators for the still-lumped byteExact
+// string cluster ($substr*/$split/$trim*/$indexOf*/$replace*, expr_string_regions_diff_test.go) and the
+// coercing case operators (expr_stringcase_regions_diff_test.go). ($concat/$strLenBytes/$strLenCP have migrated
+// to per-outcome regions with their own sources — expr_stringconcat_regions_{test,diff_test}.go.)
+
+// genCaseFieldV draws a corpus value for the coercing case operators: strings (mixed case + multibyte,
+// to pin ASCII-only folding), the full numeric span (int/long/double incl. the %g-precision-6 corners
+// and random doubles, decimal), null/missing (→ ""), and a bool (→ the 16007 no-coercion error). Dates
+// and timestamps are excluded — their string coercion rides with the date subsystem.
+func genCaseFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 12).Draw(t, "cfv") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Bool(rapid.Bool().Draw(t, "cfb")) // → 16007 (no string coercion)
+	case 3:
+		return value.Int32(int32(rapid.IntRange(-1000, 1000).Draw(t, "cfi")))
+	case 4:
+		return value.Int64(rapid.Int64().Draw(t, "cfl"))
+	case 5, 6:
+		return value.Double(rapid.SampledFrom([]float64{0, 5.0, 5.5, -2.5, 0.1, 1.0 / 3.0, 1e20, 1e-7, 123456789012345.0, math.Copysign(0, -1), -0.000123456789, 99999.9}).Draw(t, "cfd"))
+	case 7:
+		return value.Double(genFloat(t)) // random double → stress %g rounding
+	case 8:
+		return dmDec(rapid.SampledFrom([]string{"5.00", "1.5", "-3.14", "0", "10", "100.000", "0.001"}).Draw(t, "cfdec"))
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "ABC", "Héllo", "NAÏVE", "Mixed123", "日本ABC", "  Trim  ", "z9"}).Draw(t, "cfs"))
+	}
+}
+
+// The string-case family ($toLower/$toUpper/$strcasecmp) is driven per region from the spine by TestDiffRegions
+// (docs/design/surface.md §11.5): the honest coerceToString cover (string-coercible success / non-coercible
+// error). genCaseFieldV / genStrOperand feed the agreement run (genStringCaseDoc / genStringCaseSpec in
+// expr_stringcase_regions_diff_test.go build its doc + $project spec — the $strcasecmp two-operand space).
+
+// genSubstrStr draws the substring input field: ASCII / multibyte strings (so byte indices can split a
+// UTF-8 character — 28656/28657 — while code-point indices do not), a number — int, DOUBLE (%g, incl. NaN/Inf
+// via genFloat), or DECIMAL (canonical Decimal128) — coerced to its (ASCII) string, null/missing (→ ""), and a
+// bool (→ the 16007 no-coercion error). The coerced-number strings are ASCII, so varied byte/code-point slicing
+// agrees byteExact (the coercion itself is proven byteExact by the shared coerceStringPartition — the string-case
+// ops exercise the same double/decimal set @1000).
+func genSubstrStr(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "sss") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return value.Null{}
+	case 2:
+		return value.Int32(int32(rapid.IntRange(-5, 500).Draw(t, "ssi")))
+	case 3:
+		return value.Bool(true)
+	case 4:
+		return value.Double(genFloat(t)) // → %g coercion (ASCII), incl. NaN/Inf/-0
+	case 5:
+		return rapid.SampledFrom(decimalSamples).Draw(t, "ssdec") // → canonical Decimal128 string (ASCII)
+	default:
+		return value.Str(rapid.SampledFrom([]string{"", "a", "abcdef", "héllo", "naïve café", "日本語AB", "Z"}).Draw(t, "sssv"))
+	}
+}
+
+// genSubstrIdx draws a substr index/length operand: small in-range ints/longs, doubles (incl. fractional
+// — truncated by $substrBytes but rejected 34451/34453 by $substrCP — and 1e19, out of int64 range →
+// $substrBytes 31109 / out of int32 → $substrCP integral error), and non-numeric (16034/16035 vs
+// 34450/34452).
+func genSubstrIdx(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "sidx") {
+	case 0:
+		return int32(rapid.IntRange(-3, 12).Draw(t, "sii"))
+	case 1:
+		return int64(rapid.IntRange(-3, 12).Draw(t, "sil"))
+	case 2, 3:
+		return rapid.SampledFrom([]float64{0, 1, 2, 3, 2.5, -1.5, 3.9, 1e19}).Draw(t, "sid")
+	case 4:
+		return rapid.SampledFrom([]any{"x", nil, true}).Draw(t, "sinn")
+	default:
+		return int32(rapid.IntRange(0, 8).Draw(t, "sin"))
+	}
+}
+
+// The coercing substring operators ($substr*) and the null-propagating string-strict cluster ($split/$trim*/
+// $indexOf*/$replace*) are driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
+// $substr* on the value-level string-coercible / non-coercible cover, the cluster on the string / null / non-
+// string cover. genSubstrStr / genSubstrIdx feed $substr*'s orthogonal index/length agreement run
+// (TestDiffSubstrAgreement, in expr_substr_regions_diff_test.go); genStrFieldV feeds the cluster's agreement run.
+
+// safeFindPatterns are RE2-compatible, NON-ANCHORED patterns (no ^/$/\b) for $regexFind/$regexFindAll —
+// the suffix-slice iteration anchors ^ to the slice, so anchored patterns are excluded — including some
+// with capture groups, plus the two uncompilable patterns "(" and "[" (51111). They were verified to
+// agree with mongod's PCRE on match positions and captures (probe).
+var safeFindPatterns = []string{"b", "[0-9]", "x.*", "ell", "abc", ".*", "[a-z]+", "a", "a.c", "(a)(b)", "([0-9]+)", "(x.)", "l", "[a-z]", "", "(", "["}
+
+// genRegexFindDoc / genRegexFindSpec (expr_regex_regions_diff_test.go) feed the regex agreement run
+// TestDiffRegexFindAgreement — the mixed pattern/options/regex-literal/arg-shape space the honest per-outcome
+// region runs (string-or-nullish success / non-string error, driven by TestDiffRegions) hold at a valid
+// constant (regions ⊥ agreement, domain-algebra.md §6); safeFindPatterns is their shared pattern corpus.
+
+// The type-inspection family ($type/$isArray/$isNumber) is driven per region from the spine by TestDiffRegions
+// (docs/design/surface.md §11.5): the single byteExact "any type" region (these three are total over every
+// kind). genTypeOpDoc / genTypeOpSpec (expr_typeops_regions_diff_test.go) are its bound corpus + spec generators.
+// ($binarySize/$bsonSize are split into honest success/null/error covers — expr_typeopsize_regions_diff_test.go.)
+
+// genFieldArg draws the 'field' operand for $getField/$setField/$unsetField: a bare constant name (a
+// literal field name), a {$literal: name} (incl. dotted/$-prefixed, which is still a literal name), a
+// field-path "$fn" (dynamic — valid for $getField, rejected 4161108 by $setField), a non-string constant
+// (3041704 for $getField / 4161107 for $setField), or a non-constant expression ($concat — 4161106 for
+// $setField; evaluates to a string for $getField).
+func genFieldArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "fa") {
+	case 0, 1:
+		return rapid.SampledFrom([]any{"a", "b", "c", "z"}).Draw(t, "fabare")
+	case 2:
+		return bD(bE("$literal", rapid.SampledFrom([]any{"a", "a.b", "$weird"}).Draw(t, "falit")))
+	case 3:
+		return "$fn"
+	case 4:
+		return int32(5)
+	default:
+		return bD(bE("$concat", bson.A{"a", "b"}))
+	}
+}
+
+// The field-access operators ($getField/$setField/$unsetField) are driven per region from the spine by
+// TestDiffRegions (docs/design/surface.md §11.5): $getField a vacuous total "any type" region (never errors on
+// its input), $setField/$unsetField the isObject success / null / non-object error cover. genFieldArg above is
+// the shared 'field' operand generator; the per-outcome + agreement gens are in
+// expr_getsetfield_regions_diff_test.go (genGetFieldDoc/genSetField*Doc + genGetSetFieldDoc/Spec).
+
+// --- array manipulation/search ($reverseArray/$slice/$indexOfArray) differential ---
+
+// genArrayOperandB draws an operand that should be an array: a field path into the corpus (resolving to
+// an array / non-array / null / missing) or an inline constant (array literal, or a bare scalar/null to
+// exercise the non-array and constant-fold paths).
+func genArrayOperandB(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "aop") {
+	case 0, 1, 2:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "afp")
+	case 3:
+		return genSetScalarB(t) // constant non-array / null
+	default:
+		return genSetScalarArrayB(t, "acn")
+	}
+}
+
+// genSliceIntArg draws a $slice position/count argument: usually a small integer (negative is valid for
+// the 2-arg count and 3-arg start; non-positive in the 3-arg count is the 28729 path) and occasionally a
+// non-numeric (28725/28727) or non-integral (28726/28728) value.
+func genSliceIntArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "sia") {
+	case 0:
+		return "x"
+	case 1:
+		return 1.5
+	default:
+		return int32(rapid.IntRange(-4, 4).Draw(t, "siav"))
+	}
+}
+
+// genIdxArg draws a $indexOfArray start/end index: usually a small non-negative integer, occasionally a
+// negative (40097) or non-integral (40096) value.
+func genIdxArg(t *rapid.T) any {
+	switch rapid.IntRange(0, 5).Draw(t, "idxa") {
+	case 0:
+		return 1.5
+	case 1:
+		return int32(rapid.IntRange(-3, -1).Draw(t, "idxn"))
+	default:
+		return int32(rapid.IntRange(0, 4).Draw(t, "idxv"))
+	}
+}
+
+// The byteExact array family ($reverseArray/$slice/$indexOfArray) is driven per region from the spine by
+// TestDiffRegions (docs/design/surface.md §11.5): the single byteExact "array" region. genSetFieldV /
+// genArrayOperandB / genSliceIntArg / genSetScalarB / genIdxArg are its bound corpus + operand/arg
+// generators (genArrayOpDoc / genArrayOpSpec in expr_arrayop_regions_diff_test.go build the doc + $project
+// spec from them).
+
+// $range is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5): the value-level
+// "valid"/"invalid" ClassifierToken regions (genRangeValid*/genRangeInvalid* in
+// expr_range_regions_diff_test.go) plus the mixed agreement run (expr_range_agreement_diff_test.go).
+
+// --- $reduce differential ---
+
+// genReduceElem draws a small $reduce input element (int/double/string/null) — a tight domain so $add /
+// $cond folds stay in range and cross-type-number behaviour is exercised.
+func genReduceElem(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "re") {
+	case 0:
+		return value.Int32(int32(rapid.IntRange(-3, 3).Draw(t, "rei")))
+	case 1:
+		return value.Int64(int64(rapid.IntRange(-3, 3).Draw(t, "rel")))
+	case 2:
+		return value.Double(float64(rapid.IntRange(-3, 3).Draw(t, "red")))
+	case 3:
+		return value.Str(rapid.SampledFrom([]string{"a", "b"}).Draw(t, "res"))
+	default:
+		return value.Null{}
+	}
+}
+
+// genReduceField draws a $reduce corpus field: usually an array of small elements, sometimes a
+// non-array / null / absent value (the 40080 and null paths).
+func genReduceField(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "rfld") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return genReduceElem(t)
+	default:
+		return value.Array(rapid.SliceOfN(rapid.Custom(genReduceElem), 0, 4).Draw(t, "rfn"))
+	}
+}
+
+// genReduceIn draws the 'in' expression, combining $$value (accumulator) and $$this (element): identity,
+// last element, sum, collect-into-array, or running max — covering total folds and ones that error on a
+// type clash (both engines error identically).
+func genReduceIn(t *rapid.T) any {
+	switch rapid.IntRange(0, 4).Draw(t, "rin") {
+	case 0:
+		return "$$value"
+	case 1:
+		return "$$this"
+	case 2:
+		return bD(bE("$add", bson.A{"$$value", "$$this"}))
+	case 3:
+		return bD(bE("$concatArrays", bson.A{"$$value", bson.A{"$$this"}}))
+	default:
+		return bD(bE("$cond", bson.A{bD(bE("$gt", bson.A{"$$this", "$$value"})), "$$this", "$$value"}))
+	}
+}
+
+// $reduce's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest array / null / non-array-error cover (genReduce{Success,Null,Error}Doc). genReduceField /
+// genReduceElem / genReduceIn / genSetScalarB / genSetScalarArrayB are the corpus + input/fold generators for the
+// orthogonal fold-logic / initialValue / input-shape space — the agreement run TestDiffReduceAgreement
+// (genReduceDoc / genReduceSpec in expr_reduce_regions_diff_test.go build the doc + $project spec from them).
+
+// --- $sortArray differential ---
+
+// genSortArrayElem draws a $sortArray element: a small scalar or a small document {x?, y?} (so by-field
+// sorts exercise present/absent/non-document keys, which extract to null).
+func genSortArrayElem(t *rapid.T) value.Value {
+	if rapid.Bool().Draw(t, "saScalar") {
+		return genSetScalarV(t)
+	}
+	d := value.NewDocument()
+	if rapid.Bool().Draw(t, "saHasX") {
+		d.Set("x", genSortKeyVal(t))
+	}
+	if rapid.Bool().Draw(t, "saHasY") {
+		d.Set("y", genSortKeyVal(t))
+	}
+	return d
+}
+
+// genSortKeyVal draws a $sortArray by-field key value: usually a scalar, sometimes a small array — so the
+// differential confirms $sortArray compares the WHOLE field value (no multikey min/max, unlike find/sort).
+func genSortKeyVal(t *rapid.T) value.Value {
+	if rapid.IntRange(0, 3).Draw(t, "skvArr") == 0 {
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSetScalarV), 0, 3).Draw(t, "skvN"))
+	}
+	return genSetScalarV(t)
+}
+
+// genSortArrayFieldV draws the $sortArray corpus field: usually a small array of mixed scalar/document
+// elements, sometimes a non-array / null / absent value (the 2942504 and null paths).
+func genSortArrayFieldV(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 7).Draw(t, "saf") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return genSetScalarV(t)
+	default:
+		return value.Array(rapid.SliceOfN(rapid.Custom(genSortArrayElem), 0, 6).Draw(t, "san"))
+	}
+}
+
+// genSortBy draws a sortBy: whole-element 1/-1, a one- or two-field {field: ±1} spec, or an invalid spec
+// (number not ±1 → 2942506, wrong type → 2942507, empty/non-±1 field → 2942505).
+func genSortBy(t *rapid.T) any {
+	switch rapid.IntRange(0, 9).Draw(t, "sb") {
+	case 0:
+		return 1
+	case 1:
+		return -1
+	case 2:
+		return bD(bE("x", 1))
+	case 3:
+		return bD(bE("x", -1))
+	case 4:
+		return bD(bE("y", 1))
+	case 5:
+		return bD(bE("x", 1), bE("y", -1))
+	case 6:
+		return 2 // 2942506
+	case 7:
+		return "x" // 2942507
+	case 8:
+		return bD() // empty → 2942505
+	default:
+		return bD(bE("x", 2)) // field not ±1 → 2942505
+	}
+}
+
+// $sortArray's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md
+// §11.5): the honest array / null / non-array-error cover (genSortArray{Success,Null,Error}Doc). genSortArrayFieldV
+// / genSortBy are the corpus + sortBy generators for the orthogonal sortBy variation/error space — the agreement
+// run TestDiffSortArrayAgreement (genSortArrayDoc / genSortArraySpec in expr_sortarray_regions_diff_test.go).
+
+// --- $zip differential ---
+
+// genZipInput draws a $zip input operand: a field path into the corpus (array / non-array / null /
+// missing), an inline constant array, or a constant non-array/null (the 34468 and null paths).
+func genZipInput(t *rapid.T) any {
+	switch rapid.IntRange(0, 7).Draw(t, "zi") {
+	case 0, 1, 2, 3:
+		return rapid.SampledFrom([]any{"$a", "$b", "$c"}).Draw(t, "zfp")
+	case 4:
+		return genSetScalarB(t) // constant non-array / null
+	default:
+		return genSetScalarArrayB(t, "zcn")
+	}
+}
+
+// $zip's INPUT operand is driven per region from the spine by TestDiffRegions (docs/design/surface.md §11.5):
+// the honest array / null / non-array-error cover collapses $zip to a single input (genZip{Success,Null,Error}Doc
+// + genZipRegionSpec). genSetFieldV / genZipInput are the corpus + input generators for the orthogonal
+// multi-input / length / defaults space — the agreement run TestDiffZipAgreement (genZipDoc / genZipSpec in
+// expr_zip_regions_diff_test.go build the doc + $project spec from them).
+
+// --- find/sort over a multikey (array) sort field differential ---
+
+// genFindSortElem draws an element of the sort-field array: a small scalar or a {x: <scalar|array>}
+// document (so a dotted "a.x" sort exercises multikey expansion and present/absent sub-keys).
+func genFindSortElem(t *rapid.T) value.Value {
+	if rapid.Bool().Draw(t, "fseScalar") {
+		return genSetScalarV(t)
+	}
+	d := value.NewDocument()
+	if rapid.Bool().Draw(t, "fseHasX") {
+		d.Set("x", genSetScalarV(t))
+	}
+	return d
+}
+
+// genFindSortA draws the sort-field value: a small array of mixed scalar/document elements, an empty
+// array (undefined), a scalar, null, or absent (the missing→null and empty→undefined sort-key rules).
+func genFindSortA(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 8).Draw(t, "fsa") {
+	case 0:
+		return value.Null{}
+	case 1:
+		return value.Missing{}
+	case 2:
+		return value.Array{} // empty array → undefined
+	case 3:
+		return genSetScalarV(t)
+	default:
+		return value.Array(rapid.SliceOfN(rapid.Custom(genFindSortElem), 0, 4).Draw(t, "fsn"))
+	}
+}
+
+// genSortNestedC draws the find-sort corpus's nested field `c`: absent, a scalar (c.x/c.y miss → null),
+// an array of {x?, y?} subdocuments (c.x and c.y share the single array `c` → correlated multikey, NOT
+// parallel), or an object {x?, y?} whose members may themselves be arrays (c.x and c.y are then DISTINCT
+// arrays → parallel arrays). So a {c.x, c.y} sort exercises both the correlated and the parallel branch.
+func genSortNestedC(t *rapid.T) value.Value {
+	switch rapid.IntRange(0, 4).Draw(t, "cshape") {
+	case 0:
+		return value.Missing{}
+	case 1:
+		return genSetScalarV(t)
+	case 2: // object with possibly-array members → c.x, c.y are distinct arrays (parallel) or scalars
+		d := value.NewDocument()
+		if v := genFindSortA(t); !value.IsMissing(v) {
+			d.Set("x", v)
+		}
+		if v := genFindSortA(t); !value.IsMissing(v) {
+			d.Set("y", v)
+		}
+		return d
+	default: // array of {x?, y?} subdocs → c.x, c.y share array c → correlated, not parallel
+		return value.Array(rapid.SliceOfN(rapid.Custom(func(t *rapid.T) value.Value {
+			sd := value.NewDocument()
+			if rapid.Bool().Draw(t, "cex") {
+				sd.Set("x", genSetScalarV(t))
+			}
+			if rapid.Bool().Draw(t, "cey") {
+				sd.Set("y", genSetScalarV(t))
+			}
+			return sd
+		}), 0, 3).Draw(t, "cn"))
+	}
+}
+
+// genSortSpec draws a find sort over array-capable fields, always ending in _id:1 so a successful order
+// is total (tie-break is a lib choice — testing.md §9): a single field, a dotted field, two top-level
+// fields (parallel when both are arrays), a shared/divergent dotted pair (c.x, c.y), or a mixed pair.
+func genSortSpec(t *rapid.T) bson.D {
+	dir := func(name string) int32 { return rapid.SampledFrom([]int32{1, -1}).Draw(t, name) }
+	switch rapid.IntRange(0, 4).Draw(t, "ssort") {
+	case 0:
+		return bD(bE("a", dir("d0")), bE("_id", 1))
+	case 1:
+		return bD(bE("a.x", dir("d1")), bE("_id", 1))
+	case 2:
+		return bD(bE("a", dir("d2a")), bE("b", dir("d2b")), bE("_id", 1))
+	case 3:
+		return bD(bE("c.x", dir("d3x")), bE("c.y", dir("d3y")), bE("_id", 1))
+	default:
+		return bD(bE("a", dir("d4a")), bE("c.x", dir("d4c")), bE("_id", 1))
+	}
+}
+
+// TestDiffFindSortArrayRapid: find with a sort over array-valued fields must agree with mongod's
+// SortKeyGenerator — the minimum multikey key (min element ascending / max descending), correlated
+// across fields sharing one array prefix, empty array as undefined (below null), missing field as null —
+// OR, when a document's sort fields reach two distinct arrays, the same "parallel arrays" BadValue. A
+// trailing _id:1 (a unique scalar) makes any successful order total.
+func TestDiffFindSortArrayRapid(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	rapid.Check(t, func(t *rapid.T) {
+		clearColl(t, b, coll)
+		n := rapid.IntRange(1, 8).Draw(t, "ndocs")
+		docs := make([]bson.Raw, n)
+		for i := range docs {
+			d := value.NewDocument()
+			d.Set("_id", value.Int32(int32(i)))
+			if v := genFindSortA(t); !value.IsMissing(v) {
+				d.Set("a", v)
+			}
+			if v := genFindSortA(t); !value.IsMissing(v) {
+				d.Set("b", v)
+			}
+			if v := genSortNestedC(t); !value.IsMissing(v) {
+				d.Set("c", v)
+			}
+			raw, err := d.ToRaw()
+			if err != nil {
+				panic(err)
+			}
+			docs[i] = raw
+		}
+		insertBoth(t, b, coll, docs)
+		runChecks(t, b, []Check{findProbe(coll, bD(), genSortSpec(t), bsoncompare.ByteExact())})
+	})
+}
+
+// TestDiffSortParallelArrays pins the parallel-array sort rejection (BadValue "cannot sort with keys that
+// are parallel arrays") at all three sort call sites — find, aggregate $sort, and findAndModify — which
+// share one pre-check (find.go sortLess). A document with two distinct top-level arrays under a compound
+// sort {a:1,b:1} must error identically on both backends (findAndModify generates the sort key for every
+// matched document, so it rejects even though the chosen document is not the parallel one); the control
+// (one array + a scalar) is not parallel and orders by the multikey minimum.
+func TestDiffSortParallelArrays(t *testing.T) {
+	b := dialBackends(t)
+	coll := freshColl()
+	defer dropColl(b, coll)
+	mk := func(id int, a, bv any) bson.Raw {
+		return docWithID(id, bE("a", a), bE("b", bv))
+	}
+	sortAB := bson.D{{Key: "a", Value: 1}, {Key: "b", Value: 1}, {Key: "_id", Value: 1}}
+
+	parallelDocs := []bson.Raw{
+		mk(0, int32(1), int32(2)),
+		mk(1, bson.A{1, 2}, bson.A{3, 4}), // two distinct arrays → parallel
+		mk(2, int32(5), int32(6)),
+	}
+	fam := bD(bE("findAndModify", coll), bE("query", bD()), bE("sort", sortAB), bE("remove", true))
+	// find, aggregate $sort, and findAndModify share one sort-key pre-check; all three must reject the
+	// parallel-array sort identically (fam errors at sort-key generation, so it removes nothing).
+	runSeq(t, b, coll, parallelDocs, []Check{
+		findProbe(coll, bD(), sortAB, bsoncompare.ByteExact()),
+		aggProbe(coll, bson.A{bD(bE("$sort", sortAB))}, bsoncompare.ByteExact()),
+		famProbe(coll, fam),
+	})
+
+	// Control: one array + a scalar is NOT parallel — the multikey minimum orders the documents.
+	controlDocs := []bson.Raw{
+		mk(0, bson.A{3, 1}, int32(9)), // min element 1 (ascending)
+		mk(1, bson.A{2}, int32(8)),
+		mk(2, int32(5), int32(7)),
+	}
+	runSeq(t, b, coll, controlDocs, []Check{findProbe(coll, bD(), sortAB, bsoncompare.ByteExact())})
+}

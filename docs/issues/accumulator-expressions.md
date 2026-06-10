@@ -24,4 +24,4 @@ the decimal-fidelity work.)
 Once a byte-faithful quantile kernel exists, hoist it to `internal/accumulator`, bind the
 `ExpressionFromAccumulatorQuantile` parsers ({input, p, method} for $percentile; {input, method} for $median),
 add region differentials, remove the two `unimplementedGuarantees`/`unimplementedExprNames` entries and the two
-`failLoudUnimplementedExprFixtures` (`internal/mongotest/fail_loud_fixtures_test.go`), and delete this doc.
+`failLoudUnimplementedExprFixtures` (`internal/conformance/fail_loud_fixtures_test.go`), and delete this doc.
