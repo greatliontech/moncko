@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	accums "github.com/greatliontech/moncko/internal/accumulator"
 	"github.com/greatliontech/moncko/internal/expr"
 	"github.com/greatliontech/moncko/internal/mongoerr"
 	"github.com/greatliontech/moncko/internal/value"
@@ -839,35 +840,19 @@ func parseWindowPercentile(name, opName string, kind windowOpKind, elems []bson.
 }
 
 // validateWindowN coerces and validates a window N-accumulator's 'n' with the CLASSIC codes
-// (accumulator_multi.cpp AccumulatorN::validateN): a non-numeric is 5787902, a fractional value 5787903,
-// and a non-positive value 5787908. (The $group path collapses these to the single SBE 7548606.)
+// (accumulator_multi.cpp AccumulatorN::validateN) — the same classic-engine validation
+// ExpressionFromAccumulatorN uses, shared via internal/accumulator. (The $group path collapses these to
+// the single SBE 7548606 and keeps validateAccN.)
 func validateWindowN(v value.Value) (int, error) {
-	if !value.IsNumeric(v) {
-		return 0, mongoerr.New(mongoerr.CodeNAccNNotNumeric, "Value for 'n' must be of integral type")
-	}
-	f := value.CoerceToDouble(v)
-	n := int64(f) // coerceToLong truncates toward zero
-	if float64(n) != f {
-		return 0, mongoerr.New(mongoerr.CodeNAccNNotIntegral, "Value for 'n' must be of integral type")
-	}
-	if n <= 0 {
-		return 0, mongoerr.New(mongoerr.CodeNAccNNotPositive, "'n' must be greater than 0")
-	}
-	return int(n), nil
+	return accums.ValidateN(v)
 }
 
 // makeWindowAcc builds a fresh accumulator instance for one window, reusing the $group N-accumulator
 // types (minMaxNAcc/firstLastNAcc/topBottomNAcc). 'n' has already been validated by validateWindowN.
 func (a groupAcc) makeWindowAcc(n int) accumulator {
 	switch a.kind {
-	case accMinN:
-		return &minMaxNAcc{n: n, sense: 1}
-	case accMaxN:
-		return &minMaxNAcc{n: n, sense: -1}
-	case accFirstN:
-		return &firstLastNAcc{n: n}
-	case accLastN:
-		return &firstLastNAcc{n: n, last: true}
+	case accMinN, accMaxN, accFirstN, accLastN:
+		return newNAcc(a.kind, n)
 	default: // $top/$bottom/$topN/$bottomN
 		single := a.kind == accTop || a.kind == accBottom
 		sense := 1

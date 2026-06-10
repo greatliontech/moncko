@@ -471,16 +471,7 @@ func (a groupAcc) makeAcc(keyCtx *expr.EvalCtx) (accumulator, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch a.kind {
-		case accMinN:
-			return &minMaxNAcc{n: n, sense: 1}, nil
-		case accMaxN:
-			return &minMaxNAcc{n: n, sense: -1}, nil
-		case accFirstN:
-			return &firstLastNAcc{n: n}, nil
-		default: // accLastN
-			return &firstLastNAcc{n: n, last: true}, nil
-		}
+		return newNAcc(a.kind, n), nil
 	case isTopBottom(a.kind):
 		single := a.kind == accTop || a.kind == accBottom
 		n := 1 // $top/$bottom take an implicit n=1
@@ -651,6 +642,21 @@ type kernelAcc struct{ accums.Accumulator }
 func (k kernelAcc) add(v value.Value) error { return k.Add(v) }
 func (k kernelAcc) result() value.Value     { return k.Result() }
 
+// newNAcc builds an N-accumulator ($minN/$maxN/$firstN/$lastN) wrapping the shared internal/accumulator kernel —
+// shared by $group (makeAcc) and $setWindowFields (makeWindowAcc). 'n' is already validated by the caller.
+func newNAcc(k accumKind, n int) accumulator {
+	switch k {
+	case accMinN:
+		return kernelAcc{accums.MinN(n)}
+	case accMaxN:
+		return kernelAcc{accums.MaxN(n)}
+	case accFirstN:
+		return kernelAcc{accums.FirstN(n)}
+	default: // accLastN
+		return kernelAcc{accums.LastN(n)}
+	}
+}
+
 func newAccumulator(k accumKind) accumulator {
 	switch k {
 	case accAvg:
@@ -809,67 +815,6 @@ func (a *mergeObjectsAcc) add(v value.Value) error {
 	return nil
 }
 func (a *mergeObjectsAcc) result() value.Value { return a.out }
-
-// minMaxNAcc collects the n smallest ($minN, sense=+1) or n largest ($maxN, sense=-1) non-nullish
-// inputs (accumulator_multi.cpp AccumulatorMinMaxN). $minN outputs them ascending, $maxN descending.
-// Inputs are gathered and selected at result time; since the differential corpus uses values whose
-// canonical equality implies byte equality, which tied instance is kept does not matter.
-type minMaxNAcc struct {
-	n     int
-	sense int // +1 = min, -1 = max
-	vals  []value.Value
-}
-
-func (a *minMaxNAcc) add(v value.Value) error {
-	if !nullish(v) { // $minN/$maxN ignore nullish values
-		a.vals = append(a.vals, v)
-	}
-	return nil
-}
-
-func (a *minMaxNAcc) result() value.Value {
-	sorted := append(value.Array{}, a.vals...)
-	sort.SliceStable(sorted, func(i, j int) bool { return value.Compare(sorted[i], sorted[j]) < 0 })
-	out := value.Array{}
-	if a.sense > 0 { // $minN: the first n, ascending
-		for i := 0; i < a.n && i < len(sorted); i++ {
-			out = append(out, sorted[i])
-		}
-	} else { // $maxN: the last n, descending
-		for i := 0; i < a.n && i < len(sorted); i++ {
-			out = append(out, sorted[len(sorted)-1-i])
-		}
-	}
-	return out
-}
-
-// firstLastNAcc collects the first ($firstN) or last ($lastN) n inputs in group order
-// (accumulator_multi.cpp AccumulatorFirstLastN); a missing input is stored as null. Output is in
-// insertion order.
-type firstLastNAcc struct {
-	n    int
-	last bool
-	vals value.Array
-}
-
-func (a *firstLastNAcc) add(v value.Value) error {
-	if value.IsMissing(v) {
-		v = value.Null{} // $firstN/$lastN convert missing to null (and keep an explicit null)
-	}
-	if a.last {
-		a.vals = append(a.vals, v)
-		if len(a.vals) > a.n {
-			a.vals = a.vals[len(a.vals)-a.n:]
-		}
-		return nil
-	}
-	if len(a.vals) < a.n { // $firstN stops once it has n
-		a.vals = append(a.vals, v)
-	}
-	return nil
-}
-
-func (a *firstLastNAcc) result() value.Value { return append(value.Array{}, a.vals...) }
 
 // percentileAcc implements $percentile (an array result, one value per requested p) and $median (a
 // single value, p=[0.5]) — accumulator_percentile.cpp. 8.0.23 uses the t-digest "approximate" method,

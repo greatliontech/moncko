@@ -101,6 +101,10 @@ func singleOperandRuns() []singleOperandRun {
 		{family: "arrayLogical", label: "arrLog error", atom: "$arrayElemAt", region: "non-array error", operand: genNonArrayV},
 		{family: "arrayLogical", label: "arrLog strict array", atom: "$size", region: "array", operand: genArrayV},
 		{family: "arrayLogical", label: "arrLog strict error", atom: "$size", region: "non-array error", operand: genNonArrayInclNullishV},
+		// accumNExpr ($minN/$maxN/$firstN/$lastN, n held valid): an array input → logicalOrdered selection, a
+		// non-array input (incl nullish) → 5788200.
+		{family: "accumNExpr", label: "array", atom: "$minN", region: "array", operand: genAccumNArrayV},
+		{family: "accumNExpr", label: "non-array error", atom: "$minN", region: "non-array error", operand: genAccumNNonArrayV},
 		// setOp, the $concat/$strLen asymmetry with isArray. Null-propagating ($setUnion/$setIntersection/
 		// $setDifference): array / null / non-array(non-nullish) error. Null-erroring ($setEquals/$setIsSubset):
 		// array / non-array-INCLUDING-nullish error, no null region.

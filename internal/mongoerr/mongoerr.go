@@ -121,9 +121,10 @@ const (
 	// The CLASSIC 'n' VALUE codes (accumulator_multi.cpp AccumulatorN::validateN), used by the
 	// $setWindowFields N / top-bottom window functions (window functions run the classic engine, not the
 	// SBE $group path that collapses these to 7548606).
-	CodeNAccNNotNumeric  Code = 5787902 // value for 'n' must be of integral type (non-numeric)
-	CodeNAccNNotIntegral Code = 5787903 // value for 'n' must be of integral type (fractional)
-	CodeNAccNNotPositive Code = 5787908 // 'n' must be greater than 0
+	CodeNAccNNotNumeric   Code = 5787902 // value for 'n' must be of integral type (non-numeric)
+	CodeNAccNNotIntegral  Code = 5787903 // value for 'n' must be of integral type (fractional)
+	CodeNAccNNotPositive  Code = 5787908 // 'n' must be greater than 0
+	CodeNAccInputNotArray Code = 5788200 // ExpressionFromAccumulatorN input must be an array (the expression form)
 
 	// $top/$bottom/$topN/$bottomN (accumulator_multi.cpp accumulatorNParseArgs, needSortBy=true). The
 	// single variants ($top/$bottom) take an implicit n=1 and reject an explicit 'n' field (it lands in

@@ -202,15 +202,11 @@ func failLoudExprCmd(expr bson.D) func(string) bson.D {
 // failLoudUnimplementedExprFixtures attribute the recognized-but-unimplemented expr operators that mongod
 // ALSO accepts as aggregation expressions (so the oracle computes a value while moncko loud-fails) — the
 // EvidenceFailLoud oracle-OK/moncko-unsupported contract. Constant args keep the oracle on the success path.
-// ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp ARE implemented as expressions — see the accumExpr region runs;
-// only the N operators and $median/$percentile remain loud here.)
+// ($sum/$avg/$min/$max/$stdDevPop/$stdDevSamp and $minN/$maxN/$firstN/$lastN ARE implemented as expressions —
+// see the accumExpr / accumNExpr region runs; only $median/$percentile remain loud here.)
 var failLoudUnimplementedExprFixtures = []failLoudCommandFixture{
 	{name: "expr-median", cmd: failLoudExprCmd(bD(bE("$median", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$median", "accumulator expression spelling"}}},
 	{name: "expr-percentile", cmd: failLoudExprCmd(bD(bE("$percentile", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("p", bson.A{0.5}), bE("method", "approximate"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$percentile", "accumulator expression spelling"}}},
-	{name: "expr-firstN", cmd: failLoudExprCmd(bD(bE("$firstN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$firstN", "accumulator expression spelling"}}},
-	{name: "expr-lastN", cmd: failLoudExprCmd(bD(bE("$lastN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$lastN", "accumulator expression spelling"}}},
-	{name: "expr-maxN", cmd: failLoudExprCmd(bD(bE("$maxN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$maxN", "accumulator expression spelling"}}},
-	{name: "expr-minN", cmd: failLoudExprCmd(bD(bE("$minN", bD(bE("input", bson.A{int32(1), int32(2), int32(3)}), bE("n", int32(2)))))), evidence: []surfaceRef{{surface.FamilyExpr, "$minN", "accumulator expression spelling"}}},
 	{name: "expr-dateFromString", cmd: failLoudExprCmd(bD(bE("$dateFromString", bD(bE("dateString", "2024-01-01T00:00:00Z"))))), evidence: []surfaceRef{{surface.FamilyExpr, "$dateFromString", "free-form string parse"}}},
 }
 

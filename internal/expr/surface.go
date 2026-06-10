@@ -55,6 +55,11 @@ func exprParsers() map[string]exprParser {
 		"$max":        parseAccumExpr(accumulator.MaxExpr),
 		"$stdDevPop":  parseAccumExpr(accumulator.StdDevPop),
 		"$stdDevSamp": parseAccumExpr(accumulator.StdDevSamp),
+		// The {n, input} accumulators (ExpressionFromAccumulatorN) — input must be an array.
+		"$minN":   parseAccumNExpr(mongoerr.CodeNAccMinMaxSpec, accumulator.MinN),
+		"$maxN":   parseAccumNExpr(mongoerr.CodeNAccMinMaxSpec, accumulator.MaxN),
+		"$firstN": parseAccumNExpr(mongoerr.CodeNAccFirstLastSpec, accumulator.FirstN),
+		"$lastN":  parseAccumNExpr(mongoerr.CodeNAccFirstLastSpec, accumulator.LastN),
 		"$add": func(rv bson.RawValue, pc *parseCtx) (Expr, error) {
 			return parseVariadicArith(rv, pc, func(a []Expr) Expr { return &addExpr{args: a} })
 		},

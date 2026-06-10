@@ -150,6 +150,8 @@ func regionRunGens() []regionRunGen {
 		{family: "convertUUID", label: "convertible", trial: convertBinTrial},
 		{family: "hashed", label: "any type", trial: hashedTrial},
 		{family: "accumExpr", label: "any value", ndocs: 6, genDoc: genAccumDoc, genSpec: genAccumSpec},
+		{family: "accumNExpr", label: "array", ndocs: 6, genDoc: genAccumNArrayDoc, genSpec: genAccumNRegionSpec},
+		{family: "accumNExpr", label: "non-array error", ndocs: 6, genDoc: genAccumNNonArrayDoc, genSpec: genAccumNRegionSpec},
 	}
 }
 

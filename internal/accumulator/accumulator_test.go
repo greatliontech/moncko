@@ -102,6 +102,26 @@ func TestMinMaxTieKeep(t *testing.T) {
 	}
 }
 
+// TestNAccumulators pins the {n, input} accumulators: $minN/$maxN select the n smallest/largest (ascending/
+// descending, skipping nullish), $firstN/$lastN keep the first/last n in feed order (missing → null).
+func TestNAccumulators(t *testing.T) {
+	arr := func(vs ...value.Value) value.Value { return value.Array(vs) }
+	eqA := func(got, want value.Value) {
+		t.Helper()
+		if value.Compare(got, want) != 0 {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	}
+	in := []value.Value{i(3), i(1), i(2), i(5)}
+	eqA(feed(MinN(2), in...), arr(i(1), i(2)))                                     // n smallest, ascending
+	eqA(feed(MaxN(2), in...), arr(i(5), i(3)))                                     // n largest, descending
+	eqA(feed(FirstN(2), in...), arr(i(3), i(1)))                                   // first n, feed order
+	eqA(feed(LastN(2), in...), arr(i(2), i(5)))                                    // last n, feed order
+	eqA(feed(MinN(10), i(2), i(1)), arr(i(1), i(2)))                               // n exceeds input → all
+	eqA(feed(MinN(2), value.Null{}, i(4), value.Missing{}, i(1)), arr(i(1), i(4))) // nullish skipped
+	eqA(feed(FirstN(2), value.Missing{}, i(7)), arr(value.Null{}, i(7)))           // missing → null
+}
+
 func TestStdDev(t *testing.T) {
 	if got := feed(StdDevPop()); !isNull(got) {
 		t.Fatalf("StdDevPop() empty = %#v, want null", got)

@@ -496,6 +496,18 @@ func regionFamilies() []regionFamilySpec {
 				{label: "any value", atom: "$sum", region: "any value", ops: accumExprOps},
 			},
 		},
+		{
+			// $minN/$maxN/$firstN/$lastN (ExpressionFromAccumulatorN): with 'n' held valid, an array input → the
+			// selected array (logicalOrdered — non-contractual tie bytes/order), a non-array input (incl nullish)
+			// → 5788200. The n-validation / spec-shape space is TestDiffAccumNExprAgreement.
+			name:     "accumNExpr",
+			parts:    catalogue.AccumNExprPartitions(),
+			coverage: genAccumNCoverageV,
+			runs: []regionRunMeta{
+				{label: "array", atom: "$minN", region: "array", ops: accumNExprOps},
+				{label: "non-array error", atom: "$minN", region: "non-array error", ops: accumNExprOps},
+			},
+		},
 	}
 }
 
