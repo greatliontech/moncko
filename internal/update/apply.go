@@ -332,19 +332,16 @@ func parseAddToSet(p []string, arg bson.RawValue) (modifier, error) {
 	return modifier{kind: modAddToSet, path: p, vals: []value.Value{decode(arg)}}, nil
 }
 
-// numArg reads a numeric argument as an integer (int/long, or an integral double), for $pop.
+// numArg reads a modifier count/index/direction argument ($pop/$slice/$position/$sort) as an integer,
+// mirroring MongoDB 8.0's BSONElement::parseIntegerElementToLong: an int32, int64, an integral double, or
+// an integral Decimal128 (so NumberDecimal("1") is a valid $pop direction). A non-integral or non-numeric
+// argument is rejected.
 func numArg(rv bson.RawValue) (int64, bool) {
-	switch rv.Type {
-	case bson.TypeInt32:
-		return int64(rv.Int32()), true
-	case bson.TypeInt64:
-		return rv.Int64(), true
-	case bson.TypeDouble:
-		if d := rv.Double(); d == float64(int64(d)) {
-			return int64(d), true
-		}
+	v, err := value.Decode(rv)
+	if err != nil {
+		return 0, false
 	}
-	return 0, false
+	return value.Integral64(v)
 }
 
 func decodeArrayElems(arr bson.Raw) ([]value.Value, error) {

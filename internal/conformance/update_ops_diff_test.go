@@ -386,7 +386,12 @@ func genArrayUpdate(t *rapid.T) bson.D {
 	case 1:
 		return bD(bE("$push", bD(bE(path, bD(bE("$each", genArrayList(t)))))))
 	case 2:
-		return bD(bE("$pop", bD(bE(path, rapid.SampledFrom([]int32{1, -1}).Draw(t, "apop")))))
+		// $pop 1/-1, occasionally as an integral NumberDecimal — MongoDB 8.0 accepts a decimal direction.
+		var dir any = rapid.SampledFrom([]int32{1, -1}).Draw(t, "apop")
+		if rapid.IntRange(0, 3).Draw(t, "apopdec") == 0 {
+			dir, _ = bson.ParseDecimal128(rapid.SampledFrom([]string{"1", "-1"}).Draw(t, "apopdecv"))
+		}
+		return bD(bE("$pop", bD(bE(path, dir))))
 	case 3:
 		if rapid.Bool().Draw(t, "aeach") {
 			return bD(bE("$addToSet", bD(bE(path, bD(bE("$each", genArrayList(t)))))))
